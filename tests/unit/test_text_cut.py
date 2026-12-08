@@ -1,0 +1,683 @@
+"""Tests for plain-text cutting (``ltbridge.core.text_cut``).
+
+The first cut is a port of the smartech-translate proxy's ``text_split`` (plain-text path); most
+tests below are ported from the proxy's ``tests/test_text_split.py`` and renamed to the new API.
+Texts are synthetic lorem-style sentences, generated words or ``"x" * n``.
+"""
+
+from __future__ import annotations
+
+import itertools
+import random
+import re
+
+import pytest
+from ltbridge.core.segments import (
+    KIND_HTML,
+    KIND_RUN,
+    KIND_TEXT,
+    PARAGRAPH_BREAK,
+    Segment,
+    copy,
+    has_letters,
+)
+from ltbridge.core.text_cut import (
+    HEADING_MAX_CHARS,
+    MAX_REPAIR_PARTS,
+    cut_text,
+    halve_text,
+    repair_text,
+)
+
+_SENTENCE = "Lorem ipsum dolor sit amet, consectetur adipiscing elit sed do eiusmod tempor."
+_BIG = "Lorem ipsum dolor sit amet " * 296  # 7992 characters with letters
+
+
+def _paragraph(i: int, sentences: int = 3) -> str:
+    return " ".join(f"{i}.{k} {_SENTENCE}" for k in range(sentences))
+
+
+def _check(q: str, max_chars: int, kind: str = KIND_TEXT) -> list[Segment]:
+    """``cut_text`` plus every structural property its result must have."""
+    segs = cut_text(q, max_chars, kind)
+    assert "".join(s.text for s in segs) == q
+    for i, seg in enumerate(segs):
+        assert seg.text, i
+        if seg.send:
+            assert len(seg.text) <= max(1, max_chars), (i, len(seg.text))
+            assert seg.text == seg.text.strip(), i
+            assert has_letters(seg.text, kind), i
+    return segs
+
+
+def _texts(segs: list[Segment]) -> list[str]:
+    """The pieces: every segment that is not whitespace only (sent or content-free)."""
+    return [s.text for s in segs if s.text.strip()]
+
+
+def _leads(segs: list[Segment]) -> list[str]:
+    """The whitespace before each piece (``""`` when there is none)."""
+    leads: list[str] = []
+    pending = ""
+    for seg in segs:
+        if seg.text.strip():
+            leads.append(pending)
+            pending = ""
+        else:
+            pending += seg.text
+    return leads
+
+
+def _sends(segs: list[Segment]) -> list[str]:
+    return [s.text for s in segs if s.send]
+
+
+# --- the invariant over awkward inputs (ported) ----------------------------------------------
+
+AWKWARD = [
+    "",
+    " ",
+    "\n\n\n",
+    " \t\r\n ",
+    "x",
+    "  padded  ",
+    "\n\nleading and trailing blank lines\n\n",
+    "a\r\n\r\nb\r\n\r\nc",
+    "a\r\rb\r\rc",
+    "a\n \t\nb",
+    "one giant paragraph " * 50,
+    "no-whitespace-at-all-" * 40,
+    "。".join(["汉字文本" * 6] * 12),
+    "<p>a</p>\n\n<p>b</p>",
+    "<p>unclosed <b>bold</p>",
+    "<!-- open comment <p>x</p>",
+    "<p title='a > b'>x</p><p>y</p>",
+    "&amp;&nbsp;&#x20AC;" * 30,
+    "a < b and c > d " * 20,
+    "é́ combining " * 30,
+    "\U0001f600 emoji " * 30,
+]
+
+
+@pytest.mark.parametrize("q", AWKWARD)
+@pytest.mark.parametrize("max_chars", [1, 5, 40, 100, 10_000])
+def test_invariant_on_awkward_inputs(q: str, max_chars: int) -> None:
+    _check(q, max_chars)
+
+
+def _random_text(rng: random.Random) -> str:
+    alphabet = [
+        "a",
+        "b",
+        " ",
+        " ",
+        "\n",
+        "\r\n",
+        "\n\n",
+        ". ",
+        "! ",
+        "。",
+        "\t",
+        "<p>",
+        "</p>",
+        "<br>",
+        "&amp;",
+        "é",
+    ]
+    return "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 400)))
+
+
+def test_invariant_on_seeded_random_corpus() -> None:
+    rng = random.Random(20261207)
+    for _ in range(600):
+        q = _random_text(rng)
+        max_chars = rng.choice([1, 3, 10, 30, 80, 500])
+        _check(q, max_chars)
+
+
+# --- plain-text cut rules (ported) -----------------------------------------------------------
+
+
+def test_text_that_fits_is_one_piece_with_whitespace_kept_outside() -> None:
+    segs = _check("  short text\n", 100)
+    assert segs == [copy("  "), Segment("short text", True), copy("\n")]
+
+
+def test_paragraphs_are_cut_at_blank_lines_and_separators_kept() -> None:
+    paragraphs = [_paragraph(i) for i in range(6)]
+    q = "\n\n".join(paragraphs)
+    segs = _check(q, len(paragraphs[0]) * 2 + 2)
+    assert _texts(segs) == [
+        "\n\n".join(paragraphs[0:2]),
+        "\n\n".join(paragraphs[2:4]),
+        "\n\n".join(paragraphs[4:6]),
+    ]
+    assert _leads(segs) == ["", "\n\n", "\n\n"]
+
+
+def test_crlf_and_whitespace_only_lines_are_paragraph_breaks() -> None:
+    paragraphs = [_paragraph(i) for i in range(4)]
+    q = "\r\n\r\n".join(paragraphs[:2]) + "\n  \t\n" + "\r\n\r\n".join(paragraphs[2:])
+    segs = _check(q, len(paragraphs[0]) * 2 + 4)
+    assert len(_texts(segs)) == 2
+    assert _leads(segs)[1] == "\n  \t\n"
+
+
+def test_single_line_breaks_are_not_used_while_paragraph_breaks_suffice() -> None:
+    lines = [_paragraph(i, 1) for i in range(8)]
+    paragraphs = ["\n".join(lines[0:4]), "\n".join(lines[4:8])]
+    q = "\n\n".join(paragraphs)
+    segs = _check(q, len(paragraphs[0]) + 5)
+    assert _texts(segs) == paragraphs
+
+
+def test_a_paragraph_too_long_alone_is_cut_at_line_breaks() -> None:
+    lines = [_paragraph(i, 1) for i in range(6)]
+    q = "\n".join(lines)
+    segs = _check(q, len(lines[0]) * 2 + 1)
+    texts = _texts(segs)
+    assert len(texts) == 3
+    assert all(lead in ("", "\n") for lead in _leads(segs))
+    assert texts[1] == "\n".join(lines[2:4])
+
+
+def test_a_line_too_long_alone_is_cut_at_sentence_ends() -> None:
+    sentences = [f"Sentence {i} of the line, lorem ipsum dolor sit amet." for i in range(6)]
+    q = " ".join(sentences[:2]) + " " + "! ".join(s[:-1] for s in sentences[2:4]) + "! "
+    q += "? ".join(s[:-1] for s in sentences[4:]) + "?"
+    segs = _check(q, len(sentences[0]) * 2 + 2)
+    texts = _texts(segs)
+    assert len(texts) == 3
+    for text in texts[:-1]:
+        assert text[-1] in ".!?"
+
+
+def test_sentence_ends_beat_plain_whitespace() -> None:
+    q = "Alpha beta gamma delta. Epsilon zeta eta theta. Iota kappa lambda mu."
+    segs = _check(q, 50)
+    assert all(text.endswith(".") for text in _texts(segs))
+
+
+def test_cjk_full_stop_is_a_sentence_end_without_a_space() -> None:
+    sentence = "这是一个测试句子" * 3 + "。"
+    q = sentence * 6
+    segs = _check(q, len(sentence) * 2)
+    texts = _texts(segs)
+    assert len(texts) == 3
+    assert all(text.endswith("。") for text in texts)
+    assert all(lead == "" for lead in _leads(segs))
+
+
+def test_last_resort_is_whitespace() -> None:
+    q = " ".join(f"word{i}" for i in range(40))
+    segs = _check(q, 60)
+    assert len(_texts(segs)) >= 4
+    assert all(lead in ("", " ") for lead in _leads(segs))
+
+
+def test_one_giant_paragraph_among_small_ones() -> None:
+    small = [_paragraph(i, 1) for i in range(3)]
+    giant = "\n".join(_paragraph(10 + i, 2) for i in range(10))
+    q = "\n\n".join([small[0], giant, small[1], small[2]])
+    max_chars = len(_paragraph(10, 2)) * 3 + 2
+    texts = _texts(_check(q, max_chars))
+    # Paragraph breaks are still pieces' edges; only the giant paragraph is cut inside.
+    assert texts[0].startswith(small[0])
+    assert texts[-1].endswith(small[2])
+
+
+# --- balance (ported) ------------------------------------------------------------------------
+
+
+def test_balanced_not_greedy_last_piece_is_not_a_tiny_remainder() -> None:
+    # 7 equal paragraphs, room for 3 per piece: greedy would give 3+3+1.
+    paragraphs = [_paragraph(i) for i in range(7)]
+    q = "\n\n".join(paragraphs)
+    unit = len(paragraphs[0]) + 2
+    texts = _texts(_check(q, unit * 3))
+    assert len(texts) == 3
+    sizes = [len(t) for t in texts]
+    assert max(sizes) - min(sizes) <= unit + 2, sizes
+
+
+def test_fewest_pieces() -> None:
+    paragraphs = [_paragraph(i) for i in range(10)]
+    q = "\n\n".join(paragraphs)
+    for per_piece in range(1, 11):
+        max_chars = len(paragraphs[0]) * per_piece + 2 * (per_piece - 1)
+        texts = _texts(_check(q, max_chars))
+        assert len(texts) == -(-10 // per_piece), per_piece
+
+
+def test_measured_case_15k_text_at_8000_gives_two_even_pieces() -> None:
+    paragraphs: list[str] = []
+    while len("\n\n".join(paragraphs)) < 15_000:
+        paragraphs.append(_paragraph(len(paragraphs), 4))
+    q = "\n\n".join(paragraphs)
+    assert 15_000 <= len(q) < 15_000 + len(paragraphs[-1]) + 2
+    texts = _texts(_check(q, 8000))
+    assert len(texts) == 2
+    sizes = [len(t) for t in texts]
+    assert max(sizes) - min(sizes) < len(paragraphs[0]) * 2, sizes
+
+
+# --- content-free units ride with a neighbour (ported) ---------------------------------------
+
+
+def test_content_free_paragraph_rides_with_a_neighbour_in_text_mode() -> None:
+    paragraphs = [_paragraph(i) for i in range(4)]
+    numbers = "1 2 3 4 5 6 7 8 9 10"
+    q = "\n\n".join([paragraphs[0], paragraphs[1], numbers, paragraphs[2], paragraphs[3]])
+    texts = _texts(_check(q, len(paragraphs[0]) * 2 + len(numbers) + 4))
+    assert len(texts) == 2
+    assert all(t != numbers for t in texts)
+
+
+# --- heading-aware cuts and min-max balance (ported) -----------------------------------------
+
+
+def _brute_best(sizes: list[int], gap: int, limit: int) -> tuple[int, int] | None:
+    """(fewest pieces, smallest largest piece) over every partition of the units."""
+    n = len(sizes)
+    for k in range(1, n + 1):
+        best: int | None = None
+        for cuts in itertools.combinations(range(1, n), k - 1):
+            bounds = [0, *cuts, n]
+            lens = [sum(sizes[a:b]) + gap * (b - a - 1) for a, b in itertools.pairwise(bounds)]
+            if max(lens) <= limit and (best is None or max(lens) < best):
+                best = max(lens)
+        if best is not None:
+            return k, best
+    return None
+
+
+def test_heading_constant_is_80() -> None:
+    assert HEADING_MAX_CHARS == 80
+    assert MAX_REPAIR_PARTS == 4
+
+
+def test_a_piece_does_not_end_on_a_heading_when_another_cut_fits() -> None:
+    body = [_paragraph(i) for i in range(5)]
+    heading = "Chapter two"
+    q = "\n\n".join([body[0], body[1], heading, body[2], body[3], body[4]])
+    p = len(body[0])
+    max_chars = 3 * p + len(heading) + 10
+    texts = _texts(_check(q, max_chars))
+    assert len(texts) == 2
+    assert not any(t.endswith(heading) for t in texts)
+    assert heading + "\n\n" + body[2] in texts[0] + texts[1]
+
+
+def test_a_cut_after_a_heading_is_used_when_it_is_the_only_one_that_fits() -> None:
+    first = _paragraph(0)
+    second = _paragraph(1) + " " + "x" * 50
+    heading = "Chapter two"
+    q = f"{first}\n\n{heading}\n\n{second}"
+    texts = _texts(_check(q, len(second) + 1))
+    assert texts == [first + "\n\n" + heading, second]
+
+
+@pytest.mark.parametrize(("length", "is_heading"), [(79, True), (80, False)])
+def test_heading_is_a_paragraph_shorter_than_80_characters(length: int, is_heading: bool) -> None:
+    body = [_paragraph(i) for i in range(5)]
+    heading = "H" * length
+    q = "\n\n".join([body[0], body[1], heading, body[2], body[3], body[4]])
+    texts = _texts(_check(q, 3 * len(body[0]) + length + 10))
+    assert len(texts) == 2
+    assert texts[0].endswith(heading) is not is_heading
+
+
+def test_a_heading_inside_crlf_text_stays_with_its_paragraph() -> None:
+    body = [_paragraph(i) for i in range(5)]
+    heading = "Chapter two"
+    q = "\r\n\r\n".join([body[0], body[1], heading, body[2], body[3], body[4]])
+    texts = _texts(_check(q, 3 * len(body[0]) + len(heading) + 20))
+    assert len(texts) == 2
+    assert not any(t.endswith(heading) for t in texts)
+
+
+def test_balance_minimises_the_largest_piece() -> None:
+    sizes = [24, 37, 52, 20, 28, 33, 44]
+    q = "\n".join("a" * s for s in sizes)
+    lens = [len(t) for t in _texts(_check(q, 97))]
+    assert (len(lens), max(lens)) == _brute_best(sizes, 1, 97) == (4, 73), lens
+
+
+def test_balance_matches_brute_force_on_a_seeded_corpus() -> None:
+    rng = random.Random(7)
+    checked = 0
+    for _ in range(400):
+        sizes = [rng.randint(1, 60) for _ in range(rng.randint(2, 8))]
+        limit = rng.randint(max(sizes), 160)
+        q = "\n".join("b" * s for s in sizes)  # line units: never headings
+        lens = [len(t) for t in _texts(_check(q, limit))]
+        expected = _brute_best(sizes, 1, limit)
+        if expected is None or expected[0] == 1:
+            continue
+        assert (len(lens), max(lens)) == expected, (sizes, limit, lens)
+        checked += 1
+    assert checked > 100
+
+
+def test_no_tiny_middle_piece_when_an_even_partition_exists() -> None:
+    sizes = [50, 50, 50, 50, 50, 50]
+    q = "\n".join("c" * s for s in sizes)
+    assert [len(t) for t in _texts(_check(q, 110))] == [101, 101, 101]
+
+
+# --- fewest heading cuts, content-free lines (ported) ----------------------------------------
+
+
+def _para(n: int, tag: str) -> str:
+    """A plain-text paragraph of exactly ``n`` characters (letters and spaces, no blank line)."""
+    word = (tag + "abcdefgh")[:8]
+    return (" ".join([word] * (n // 9 + 1)))[: n - 1].rstrip().ljust(n - 1, "x") + "."
+
+
+def _heading_ends(texts: list[str]) -> int:
+    """How many pieces (all but the last) end on a heading-like paragraph: shorter than
+    ``HEADING_MAX_CHARS``, or without letters whatever its length."""
+    count = 0
+    for text in texts[:-1]:
+        last = PARAGRAPH_BREAK.split(text)[-1]
+        if len(last) < HEADING_MAX_CHARS or not has_letters(last, KIND_TEXT):
+            count += 1
+    return count
+
+
+def _brute_heading_best(sizes: list[int], limit: int) -> tuple[int, int, int] | None:
+    """(fewest pieces, then fewest heading ends, then smallest largest piece) over every
+    partition of paragraphs of ``sizes`` joined by blank lines."""
+    n = len(sizes)
+    for k in range(1, n + 1):
+        best: tuple[int, int] | None = None
+        for cuts in itertools.combinations(range(1, n), k - 1):
+            bounds = [0, *cuts, n]
+            lens = [sum(sizes[a:b]) + 2 * (b - a - 1) for a, b in itertools.pairwise(bounds)]
+            if max(lens) > limit:
+                continue
+            heads = sum(1 for c in cuts if sizes[c - 1] < HEADING_MAX_CHARS)
+            if best is None or (heads, max(lens)) < best:
+                best = (heads, max(lens))
+        if best is not None:
+            return k, best[0], best[1]
+    return None
+
+
+def test_an_unavoidable_heading_cut_does_not_allow_every_other_heading_cut() -> None:
+    sizes = [1762, 23, 1650, 53, 58, 1002, 911, 62]
+    q = "\n\n".join(_para(s, str(i)) for i, s in enumerate(sizes))
+    texts = _texts(_check(q, 2000))
+    lens = [len(t) for t in texts]
+    assert (len(texts), _heading_ends(texts), max(lens)) == _brute_heading_best(sizes, 2000)
+    assert _heading_ends(texts) == 1, lens
+
+
+def test_heading_cuts_match_brute_force_on_a_seeded_corpus() -> None:
+    rng = random.Random(11)
+    checked = 0
+    for _ in range(300):
+        sizes = [
+            rng.randint(5, 79) if rng.random() < 0.4 else rng.randint(80, 400)
+            for _ in range(rng.randint(2, 9))
+        ]
+        limit = rng.randint(max(sizes), 900)
+        q = "\n\n".join(_para(s, str(i)) for i, s in enumerate(sizes))
+        expected = _brute_heading_best(sizes, limit)
+        texts = _texts(_check(q, limit))
+        if expected is None or expected[0] == 1:
+            continue
+        got = (len(texts), _heading_ends(texts), max(len(t) for t in texts))
+        assert got == expected, (sizes, limit, [len(t) for t in texts])
+        checked += 1
+    assert checked > 100
+
+
+@pytest.mark.parametrize("line", ["* * *", "2024", "---"])
+def test_a_content_free_line_heads_the_next_piece_instead_of_ending_one(line: str) -> None:
+    q = f"{_BIG[:5000].rstrip()}\n\n{line}\n\n{_BIG[:5000].rstrip()}"
+    texts = _texts(_check(q, 8000))
+    assert len(texts) == 2
+    assert not texts[0].endswith(line)
+    assert texts[1].startswith(line + "\n\n")
+
+
+def test_a_content_free_line_ends_a_piece_only_when_the_next_has_no_room() -> None:
+    first, last = _BIG[:5000].rstrip(), _BIG.rstrip() + " tail"  # 7996: no room for 7 more
+    q = f"{first}\n\n* * *\n\n{last}"
+    assert _texts(_check(q, 8000)) == [f"{first}\n\n* * *", last]
+
+
+def _free(n: int) -> str:
+    """A content-free paragraph of exactly ``n`` characters (digits and dots, no letter)."""
+    return ("1." * n)[:n]
+
+
+def _brute_free_best(sizes: list[int], free: list[bool], limit: int) -> tuple[int, int, int] | None:
+    """(fewest pieces, fewest heading ends, smallest largest piece) over every partition of
+    paragraphs of ``sizes`` joined by blank lines in which every piece holds a content
+    paragraph (``free[i]`` marks a content-free one)."""
+    n = len(sizes)
+    for k in range(1, n + 1):
+        best: tuple[int, int] | None = None
+        for cuts in itertools.combinations(range(1, n), k - 1):
+            bounds = [0, *cuts, n]
+            if any(all(free[a:b]) for a, b in itertools.pairwise(bounds)):
+                continue
+            lens = [sum(sizes[a:b]) + 2 * (b - a - 1) for a, b in itertools.pairwise(bounds)]
+            if max(lens) > limit:
+                continue
+            heads = sum(1 for c in cuts if sizes[c - 1] < HEADING_MAX_CHARS or free[c - 1])
+            if best is None or (heads, max(lens)) < best:
+                best = (heads, max(lens))
+        if best is not None:
+            return k, best[0], best[1]
+    return None
+
+
+def test_a_content_free_line_never_raises_the_piece_count() -> None:
+    q = "\n\n".join(
+        [_para(3000, "a"), _para(2990, "b"), "* * *", _para(7000, "c"), _para(995, "d")]
+    )
+    assert len(q) == 13998
+    assert [len(t) for t in _texts(_check(q, 8000))] == [5999, 7997]
+
+
+def test_content_free_lines_match_brute_force_on_a_seeded_corpus() -> None:
+    rng = random.Random(23)
+    checked = 0
+    for _ in range(400):
+        n = rng.randint(2, 9)
+        free = [rng.random() < 0.3 for _ in range(n)]
+        if all(free):
+            free[rng.randrange(n)] = False
+        sizes = [
+            rng.randint(3, 120)
+            if f
+            else (rng.randint(5, 79) if rng.random() < 0.3 else rng.randint(80, 400))
+            for f in free
+        ]
+        limit = rng.randint(max(sizes), 900)
+        q = "\n\n".join(
+            _free(s) if f else _para(s, str(i)) for i, (s, f) in enumerate(zip(sizes, free))
+        )
+        expected = _brute_free_best(sizes, free, limit)
+        texts = _texts(_check(q, limit))  # never None: the proxy's "cannot cut" is gone
+        if expected is None or expected[0] == 1:
+            continue
+        got = (len(texts), _heading_ends(texts), max(len(t) for t in texts))
+        assert got == expected, (sizes, free, limit, [len(t) for t in texts])
+        checked += 1
+    assert checked > 100
+
+
+def test_a_cut_after_a_long_content_free_paragraph_is_a_heading_cut() -> None:
+    first, rule, last = _para(100, "a"), "=" * 100, _para(180, "b")
+    q = f"{first}\n\n{rule}\n\n{last}"
+    assert _texts(_check(q, 300)) == [first, f"{rule}\n\n{last}"]
+
+
+def test_a_long_content_free_paragraph_still_ends_a_piece_when_that_is_the_only_cut() -> None:
+    first, rule, last = _para(150, "a"), "=" * 100, _para(250, "b")
+    q = f"{first}\n\n{rule}\n\n{last}"
+    assert _texts(_check(q, 260)) == [f"{first}\n\n{rule}", last]
+
+
+# --- new in LTBridge: cut_text is total --------------------------------------------------------
+
+_WORDS = ["lorem", "ipsum", "Dolor", "sit", "amet", "consectetur", "x" * 23, "adipiscing"]
+_GLUE = ["\n", "\r\n", "\n \n", ". ", "。", "\t", " ", " ", " ", " "]
+_EDGES = ["", " ", "\n", "\t ", "\r\n", "\n\n"]
+
+
+def _corpus_text(rng: random.Random) -> str:
+    parts = [rng.choice(_EDGES)]
+    for _ in range(rng.randint(1, 90)):
+        r = rng.random()
+        if r < 0.5:
+            parts.append(rng.choice(_WORDS))
+        elif r < 0.6:
+            digits = "".join(rng.choice("0123456789") for _ in range(rng.randint(1, 8)))
+            parts.append("\n" + digits + "\n")
+        else:
+            parts.append(rng.choice(_GLUE))
+    parts.append(rng.choice(_EDGES))
+    return "".join(parts)
+
+
+def test_cut_text_join_invariant_on_seeded_corpus() -> None:
+    rng = random.Random(7)
+    for _ in range(300):
+        q = _corpus_text(rng)
+        for target in (5, 17, 60, 300):
+            segs = cut_text(q, target)
+            assert "".join(s.text for s in segs) == q, (len(q), target)
+            for seg in segs:
+                if seg.send:
+                    assert len(seg.text) <= target, (len(q), target, len(seg.text))
+                    assert has_letters(seg.text, KIND_TEXT)
+                    assert seg.text == seg.text.strip()
+
+
+def test_cut_text_fits_returns_edges_and_one_unit() -> None:
+    assert cut_text("  Hello.\n", 100) == [copy("  "), Segment("Hello.", True), copy("\n")]
+
+
+def test_cut_text_run_without_whitespace_cut_at_character_boundary() -> None:
+    segs = cut_text("x" * 1000, 300)
+    sends = [s for s in segs if s.send]
+    assert len(sends) == 4 and all(len(s.text) <= 300 for s in sends)
+    assert "".join(s.text for s in segs) == "x" * 1000
+
+
+def test_cut_text_never_returns_none_for_content_free_blocks() -> None:
+    q = "1\n\n" * 200 + "word"
+    segs = _check(q, 10)
+    sends = _sends(segs)
+    assert len(sends) == 1 and sends[0].endswith("word")
+    assert len(_texts(segs)) > 1
+
+
+# --- repair_text ------------------------------------------------------------------------------
+
+
+def test_repair_text_uses_paragraphs_first() -> None:
+    paragraphs = [_paragraph(i, 1 + i % 3) for i in range(6)]
+    text = "\n\n".join(paragraphs)
+    segs = repair_text(text)
+    assert segs is not None
+    assert "".join(s.text for s in segs) == text
+    sends = _sends(segs)
+    assert 2 <= len(sends) <= 4
+    for send in sends:
+        assert all(part in paragraphs for part in send.split("\n\n")), send[:20]
+
+
+def test_repair_text_falls_back_to_lines_then_sentences() -> None:
+    lines = [_paragraph(i, 1) for i in range(10)]
+    text = "\n".join(lines)
+    segs = repair_text(text)
+    assert segs is not None and "".join(s.text for s in segs) == text
+    sends = _sends(segs)
+    assert len(sends) == 4
+    for send in sends:
+        assert all(part in lines for part in send.split("\n"))
+    assert all(s.text == "\n" for s in segs if not s.send)
+
+    sentences = [f"Sentence {i} lorem ipsum dolor sit amet." for i in range(5)]
+    line = " ".join(sentences)
+    segs = repair_text(line)
+    assert segs is not None and "".join(s.text for s in segs) == line
+    sends = _sends(segs)
+    assert len(sends) == 4
+    assert all(send.endswith(".") for send in sends)
+    assert all(s.text == " " for s in segs if not s.send)
+
+
+def test_repair_text_four_balanced_parts_of_twelve_paragraphs() -> None:
+    paragraphs = [_paragraph(i, 2) for i in range(12)]
+    text = "\n\n".join(paragraphs)
+    segs = repair_text(text)
+    assert segs is not None and "".join(s.text for s in segs) == text
+    assert _sends(segs) == ["\n\n".join(paragraphs[i : i + 3]) for i in (0, 3, 6, 9)]
+
+
+def test_repair_text_two_paragraphs_two_parts() -> None:
+    text = f"  {_paragraph(0)}\n\n{_paragraph(1)}\n"
+    segs = repair_text(text)
+    assert segs == [
+        copy("  "),
+        Segment(_paragraph(0), True),
+        copy("\n\n"),
+        Segment(_paragraph(1), True),
+        copy("\n"),
+    ]
+
+
+def test_repair_text_uncuttable_returns_none() -> None:
+    assert repair_text("One long sentence without an end") is None
+    assert repair_text("x" * 500) is None
+    assert repair_text("Words only.\n\n12345") is None  # one part with letters
+
+
+def test_repair_text_max_parts() -> None:
+    paragraphs = [_paragraph(i) for i in range(6)]
+    segs = repair_text("\n\n".join(paragraphs), max_parts=2)
+    assert segs is not None and len(_sends(segs)) == 2
+
+
+# --- halve_text -------------------------------------------------------------------------------
+
+
+def test_halve_text_near_middle_and_char_fallback() -> None:
+    segs = halve_text("aaa bbb. ccc ddd")
+    assert segs is not None and _sends(segs) == ["aaa bbb.", "ccc ddd"]
+    assert "".join(s.text for s in segs) == "aaa bbb. ccc ddd"
+    segs = halve_text("x" * 10)
+    assert segs is not None and _sends(segs) == ["x" * 5, "x" * 5]
+    assert halve_text("x") is None
+    assert halve_text("  x \n") is None
+
+
+# --- entity rule ------------------------------------------------------------------------------
+
+_ENTITY_Q = "&amp;" * 200 + "x&amp;" * 200
+_WHOLE = re.compile(r"(x|&amp;)+")
+
+
+@pytest.mark.parametrize("kind", [KIND_RUN, KIND_HTML])
+def test_char_boundary_cuts_never_split_an_entity(kind: str) -> None:
+    segs = cut_text(_ENTITY_Q, 7, kind)
+    assert "".join(s.text for s in segs) == _ENTITY_Q
+    pieces = [s.text for s in segs]
+    assert pieces and all(_WHOLE.fullmatch(p) for p in pieces), [p for p in pieces][:5]
+    assert all(len(s.text) <= 7 for s in segs if s.send)
+    halves = halve_text(_ENTITY_Q, kind)
+    assert halves is not None and "".join(s.text for s in halves) == _ENTITY_Q
+    assert all(_WHOLE.fullmatch(s.text) for s in halves)
+
+
+def test_char_boundary_cuts_split_entities_in_plain_text() -> None:
+    segs = cut_text(_ENTITY_Q, 7, KIND_TEXT)
+    assert "".join(s.text for s in segs) == _ENTITY_Q
+    assert any(not _WHOLE.fullmatch(s.text) for s in segs if s.send)
