@@ -16,7 +16,8 @@ def test_core_imports_without_litestar() -> None:
         "import sys;"
         "sys.modules['litestar'] = None;"  # poison: any litestar import will fail loudly
         "import ltbridge.core.prompt, ltbridge.core.languages,"
-        " ltbridge.core.token_budget, ltbridge.core.errors, ltbridge.core.formatting;"
+        " ltbridge.core.token_budget, ltbridge.core.errors, ltbridge.core.formatting,"
+        " ltbridge.core.sizing;"
         "print('ok')"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
