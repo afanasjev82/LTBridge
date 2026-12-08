@@ -97,6 +97,60 @@ def test_rules_scope() -> None:
     assert check_answer("<b>x</b>", "<p><b>x</b></p>", None, no_markup) == ()
 
 
+def _para(i: int, n: int = 40) -> str:
+    return "<p>" + " ".join(f"word{i}x{j} alpha." for j in range(n)) + "</p>\n"
+
+
+def test_answer_cut_off_before_a_stray_lt_fails() -> None:
+    doc = (
+        "".join(_para(i) for i in range(3))
+        + "<p>if a <b then stop. And more words here.</p>\n"
+        + "".join(_para(i) for i in range(3, 12))
+    )
+    unit = doc[:2000]
+    answer = unit[: unit.index("<b then")]
+    assert check_answer(unit, answer, "stop", HTML) == (CHECK_TAGS,)
+    assert check_structure(unit, answer, HTML) == (CHECK_TAGS,)
+    tail = "<p>if a <b then " + "word " * 100 + "</p>"
+    assert check_answer(tail, "<p>wenn a</p>", "stop", HTML) == (CHECK_SHORT,)
+
+
+def test_tags_check_sees_script_style_and_comment() -> None:
+    src = (
+        "<p>Hello world, this is text.</p><script>track();</script><style>p{x:1}</style>"
+        "<!-- keep --><p>Bye now.</p>"
+    )
+    dropped = "<p>Hallo Welt, das ist Text.</p><p>Tschuess.</p>"
+    assert check_answer(src, dropped, "stop", HTML) == (CHECK_TAGS,)
+    assert check_structure(src, dropped, HTML) == (CHECK_TAGS,)
+    kept = (
+        "<p>Hallo Welt, das ist Text.</p><script>track();</script><style>p{x:1}</style>"
+        "<!-- keep --><p>Tschuess.</p>"
+    )
+    assert check_answer(src, kept, "stop", HTML) == ()
+    for lost in ("<script>track();</script>", "<style>p{x:1}</style>", "<!-- keep -->"):
+        assert check_answer(src, kept.replace(lost, ""), "stop", HTML) == (CHECK_TAGS,)
+    doctype = "<!DOCTYPE html><p>Hello there.</p>"
+    assert check_answer(doctype, "<p>Hallo.</p>", "stop", HTML) == (CHECK_TAGS,)
+
+
+def test_new_tag_ignores_opaque_pseudo_names() -> None:
+    assert check_answer("<b>x</b>", "<b>y</b>", None, HTML_CUT) == ()
+    assert check_answer("<b>x</b>", "<b>y</b><!-- note -->", None, HTML_CUT) == ()
+    assert check_answer("<b>x</b>", "<i><b>y</b></i>", None, HTML_CUT) == (CHECK_NEW_TAG,)
+
+
+def test_short_check_boundary_in_integer_arithmetic() -> None:
+    for unit_alnum in range(200, 1200, 7):
+        unit = "a" * unit_alnum
+        need = -(-25 * unit_alnum // 100)  # the fewest letters that are not below 25 %
+        assert check_answer(unit, "b" * need, None, PLAIN) == ()
+        assert check_answer(unit, "b" * (need - 1), None, PLAIN) == (CHECK_SHORT,)
+        need_dense = -(-8 * unit_alnum // 100)
+        assert check_answer(unit, "b" * need_dense, None, DENSE) == ()
+        assert check_answer(unit, "b" * (need_dense - 1), None, DENSE) == (CHECK_SHORT,)
+
+
 def test_check_structure_subset() -> None:
     assert check_structure("Hello", "", PLAIN) == ()
     assert check_structure("a" * 1000, "b", PLAIN) == ()

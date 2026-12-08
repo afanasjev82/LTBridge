@@ -66,7 +66,7 @@ def test_tokens_cover_text_exactly_on_seeded_corpus() -> None:
         tokens = h.tokenize_html(text)
         _assert_covers(text, tokens)
         for tok in tokens:
-            assert tok.kind in {"text", "start", "end", "opaque", "broken"}
+            assert tok.kind in {"text", "start", "end", "opaque"}
             assert tok.name == tok.name.lower()
         # The other readers are total as well.
         h.parse_html(text)
@@ -153,20 +153,61 @@ def test_cdata_doctype_and_processing_instruction_are_opaque() -> None:
         assert [(t.kind, t.start, t.end) for t in tokens] == [("opaque", 0, len(text))]
 
 
-def test_unterminated_tag_and_comment_are_broken() -> None:
-    for text in (
-        '<p class="x',
-        "<!-- a",
-        "a<p",
-        "<script>x",
-        "<script>x</script",
-        "<!DOCTYPE",
-        "<![CDATA[x",
-        "<p>a<b",
-    ):
-        tokens = h.tokenize_html(text)
-        _assert_covers(text, tokens)
-        assert tokens[-1].kind == "broken" and tokens[-1].end == len(text)
+@pytest.mark.parametrize(
+    ("text", "kinds"),
+    [
+        ('<p class="x', ["text"]),
+        ("<!-- a", ["text"]),
+        ("a<p", ["text"]),
+        ("<script>x", ["text"]),
+        ("<script>x</script", ["text"]),
+        ("<!DOCTYPE", ["text"]),
+        ("<![CDATA[x", ["text"]),
+        ("<p>a<b", ["start", "text"]),
+        ("<p title='x <b>y</b>", ["text", "start", "text", "end"]),
+    ],
+)
+def test_unterminated_markup_is_text(text: str, kinds: list[str]) -> None:
+    tokens = h.tokenize_html(text)
+    _assert_covers(text, tokens)
+    assert [t.kind for t in tokens] == kinds
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "if a <b then <i>x</i> end",
+            [("text", "if a <b then "), ("start", "<i>"), ("text", "x"), ("end", "</i>")]
+            + [("text", " end")],
+            id="stray-lt-letter-before-a-tag",
+        ),
+        pytest.param(
+            "<p>First line<br Second line goes here.</p>",
+            [("start", "<p>"), ("text", "First line<br Second line goes here."), ("end", "</p>")],
+            id="br-missing-its-gt",
+        ),
+        pytest.param(
+            "a </b then <p>x</p>",
+            [("text", "a </b then "), ("start", "<p>"), ("text", "x"), ("end", "</p>")],
+            id="end-tag-missing-its-gt",
+        ),
+    ],
+)
+def test_stray_lt_does_not_swallow_the_rest(text: str, expected: list[tuple[str, str]]) -> None:
+    tokens = h.tokenize_html(text)
+    _assert_covers(text, tokens)
+    assert [(t.kind, text[t.start : t.end]) for t in tokens] == expected
+
+
+def test_stray_lt_text_is_seen_by_every_reader() -> None:
+    text = "<p>if a <b then stop.</p><p>More words.</p>"
+    assert h.strip_markup(text) == " if a <b then stop.  More words. "
+    assert h.opening_tag_counts(text) == {"p": 2}
+    assert h.has_tags("Paragraph one if x <y holds\n\nParagraph two") is False
+    assert h.has_markup("Paragraph one if x <y holds") is False
+    nodes = h.parse_html(text)
+    assert nodes is not None and [n.name for n in nodes] == ["p", "p"]
 
 
 def test_literal_less_than_is_text() -> None:
@@ -210,11 +251,15 @@ def test_parse_void_elements_need_no_close() -> None:
     assert [n.kind for n in top] == ["text", "opaque", "void", "text", "opaque"]
 
 
-@pytest.mark.parametrize(
-    "text", ["<p>a", "a</p>", "<p><b>a</p></b>", "<div/>", '<p class="x', "<p>a</br></p>"]
-)
+@pytest.mark.parametrize("text", ["<p>a", "a</p>", "<p><b>a</p></b>", "<div/>", "<p>a</br></p>"])
 def test_parse_returns_none_for_malformed(text: str) -> None:
     assert h.parse_html(text) is None
+
+
+def test_parse_reads_unterminated_tag_as_text() -> None:
+    text = '<p class="x'
+    nodes = h.parse_html(text)
+    assert nodes is not None and [(n.kind, n.start, n.end) for n in nodes] == [("text", 0, 11)]
 
 
 def test_has_markup() -> None:
@@ -228,14 +273,62 @@ def test_has_tags_ignores_opaque_only() -> None:
     assert h.has_tags("<!-- c --> Para one\n\nPara two") is False
     assert h.has_tags("<!DOCTYPE html>x") is False
     assert h.has_tags("a <b>x</b>") is True
-    assert h.has_tags('<p class="x') is True
+    assert h.has_tags("a</b>") is True
+    assert h.has_tags('<p class="x') is False
     assert h.has_tags("a < b") is False
 
 
 def test_opening_tag_counts() -> None:
     assert h.opening_tag_counts("<P>a</P><br/><br><IMG src=x>") == {"p": 1, "br": 2, "img": 1}
-    assert h.opening_tag_counts("<!--<b>--><script>'<i>'</script>") == {}
     assert h.opening_tag_counts("a</b><p") == {}
+
+
+def test_opening_tag_counts_count_opaque_elements() -> None:
+    text = (
+        "<!DOCTYPE html><!--<b>--><script>'<i>'</script><STYLE>p{}</STYLE>"
+        "<![CDATA[x]]><!-- c --><p>a</p><?xml v?><!x>"
+    )
+    assert h.opening_tag_counts(text) == {
+        "!doctype": 1,
+        "!--": 2,
+        "script": 1,
+        "style": 1,
+        "![cdata[": 1,
+        "p": 1,
+    }
+    assert h.opening_tag_counts("<p>a</p>", opaque=False) == {"p": 1}
+    assert h.opening_tag_counts("<!-- c --><script>x</script>", opaque=False) == {}
+
+
+def test_raw_element_closes_only_on_its_exact_name() -> None:
+    text = "<script>a</script-x>b</scripts>c</script >d"
+    tokens = h.tokenize_html(text)
+    assert [(t.kind, text[t.start : t.end]) for t in tokens] == [
+        ("opaque", "<script>a</script-x>b</scripts>c</script >"),
+        ("text", "d"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tag", "self_closing"),
+    [
+        ("<a href=/>", False),
+        ("<a href=x/>", False),
+        ("<a href=/ >", False),
+        ("<br/>", True),
+        ('<a href="x"/>', True),
+        ("<a b/>", True),
+        ("<a / >", False),
+    ],
+)
+def test_self_closing_only_outside_an_unquoted_value(tag: str, self_closing: bool) -> None:
+    tokens = h.tokenize_html(tag)
+    assert [(t.kind, t.self_closing) for t in tokens] == [("start", self_closing)]
+
+
+def test_unquoted_slash_value_is_a_start_tag_needing_its_end() -> None:
+    nodes = h.parse_html("<a href=/>x</a>")
+    assert nodes is not None and [(n.kind, n.name) for n in nodes] == [("element", "a")]
 
 
 def test_strip_markup_decodes_entities() -> None:
