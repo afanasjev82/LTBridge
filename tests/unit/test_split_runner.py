@@ -40,7 +40,6 @@ from tests.unit.fake_engine import (
     unit_text,
 )
 
-CYCLE_B = pytest.mark.xfail(strict=True, reason="html: cycle b")
 CYCLE_C = pytest.mark.xfail(strict=True, reason="helpers, bytes, budget, observer: cycle c")
 
 T_MAX = 1820
@@ -420,7 +419,6 @@ def p_blocks(n: int, start: int = 0) -> str:
     return "\n".join(f"<p>{paragraph(start + i)}</p>" for i in range(n))
 
 
-@CYCLE_B
 async def test_dropped_tags_are_repaired() -> None:
     q = "\n".join(f"<p>Para {i} has <b>bold {i}</b> text here.</p>" for i in range(6))
 
@@ -435,7 +433,6 @@ async def test_dropped_tags_are_repaired() -> None:
     assert res.fallback is None
 
 
-@CYCLE_B
 async def test_new_tag_around_cut_fragment_is_repaired() -> None:
     q = p_blocks(30)
     fake = FakeEngine(
@@ -450,7 +447,6 @@ async def test_new_tag_around_cut_fragment_is_repaired() -> None:
     assert res.fallback is None
 
 
-@CYCLE_B
 async def test_inline_only_html_no_identical_resend_and_spaces_kept() -> None:
     q = "Hello <b>bold</b> and <i>it</i> here."
 
@@ -479,7 +475,6 @@ def table_rows(n: int, big: dict[int, str] | None = None) -> str:
     return "<table>\n" + "\n".join(rows) + "\n</table>"
 
 
-@CYCLE_B
 async def test_table_200_rows_one_oversized_cell_opens_only_that_row() -> None:
     big = " ".join(paragraph(1000 + i) for i in range(30))
     q = table_rows(200, {100: big})
@@ -494,7 +489,6 @@ async def test_table_200_rows_one_oversized_cell_opens_only_that_row() -> None:
     assert res.fallback is None
 
 
-@CYCLE_B
 async def test_table_piece_losing_a_tag_regroups_rows_before_cells() -> None:
     q = table_rows(200)
     marker = "Cell 50 "
@@ -513,7 +507,6 @@ async def test_table_piece_losing_a_tag_regroups_rows_before_cells() -> None:
     assert res.fallback is None
 
 
-@CYCLE_B
 async def test_hard_wrapped_run_in_html_joined_lines_passes() -> None:
     q = "<p>line one\nline two\nline three</p>"
     fake = FakeEngine(
@@ -524,7 +517,6 @@ async def test_hard_wrapped_run_in_html_joined_lines_passes() -> None:
     assert res.fallback is None
 
 
-@CYCLE_B
 async def test_unclosed_tag_html_cut_flat_no_oversized_unit() -> None:
     q = "<div>" + "".join(f"<p>{paragraph(i)}" for i in range(40))
     res, fake = await run(q, fmt="html")
@@ -534,7 +526,6 @@ async def test_unclosed_tag_html_cut_flat_no_oversized_unit() -> None:
     assert res.fallback is None
 
 
-@CYCLE_B
 async def test_entities_survive_text_run_step() -> None:
     q = "A &amp; B <b>C&lt;D</b>"
 
@@ -550,7 +541,6 @@ async def test_entities_survive_text_run_step() -> None:
     assert res.fallback is None
 
 
-@CYCLE_B
 async def test_script_block_never_sent() -> None:
     script = "<script>var a = 1;\n\nif (a < 2) { a = 3; }</script>"
     q = p_blocks(30) + "\n" + script + "\n" + p_blocks(30, start=100)
@@ -561,7 +551,6 @@ async def test_script_block_never_sent() -> None:
     assert res.fallback is None
 
 
-@CYCLE_B
 async def test_repair_html_copies_opaque_spans() -> None:
     script = "<script>var a = 1;</script>"
     q = f"<p>One a</p>\n{script}\n<p>Two</p>\n<!-- c -->\n<p>Three</p>\n<p>Four</p>"
@@ -578,7 +567,6 @@ async def test_repair_html_copies_opaque_spans() -> None:
     assert res.fallback is None
 
 
-@CYCLE_B
 async def test_wrapping_div_is_opened() -> None:
     q = "<div>" + p_blocks(30) + "</div>"
     res, fake = await run(q, fmt="html")
@@ -589,7 +577,6 @@ async def test_wrapping_div_is_opened() -> None:
     assert res.fallback is None
 
 
-@CYCLE_B
 async def test_html_without_tags_checked_as_plain_text_with_html_prompt() -> None:
     q = paragraphs(6, 2)
     paras = q.split("\n\n")
@@ -602,7 +589,6 @@ async def test_html_without_tags_checked_as_plain_text_with_html_prompt() -> Non
     assert res.fallback is None
 
 
-@CYCLE_B
 async def test_html_comment_only_checked_as_plain_text() -> None:
     q = "<!-- c --> Para one is here.\n\nPara two is here."
 
@@ -619,7 +605,6 @@ async def test_html_comment_only_checked_as_plain_text() -> None:
     assert res.fallback is None
 
 
-@CYCLE_B
 async def test_html_opaque_spans_split_before_text_cut_and_repair() -> None:
     comment = "<!-- note one\n\nnote two -->"
     script = "<script>var x = 1;\n\nvar y = 2;</script>"
@@ -647,7 +632,11 @@ async def test_html_opaque_spans_split_before_text_cut_and_repair() -> None:
     assert res.stats.repairs == 1
     assert all("<!--" not in user(c) and "<script" not in user(c) for c in fake.chats)
     assert comment in res.translated and script in res.translated
-    assert res.translated == fake_translate(q)
+
+    def without_spans(text: str) -> str:
+        return text.replace(comment, "").replace(script, "")
+
+    assert without_spans(res.translated) == fake_translate(without_spans(q))
     assert res.fallback is None
 
 

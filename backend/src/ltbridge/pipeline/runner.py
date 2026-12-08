@@ -27,10 +27,19 @@ from ..core.checks import (
 )
 from ..core.errors import FALLBACK_INCOMPLETE, FALLBACK_LLM_ERROR, is_request_fault
 from ..core.formatting import improve_formatting
+from ..core.html_cut import cut_html, halve_html, html_text_runs, repair_html, split_opaque
 from ..core.html_tree import has_tags
 from ..core.languages import DetectionResult, Language, get_language_by_code
 from ..core.prompt import Prompt, PromptBuilder
-from ..core.segments import KIND_HTML, KIND_RUN, KIND_TEXT, Segment, render_answer, sent_text
+from ..core.segments import (
+    KIND_HTML,
+    KIND_RUN,
+    KIND_TEXT,
+    Segment,
+    copy,
+    render_answer,
+    sent_text,
+)
 from ..core.text_cut import cut_text, halve_text, repair_text
 from ..core.token_budget import output_cap
 from ..llm_client import Completion, LLMClient
@@ -202,8 +211,6 @@ class _Run:
     async def execute(self) -> tuple[str, str | None, int]:
         """Return ``(translated, fallback, untranslated_chars)``; raise as design 5.6 says."""
         job, q = self.job, self.job.q
-        if job.fmt == "html":
-            raise NotImplementedError("html: cycle b")
         await self._set_budget()
         whole = Segment(q, True, KIND_TEXT if self.structure else KIND_HTML)
         prompt = self._prompt(whole, whole=True)
@@ -257,7 +264,13 @@ class _Run:
         self.budget, self.t_max = budget, t_max
 
     def _first_cut(self, piece: int) -> list[Segment]:
-        return cut_text(self.job.q, piece, KIND_TEXT)
+        """The first cut of a text that does not fit, into pieces of about ``piece`` chars."""
+        q = self.job.q
+        if not self.structure:
+            return cut_html(q, piece)
+        whole = Segment(q, True, KIND_TEXT)
+        cut = self._by_stretch(whole, lambda text, kind: cut_text(text, piece, kind))
+        return [copy(q)] if cut is None else cut
 
     # --- units ----------------------------------------------------------------------------
 
@@ -399,22 +412,43 @@ class _Run:
     # --- cutting a unit ---------------------------------------------------------------------
 
     def _repair(self, segment: Segment) -> list[Segment] | None:
-        """A failed unit cut into smaller units, or None when it cannot be cut."""
+        """A failed unit cut into smaller units, or None when it cannot be cut.
+
+        HTML: repair step 1, else step 2 (its text runs; the unit is not sent again).
+        """
+        if segment.kind == KIND_HTML:
+            return repair_html(segment.text) or html_text_runs(segment.text)
         return self._by_stretch(segment, repair_text)
 
     def _halve(self, segment: Segment) -> list[Segment] | None:
         """A unit above ``T_max`` cut in two, or None when it cannot be cut."""
-        halves = self._by_stretch(segment, halve_text)
+        if segment.kind == KIND_HTML:
+            halves = halve_html(segment.text)
+        else:
+            halves = self._by_stretch(segment, halve_text)
         if halves is None or any(s.send and len(s.text) >= len(segment.text) for s in halves):
             return None
         return halves
 
     def _by_stretch(self, segment: Segment, cutter: _Cutter) -> list[Segment] | None:
-        """``cutter`` applied to the unit; None when nothing was cut."""
-        cut = cutter(segment.text, segment.kind)
-        if cut is None or not any(s.send for s in cut):
+        """``cutter`` applied to each send stretch of the unit; None when nothing was cut.
+
+        For an ``html`` request the opaque spans (comments, ``script``/``style`` blocks) are
+        taken out first and copied, so no cut can fall inside one and none is ever sent.
+        """
+        pieces = split_opaque([segment]) if self.job.fmt == "html" else [segment]
+        changed = len(pieces) > 1
+        out: list[Segment] = []
+        for piece in pieces:
+            cut = cutter(piece.text, piece.kind) if piece.send else None
+            if cut is None:
+                out.append(piece)
+            else:
+                out.extend(cut)
+                changed = True
+        if not changed or not any(s.send for s in out):
             return None
-        return cut
+        return out
 
 
 async def run_translation(
