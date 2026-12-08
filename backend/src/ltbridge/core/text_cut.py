@@ -1,0 +1,540 @@
+"""Plain-text cutting: the first cut, the repair cut and halving.
+
+:func:`cut_text` is a port of the smartech-translate proxy's ``text_split`` (plain-text path):
+it cuts ``q`` into balanced, heading-aware pieces of at most ``target_chars`` characters. Unlike
+the proxy it never gives up: a run without whitespace longer than the target is cut at character
+boundaries, and a text whose content-free blocks have no room beside a neighbour is still cut.
+:func:`repair_text` cuts a failed unit at its coarsest structural boundary into a few balanced
+parts; :func:`halve_text` cuts one in two near the middle.
+
+Every function returns :class:`~ltbridge.core.segments.Segment` lists whose texts join back to
+the input exactly: whitespace at the edges and between pieces is copied, never sent, and a piece
+without letters is copied too. Pure: no I/O, no logging, no module state read at call time.
+"""
+
+from __future__ import annotations
+
+import bisect
+import collections
+import re
+from collections.abc import Callable
+
+from ltbridge.core.segments import (
+    KIND_HTML,
+    KIND_RUN,
+    KIND_TEXT,
+    PARAGRAPH_BREAK,
+    Segment,
+    copy,
+    edge_split,
+    has_letters,
+    unit,
+)
+
+#: Gap levels, strongest first. A plain text is cut at the strongest level that gets every piece
+#: under the limit; a weaker level is used only inside a block that is too long on its own.
+_PARAGRAPH = 1
+_LINE = 2
+_SENTENCE = 3
+_WHITESPACE = 4
+#: A character boundary inside a run without whitespace: the cut of last resort.
+_CHARACTER = 5
+
+#: Penalty, in units of the piece-size bound, a balanced cut pays per level below a paragraph
+#: break: among the cuts that keep the largest piece minimal, a line break wins over a paragraph
+#: break only when it is ``bound / 20`` closer to the ideal piece size.
+_LEVEL_PENALTY = 1 / 20
+
+#: A plain-text paragraph shorter than this many characters is *heading-like*: a piece that ends
+#: on one tends to come back without it, so a cut right after it is used only when no other set
+#: of cuts keeps every piece under the limit.
+HEADING_MAX_CHARS = 80
+
+#: The most parts :func:`repair_text` cuts a failed unit into.
+MAX_REPAIR_PARTS = 4
+
+#: Why :func:`_balanced_cuts` found no cuts.
+_NO_BOUNDARY = "no_boundary"
+_CONTENT_FREE = "content_free"
+
+_WS_RUN = re.compile(r"\s+")
+#: A CJK full stop not followed by whitespace: a zero-length sentence gap right after it.
+_CJK_STOP = re.compile(r"(?<=。)(?=\S)")
+_SENTENCE_END = frozenset(".!?。")
+#: A character reference: ``&name;``, ``&#n;`` or ``&#xh;``.
+_ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);")
+#: Kinds whose text carries character references a character-boundary cut must not split.
+_ENTITY_KINDS = frozenset({KIND_RUN, KIND_HTML})
+
+#: A unit: ``(start, end, level)`` — the span of an uncuttable run of ``q`` and the level of the
+#: gap that FOLLOWS it (the last unit's level is unused).
+_Unit = tuple[int, int, int]
+#: A gap: ``(start, end, level)`` — a whitespace span (possibly empty) that may separate pieces.
+_Gap = tuple[int, int, int]
+
+
+def cut_text(q: str, target_chars: int, kind: str = KIND_TEXT) -> list[Segment]:
+    """Cut ``q`` into balanced pieces of at most ``target_chars`` characters each.
+
+    Invariant: ``"".join(s.text for s in result) == q``. Every sent segment has no edge
+    whitespace, holds a letter and has at most ``target_chars`` characters (at least 1: a
+    smaller target is read as 1). Outer whitespace and the separators between pieces are copy
+    segments; a piece without letters is a copy segment.
+
+    The pieces are as few as possible and of roughly equal size (balanced, not greedy). They are
+    cut at paragraph breaks (a blank line); a paragraph longer than the target on its own is cut
+    at line breaks, a line at sentence ends (``. ``, ``! ``, ``? `` and the CJK full stop), then
+    at whitespace, and a run without whitespace at character boundaries into equal slices. With
+    ``kind`` :data:`KIND_RUN` or :data:`KIND_HTML` a character-boundary cut never falls inside a
+    character reference. A cut right after a heading-like paragraph (see
+    :data:`HEADING_MAX_CHARS`) is avoided when possible, and every piece holds a letter when
+    the target allows it (else content-free pieces are cut like any other and copied).
+
+    When ``q`` without its outer whitespace fits, the result is ``edge_split(q, kind)``. Never
+    returns None and never raises on a ``str``.
+    """
+    target = max(1, target_chars)
+    start = len(q) - len(q.lstrip())
+    end = len(q.rstrip())
+    if end - start <= target:
+        return edge_split(q, kind)
+    gaps = _text_gaps(q, start, end)
+    units = _text_units(q, gaps, start, end, target, kind)
+    content: list[bool] | None = [has_letters(q[s:e], kind) for s, e, _ in units]
+    if not any(content or []):
+        content = None
+    headings = _heading_cuts(q, gaps, start, units, kind)
+    cuts = _balanced_cuts(units, target, headings, content)
+    if isinstance(cuts, str):
+        cuts = _balanced_cuts(units, target, headings, None)
+    if isinstance(cuts, str):  # unreachable: every unit fits alone, so cutting after each does
+        cuts = list(range(len(units) - 1))
+    return _segments(q, units, cuts, kind)
+
+
+def repair_text(
+    text: str, kind: str = KIND_TEXT, max_parts: int = MAX_REPAIR_PARTS
+) -> list[Segment] | None:
+    """Cut a failed unit into at most ``max_parts`` balanced parts at its coarsest boundary.
+
+    The level is the coarsest of paragraph break, line break and sentence end (never plain
+    whitespace, never inside a sentence) at which ``text`` has at least two spans with letters.
+    A span without letters rides with the span before it (the first span with letters when it
+    leads), so every part holds a letter. The spans are grouped into
+    ``min(max_parts, number of spans)`` parts that keep the largest part as small as possible.
+
+    Invariant: ``"".join(s.text for s in result) == text``; edge whitespace and separators are
+    copy segments. Returns None when no level gives two spans with letters, or ``max_parts < 2``.
+    """
+    start = len(text) - len(text.lstrip())
+    end = len(text.rstrip())
+    if start >= end or max_parts < 2:
+        return None
+    gaps = _text_gaps(text, start, end)
+    for level in (_PARAGRAPH, _LINE, _SENTENCE):
+        units = _letter_spans(text, [g for g in gaps if g[2] <= level], start, end, kind)
+        if len(units) >= 2:
+            break
+    else:
+        return None
+    k = min(max_parts, len(units))
+    every = [True] * len(units)
+    cuts = _cuts_within(units, len(text), k, every, _next_content(units, None), None)
+    if cuts is None:  # unreachable: every unit holds a letter and k <= len(units)
+        return None
+    return _segments(text, units, cuts, kind)
+
+
+def halve_text(text: str, kind: str = KIND_TEXT) -> list[Segment] | None:
+    """Cut ``text`` in two at the gap nearest its middle, else at the middle character.
+
+    A gap of any level qualifies; each scores ``abs(left - half) + level * _LEVEL_PENALTY *
+    len(text)`` (``left`` the length of the first part, ``half`` half the stripped length) and
+    the lowest score wins. A text without a gap is cut at its middle character (outside a
+    character reference for :data:`KIND_RUN` and :data:`KIND_HTML`).
+
+    Invariant: ``"".join(s.text for s in result) == text``. Returns None when the stripped text
+    has fewer than 2 characters.
+    """
+    start = len(text) - len(text.lstrip())
+    end = len(text.rstrip())
+    if end - start < 2:
+        return None
+    half = (end - start) / 2
+    best: tuple[int, int] | None = None
+    best_score = 0.0
+    for g_start, g_end, level in _text_gaps(text, start, end):
+        score = abs(g_start - start - half) + level * _LEVEL_PENALTY * len(text)
+        if best is None or score < best_score:
+            best, best_score = (g_start, g_end), score
+    if best is None:
+        mid = _outside_entity(text, start, start + (end - start) // 2, end - 1, kind)
+        best = (mid, mid)
+    units = [(start, best[0], _CHARACTER), (best[1], end, _PARAGRAPH)]
+    return _segments(text, units, [0], kind)
+
+
+def _segments(q: str, units: list[_Unit], cuts: list[int], kind: str) -> list[Segment]:
+    """``q`` as segments: the pieces ``units`` cut after each index in ``cuts``, with the
+    whitespace before, between and after them copied."""
+    out = [copy(q[: units[0][0]])]
+    prev_end = units[0][0]
+    first = 0
+    for last in [*cuts, len(units) - 1]:
+        s, e = units[first][0], units[last][1]
+        out.append(copy(q[prev_end:s]))
+        out.append(unit(q[s:e], kind))
+        prev_end = e
+        first = last + 1
+    out.append(copy(q[prev_end:]))
+    return [seg for seg in out if seg.text]
+
+
+def _letter_spans(text: str, gaps: list[_Gap], start: int, end: int, kind: str) -> list[_Unit]:
+    """``text[start:end]`` cut at ``gaps`` into spans, each span without letters joined to the
+    span with letters before it (the first one when it leads); ``[]`` when none has letters."""
+    spans: list[_Unit] = []
+    seg_start = start
+    for g_start, g_end, level in gaps:
+        spans.append((seg_start, g_start, level))
+        seg_start = g_end
+    spans.append((seg_start, end, _PARAGRAPH))
+    units: list[_Unit] = []
+    lead: int | None = None
+    for s, e, level in spans:
+        if has_letters(text[s:e], kind):
+            units.append((s if lead is None else lead, e, level))
+            lead = None
+        elif units:
+            units[-1] = (units[-1][0], e, level)
+        elif lead is None:
+            lead = s
+    return units
+
+
+def _outside_entity(q: str, lo: int, pos: int, hi: int, kind: str) -> int:
+    """``pos``, a character-boundary cut in ``q[lo:]``, moved out of a character reference it
+    would split: to the reference's ``&`` when that is after ``lo``, else past its ``;`` when
+    that is at most ``hi``, else left as is (the reference is longer than the room). Only for
+    :data:`KIND_RUN` and :data:`KIND_HTML`."""
+    if kind not in _ENTITY_KINDS:
+        return pos
+    amp = q.rfind("&", lo, pos)
+    if amp == -1:
+        return pos
+    m = _ENTITY.match(q, amp)
+    if m is None or m.end() <= pos:
+        return pos
+    if amp > lo:
+        return amp
+    if m.end() <= hi:
+        return m.end()
+    return pos
+
+
+def _char_cuts(q: str, s: int, e: int, max_chars: int, kind: str) -> list[int]:
+    """Cut positions inside ``q[s:e]`` (a run without whitespace) giving slices of at most
+    ``max_chars`` characters, as equal as possible."""
+    points: list[int] = []
+    prev = s
+    while e - prev > max_chars:
+        left = e - prev
+        slices = -(-left // max_chars)
+        pos = prev + -(-left // slices)
+        pos = _outside_entity(q, prev, pos, min(prev + max_chars, e - 1), kind)
+        points.append(pos)
+        prev = pos
+    return points
+
+
+def _text_gaps(q: str, start: int, end: int) -> list[_Gap]:
+    """Every gap inside ``q[start:end]``, in order, with its level."""
+    gaps: list[_Gap] = []
+    for m in _WS_RUN.finditer(q, start, end):
+        run = m.group()
+        if PARAGRAPH_BREAK.search(run.replace("\r\n", " \n").replace("\r", "\n")):
+            level = _PARAGRAPH
+        elif "\n" in run or "\r" in run:
+            level = _LINE
+        elif q[m.start() - 1] in _SENTENCE_END:
+            level = _SENTENCE
+        else:
+            level = _WHITESPACE
+        gaps.append((m.start(), m.end(), level))
+    for m in _CJK_STOP.finditer(q, start, end):
+        if m.start() < end:
+            gaps.append((m.start(), m.start(), _SENTENCE))
+    gaps.sort()
+    return gaps
+
+
+def _text_units(
+    q: str, gaps: list[_Gap], start: int, end: int, max_chars: int, kind: str
+) -> list[_Unit]:
+    """``q[start:end]`` (whose gaps are ``gaps``) cut into units, each ``<= max_chars``, using
+    the strongest gap level that works inside each block; a run without any gap that is too long
+    is cut at character boundaries (see :func:`_char_cuts`)."""
+    units: list[_Unit] = []
+
+    def cut(s: int, e: int, level: int, follow: int) -> None:
+        if e - s <= max_chars:
+            units.append((s, e, follow))
+            return
+        if level >= _CHARACTER:
+            prev = s
+            for point in _char_cuts(q, s, e, max_chars, kind):
+                units.append((prev, point, _CHARACTER))
+                prev = point
+            units.append((prev, e, follow))
+            return
+        inner = [g for g in gaps if s < g[0] and g[1] < e and g[2] <= level]
+        if not inner:
+            cut(s, e, level + 1, follow)
+            return
+        seg_start = s
+        for g_start, g_end, g_level in inner:
+            cut(seg_start, g_start, level + 1, g_level)
+            seg_start = g_end
+        cut(seg_start, e, level + 1, follow)
+
+    cut(start, end, _PARAGRAPH, _PARAGRAPH)
+    return units
+
+
+def _heading_cuts(q: str, gaps: list[_Gap], start: int, units: list[_Unit], kind: str) -> set[int]:
+    """Indices ``b`` of the units a cut after which would end a piece on a heading-like
+    paragraph: the gap after unit ``b`` is a paragraph break and the paragraph that ends there
+    is shorter than :data:`HEADING_MAX_CHARS` or has no letters (a rule line such as
+    ``=====``, whatever its length)."""
+    para_starts = [start] + [g_end for _, g_end, level in gaps if level == _PARAGRAPH]
+    headings: set[int] = set()
+    for b, (_, e, level) in enumerate(units[:-1]):
+        if level != _PARAGRAPH:
+            continue
+        para_start = para_starts[bisect.bisect_right(para_starts, e - 1) - 1]
+        if e - para_start < HEADING_MAX_CHARS or not has_letters(q[para_start:e], kind):
+            headings.add(b)
+    return headings
+
+
+#: "Not coverable" in :func:`_min_pieces`.
+_INFINITE = 1 << 60
+
+
+def _next_content(units: list[_Unit], content: list[bool] | None) -> list[int]:
+    """``result[a]``: the first unit ``b >= a`` with content (``len(units)`` when none): a piece
+    starting at unit ``a`` must reach at least unit ``result[a]``. ``content=None``: every unit
+    has content."""
+    m = len(units)
+    if content is None:
+        return list(range(m + 1))
+    result = [m] * (m + 1)
+    for a in range(m - 1, -1, -1):
+        result[a] = a if content[a] else result[a + 1]
+    return result
+
+
+def _cover_row(
+    units: list[_Unit],
+    bound: int,
+    nxt: list[int],
+    value: Callable[[int], int],
+    row: list[int] | None = None,
+) -> list[int]:
+    """``row[a]``: the smallest ``value(b)`` over the last units ``b`` a piece starting at unit
+    ``a`` may have — ``nxt[a] <= b`` (the piece holds content) and ``units[a:b+1]`` spans at
+    most ``bound`` characters — or :data:`_INFINITE` when there is none; ``row[len(units)] ==
+    0``.
+
+    Both ends of the window ``[nxt[a], reach(a)]`` only slide left as ``a`` does, so one pass
+    with a sliding-window minimum does it: ``O(len(units))``. ``value(b)`` is asked once per
+    ``b``, after every ``row[a']`` with ``a' > b`` is set, so it may read the row being built
+    (pass that list as ``row``, filled with :data:`_INFINITE` and a final ``0``).
+    """
+    m = len(units)
+    if row is None:
+        row = [_INFINITE] * m + [0]
+    window: collections.deque[tuple[int, int]] = collections.deque()  # (b, value), min at right
+    low = m  # every b >= low has been offered to the window
+    reach = m - 1
+    for a in range(m - 1, -1, -1):
+        while low > nxt[a]:
+            low -= 1
+            v = value(low)
+            if v >= _INFINITE:
+                continue
+            while window and window[0][1] >= v:
+                window.popleft()
+            window.appendleft((low, v))
+        while reach > a and units[reach][1] - units[a][0] > bound:
+            reach -= 1
+        while window and window[-1][0] > reach:
+            window.pop()
+        if window and units[a][1] - units[a][0] <= bound:
+            row[a] = window[-1][1]
+    return row
+
+
+def _min_pieces(units: list[_Unit], bound: int, allowed: list[bool], nxt: list[int]) -> list[int]:
+    """``result[a]``: the fewest pieces, each spanning at most ``bound`` characters and holding
+    content (``nxt``, see :func:`_next_content`), that cover ``units[a:]`` cutting only after a
+    unit ``b`` with ``allowed[b]`` (:data:`_INFINITE` when none do); ``result[len(units)] ==
+    0``."""
+    m = len(units)
+    result = [_INFINITE] * m + [0]
+
+    def value(b: int) -> int:
+        if not (allowed[b] or b == m - 1) or result[b + 1] >= _INFINITE:
+            return _INFINITE
+        return 1 + result[b + 1]
+
+    return _cover_row(units, bound, nxt, value, result)
+
+
+def _heading_table(
+    units: list[_Unit], bound: int, k: int, cost: list[int], nxt: list[int]
+) -> list[list[int]]:
+    """``table[j][a]``: the fewest heading cuts (``cost[b]`` is 1 for a cut after a heading
+    unit ``b``, else 0) that cover ``units[a:]`` with at most ``j`` pieces, each spanning at
+    most ``bound`` characters and holding content (:data:`_INFINITE` when none do);
+    ``table[j][len(units)] == 0``.
+
+    ``table[j][a] = min over the piece's last unit b of table[j-1][b+1] + cost[b]`` (``b`` the
+    last unit: no cut, cost 0); each row is one :func:`_cover_row` pass: ``O(k * len(units))``.
+    """
+    m = len(units)
+    table = [[_INFINITE] * m + [0]]
+    for _ in range(k):
+        prev = table[-1]
+
+        def value(b: int, prev: list[int] = prev) -> int:
+            if b == m - 1:
+                return 0
+            return min(prev[b + 1] + cost[b], _INFINITE)
+
+        table.append(_cover_row(units, bound, nxt, value))
+    return table
+
+
+#: Above this many cells (pieces × units) the exact fewest-heading-cuts search is skipped and a
+#: heading cut that cannot be avoided allows every other one (the earlier all-or-nothing rule).
+#: The cap bounds the search, which runs on the event loop, to about a quarter of a second.
+_HEADING_SEARCH_CELLS = 100_000
+
+
+def _balanced_cuts(
+    units: list[_Unit], max_chars: int, headings: set[int], content: list[bool] | None
+) -> list[int] | str:
+    """Indices ``b`` of the units after which to cut; :data:`_NO_BOUNDARY` when no cuts keep
+    every piece ``<= max_chars``, :data:`_CONTENT_FREE` when some do but only with a piece
+    without content.
+
+    Every piece holds a unit with content (``content[b]``; ``None``: every unit has content),
+    so a content-free unit rides with a neighbour, on whichever side the steps below choose:
+    a cut right after a short one is a heading cut like any other.
+
+    1. The fewest pieces ``k`` with every gap allowed (the count never grows for a heading
+       or for a content-free unit).
+    2. The fewest cuts right after a heading-like paragraph (``headings``) that ``k`` pieces
+       under the limit need: usually none; when some are unavoidable, still as few as possible.
+    3. The smallest bound ``M`` on the largest piece that still allows ``k`` pieces with that
+       many heading cuts (a binary search: min-max balance).
+    4. The cuts themselves, one by one, each closest to ``remaining / pieces_left`` (plus a
+       small penalty per weaker gap level) among the cuts that keep every piece ``<= M`` and
+       leave the rest coverable by the pieces left within the heading-cut budget — so no piece
+       is a tiny remainder when an even partition exists.
+    """
+    m = len(units)
+    every = [True] * m
+    nxt = _next_content(units, content)
+    k = _min_pieces(units, max_chars, every, nxt)[0]
+    if k >= _INFINITE:
+        if _min_pieces(units, max_chars, every, _next_content(units, None))[0] < _INFINITE:
+            return _CONTENT_FREE
+        return _NO_BOUNDARY
+    no_heading = [b not in headings for b in range(m)]
+    if _min_pieces(units, max_chars, no_heading, nxt)[0] <= k:
+        cuts = _cuts_within(units, max_chars, k, no_heading, nxt, None)
+    elif k * m > _HEADING_SEARCH_CELLS:
+        cuts = _cuts_within(units, max_chars, k, every, nxt, None)
+    else:
+        cost = [0 if ok else 1 for ok in no_heading]
+        budget = _heading_table(units, max_chars, k, cost, nxt)[k][0]
+        cuts = _cuts_within(units, max_chars, k, every, nxt, (cost, budget))
+    return _NO_BOUNDARY if cuts is None else cuts
+
+
+def _cuts_within(
+    units: list[_Unit],
+    max_chars: int,
+    k: int,
+    allowed: list[bool],
+    nxt: list[int],
+    heading_budget: tuple[list[int], int] | None,
+) -> list[int] | None:
+    """Steps 3 and 4 of :func:`_balanced_cuts`: ``k`` pieces cut only where ``allowed``, and,
+    with ``heading_budget = (cost, budget)``, with at most ``budget`` heading cuts."""
+    m = len(units)
+
+    def covers(bound: int) -> bool:
+        if heading_budget is None:
+            return _min_pieces(units, bound, allowed, nxt)[0] <= k
+        cost, budget = heading_budget
+        return _heading_table(units, bound, k, cost, nxt)[k][0] <= budget
+
+    lo = max(e - s for s, e, _ in units)
+    hi = max_chars
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if covers(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    bound = lo
+
+    if heading_budget is None:
+        fewest = _min_pieces(units, bound, allowed, nxt)
+        # most[a]: the most pieces units[a:] can be cut into (one per allowed cut, plus one;
+        # an upper bound when some units have no content). It never binds: `k` is the fewest
+        # pieces, so fewest[b + 1] >= left - 1 for any first piece within the limit.
+        most = [0] * (m + 1)
+        for a in range(m - 1, -1, -1):
+            most[a] = most[a + 1] + (1 if allowed[a] and a < m - 1 else 0)
+        most = [n + 1 for n in most]
+
+        def ok(b: int, left: int) -> bool:
+            return allowed[b] and nxt[a] <= b and fewest[b + 1] <= left - 1 <= most[b + 1]
+
+    else:
+        cost, budget_left = heading_budget
+        table = _heading_table(units, bound, k, cost, nxt)
+
+        # A suffix covered by FEWER than `left - 1` pieces would make fewer than `k` pieces in
+        # all, and `k` is the fewest, so "at most" here is exactly `left - 1` pieces.
+        def ok(b: int, left: int) -> bool:
+            return nxt[a] <= b and table[left - 1][b + 1] + cost[b] <= budget_left
+
+    cuts: list[int] = []
+    a = 0
+    left = k
+    total_end = units[-1][1]
+    while left > 1:
+        ideal = (total_end - units[a][0]) / left
+        best_b = -1
+        best_score = 0.0
+        b = a
+        while b < m - 1 and units[b][1] - units[a][0] <= bound:
+            if ok(b, left):
+                length = units[b][1] - units[a][0]
+                score = abs(length - ideal) + (units[b][2] - 1) * _LEVEL_PENALTY * bound
+                if best_b == -1 or score < best_score:
+                    best_b, best_score = b, score
+            b += 1
+        if best_b == -1:
+            return None  # unreachable: the search above proved a k-piece cover within `bound`
+        cuts.append(best_b)
+        if heading_budget is not None:
+            budget_left -= heading_budget[0][best_b]
+        a = best_b + 1
+        left -= 1
+    return cuts
