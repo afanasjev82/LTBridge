@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import dataclasses
+import logging
+import math
 import os
 from collections.abc import Iterator
 
 import pytest
 from ltbridge.__main__ import _build_parser, _export_env
-from ltbridge.config import Config, env_flag
+from ltbridge.config import Config, env_flag, split_flag
 
 SPLIT_FIELDS = [
     "split_enabled",
@@ -111,6 +113,103 @@ def test_parser_defaults_without_environment(monkeypatch: pytest.MonkeyPatch) ->
         a.split_max_calls,
         a.split_deadline_s,
     ) == (True, 0, 3.5, 4, 64, 300.0)
+
+
+@pytest.mark.parametrize(
+    "raw,expected,warned",
+    [
+        (None, True, False),
+        ("", True, False),
+        ("   ", True, False),
+        ("1", True, False),
+        ("true", True, False),
+        (" On ", True, False),
+        ("YES", True, False),
+        ("0", False, False),
+        ("false", False, False),
+        (" OFF ", False, False),
+        ("No", False, False),
+        ("enabled", True, True),
+        ("y", True, True),
+        ("2", True, True),
+    ],
+)
+def test_split_switch_fails_safe(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    raw: str | None,
+    expected: bool,
+    warned: bool,
+) -> None:
+    if raw is None:
+        monkeypatch.delenv("LTBRIDGE_SPLIT", raising=False)
+    else:
+        monkeypatch.setenv("LTBRIDGE_SPLIT", raw)
+    monkeypatch.setenv("LTBRIDGE_LLM_URL", "u")
+    for read in (
+        lambda: split_flag(),
+        lambda: Config.from_env().split_enabled,
+        lambda: _build_parser().parse_args(["--llm-url", "u"]).split,
+    ):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert read() is expected
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        assert len(warnings) == (1 if warned else 0)
+        assert all("LTBRIDGE_SPLIT" in w for w in warnings)
+
+
+def test_env_flag_keeps_its_behaviour_for_other_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LTBRIDGE_OTHER", "")
+    assert env_flag("LTBRIDGE_OTHER", True) is False
+    monkeypatch.setenv("LTBRIDGE_OTHER", "enabled")
+    assert env_flag("LTBRIDGE_OTHER", True) is False
+
+
+@pytest.mark.parametrize(
+    "field,bad,good",
+    [
+        ("split_expansion", math.nan, 3.5),
+        ("split_expansion", math.inf, 3.5),
+        ("split_expansion", -1.0, 3.5),
+        ("split_deadline_s", math.nan, 300.0),
+        ("split_deadline_s", -math.inf, 300.0),
+        ("split_deadline_s", -5.0, 300.0),
+        ("split_max_tokens", -1, 0),
+        ("split_parallel", 0, 1),
+        ("split_parallel", -3, 1),
+        ("split_max_calls", 0, 1),
+        ("split_max_calls", -1, 1),
+    ],
+)
+def test_bad_split_numbers_are_normalised(field: str, bad: float, good: float) -> None:
+    c = Config(llm_url="u", **{field: bad})  # type: ignore[arg-type]
+    assert getattr(c, field) == good
+
+
+def test_good_split_numbers_and_other_fields_are_kept() -> None:
+    c = Config(
+        llm_url="u",
+        split_expansion=0.0,
+        split_deadline_s=0.0,
+        split_max_tokens=0,
+        split_parallel=1,
+        split_max_calls=1,
+        llm_max_tokens=-5,
+        llm_timeout=-1.0,
+        llm_chars_per_token=math.nan,
+    )
+    assert (c.split_expansion, c.split_deadline_s, c.split_max_tokens) == (0.0, 0.0, 0)
+    assert (c.split_parallel, c.split_max_calls) == (1, 1)
+    assert c.llm_max_tokens == -5 and c.llm_timeout == -1.0
+    assert math.isnan(c.llm_chars_per_token)
+
+
+def test_nan_expansion_from_env_does_not_break_sizing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LTBRIDGE_LLM_URL", "u")
+    monkeypatch.setenv("LTBRIDGE_SPLIT_EXPANSION", "nan")
+    c = Config.from_env()
+    assert c.split_expansion == 3.5
 
 
 @pytest.fixture

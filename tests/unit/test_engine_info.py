@@ -225,7 +225,8 @@ async def test_tokenize_404_and_405_held_60s(status: int) -> None:
 
 
 @pytest.mark.parametrize(
-    "failure", [HelperCallError(500), HelperCallError(None), TimeoutError()],
+    "failure",
+    [HelperCallError(500), HelperCallError(None), TimeoutError()],
     ids=["500", "transport", "timeout"],
 )
 async def test_tokenize_other_failures_held_5s(failure: BaseException) -> None:
@@ -290,6 +291,94 @@ async def test_helper_exceptions_of_any_type_never_raise() -> None:
     info = make(stub, clock)
     assert await info.model_limit() is None
     assert await info.count("s", "u") is None
+
+
+async def test_first_read_waits_at_most_first_read_wait() -> None:
+    gate = asyncio.Event()
+    stub = StubLLM(limits=[gate, 8192])
+    info = make(stub)
+    started = time.monotonic()
+    assert await info.model_limit() is None  # the request runs as "limit unknown"
+    waited = time.monotonic() - started
+    assert engine.FIRST_READ_WAIT_S <= waited + 0.05
+    assert waited < engine.HELPER_TIMEOUT_S
+    # The shared read keeps running and fills the cache.
+    gate.set()
+    await settle()
+    assert await info.model_limit() == 8192
+    assert stub.reads == 1
+
+
+@pytest.mark.parametrize("value", [0, -1])
+async def test_limit_at_or_below_zero_is_a_failed_read(value: int) -> None:
+    clock = Clock()
+    stub = StubLLM(limits=[value])
+    info = make(stub, clock)
+    assert await info.model_limit() is None
+    clock.advance(1)
+    assert await info.model_limit() is None
+    assert stub.reads == 1  # held like a failed read
+
+
+@pytest.mark.parametrize("value", [0, -1])
+async def test_count_with_limit_at_or_below_zero_does_not_store_it(value: int) -> None:
+    stub = StubLLM(counts=[TokenCount(5, value)])
+    info = make(stub)
+    assert await info.count("s", "u") == 5
+    assert await info.model_limit() == 8192
+    assert stub.reads == 1
+
+
+async def test_success_after_another_call_failed_keeps_the_hold() -> None:
+    clock = Clock()
+    slow = asyncio.Event()
+    probe_gate = asyncio.Event()
+
+    class Ordered(StubLLM):
+        async def tokenize(self, system: str, user: str, *, timeout_s: float) -> TokenCount:
+            self.tokenize_calls += 1
+            call = self.tokenize_calls
+            if call == 1:
+                await slow.wait()
+                return TokenCount(1, None)
+            if call == 2:
+                raise HelperCallError(500)
+            if call == 3:
+                await probe_gate.wait()
+                return TokenCount(7, None)
+            return TokenCount(10, None)
+
+    stub = Ordered()
+    info = make(stub, clock)
+    first = asyncio.create_task(info.count("s", "u"))
+    await settle()
+    assert await info.count("s", "u") is None  # call 2 fails: hold
+    slow.set()
+    assert await first == 1  # call 1 succeeds after the failure
+    clock.advance(5.1)
+    probe = asyncio.create_task(info.count("s", "u"))
+    await settle()
+    # Still held: the call after the hold is the single probe; others get None at once.
+    assert await info.count("s", "u") is None
+    assert stub.tokenize_calls == 3
+    probe_gate.set()
+    assert await probe == 7
+
+
+@pytest.mark.parametrize("pool_timeout", ["raw", "cause"])
+async def test_pool_timeout_sets_no_hold(pool_timeout: str) -> None:
+    import httpx
+
+    exc: BaseException = httpx.PoolTimeout("pool full")
+    if pool_timeout == "cause":
+        wrapped = HelperCallError(None)
+        wrapped.__cause__ = exc
+        exc = wrapped
+    stub = StubLLM(counts=[exc])
+    info = make(stub)
+    assert await info.count("s", "u") is None
+    assert await info.count("s", "u") == 10
+    assert stub.tokenize_calls == 2
 
 
 async def test_client_without_helper_methods_never_raises() -> None:

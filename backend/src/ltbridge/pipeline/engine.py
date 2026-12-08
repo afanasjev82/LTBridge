@@ -11,11 +11,17 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
+from typing import TypeGuard
+
+import httpx
 
 from ..llm_client import HelperCallError, LLMClient
 
 #: Own timeout of a helper call (``/tokenize``, ``GET /v1/models``), in seconds.
 HELPER_TIMEOUT_S = 2.0
+#: The longest a request waits for the first read of the limit, in seconds (well inside the
+#: 1 s grace); the read itself goes on and fills the cache for later requests.
+FIRST_READ_WAIT_S = 0.5
 #: A limit older than this is re-read in the background, in seconds.
 LIMIT_MAX_AGE_S = 60.0
 #: After a failed limit read, no new read starts for this long, in seconds.
@@ -47,6 +53,9 @@ class EngineInfo:
         self._count_hold_until = 0.0
         self._count_held = False
         self._count_probing = False
+        #: Bumped by every failed count: a success clears the held state only when no count
+        #: failed while it ran.
+        self._count_failures = 0
         #: Set by the runner once it has logged the "split budget too small" WARNING.
         self.small_budget_warned = False
 
@@ -55,8 +64,9 @@ class EngineInfo:
 
         A stale value is returned at once while one background read refreshes it.
         Only when no value was ever read does the caller wait, on a read shared by
-        all callers and shielded from their cancellation (at most
-        :data:`HELPER_TIMEOUT_S`); after that read fails, callers within
+        all callers and never cancelled by them, for at most :data:`FIRST_READ_WAIT_S`
+        (the read itself is bounded by :data:`HELPER_TIMEOUT_S` and fills the cache
+        when it lands later); after that read fails, callers within
         :data:`LIMIT_RETRY_HOLD_S` get None without waiting.
         """
         now = self._clock()
@@ -70,7 +80,7 @@ class EngineInfo:
             if now < self._limit_hold_until:
                 return None
             read = self._start_read()
-        await asyncio.shield(read)
+        await asyncio.wait([read], timeout=FIRST_READ_WAIT_S)
         return self._limit
 
     async def count(self, system: str, user: str) -> int | None:
@@ -80,13 +90,17 @@ class EngineInfo:
         (:data:`TOKENIZE_MISSING_HOLD_S` after a 404 or 405,
         :data:`TOKENIZE_FAILURE_HOLD_S` after any other failure or a timeout), and
         to concurrent callers while the single probe after a hold runs. A count
-        that carries ``max_model_len`` also stores it as a fresh limit.
+        that carries a positive ``max_model_len`` also stores it as a fresh limit.
+        A wait for a pooled connection that timed out (:class:`httpx.PoolTimeout`)
+        returns None to this caller only: a full pool says nothing about ``/tokenize``.
+        A success clears the held state only when no other count failed while it ran.
         """
         if self._clock() < self._count_hold_until or self._count_probing:
             return None
         probe = self._count_held
         if probe:
             self._count_probing = True
+        failures = self._count_failures
         try:
             result = await asyncio.wait_for(
                 self._llm.tokenize(system, user, timeout_s=HELPER_TIMEOUT_S), HELPER_TIMEOUT_S
@@ -94,16 +108,20 @@ class EngineInfo:
             count = result.count
             max_model_len = result.max_model_len
         except Exception as exc:  # noqa: BLE001 - a helper never fails a request
+            if _is_pool_timeout(exc):
+                return None
             missing = isinstance(exc, HelperCallError) and exc.status in _MISSING_STATUSES
             hold = TOKENIZE_MISSING_HOLD_S if missing else TOKENIZE_FAILURE_HOLD_S
             self._count_hold_until = self._clock() + hold
             self._count_held = True
+            self._count_failures += 1
             return None
         finally:
             if probe:
                 self._count_probing = False
-        self._count_held = False
-        if max_model_len is not None:
+        if self._count_failures == failures:
+            self._count_held = False
+        if _usable_limit(max_model_len):
             self._store_limit(max_model_len)
         return count
 
@@ -134,7 +152,17 @@ class EngineInfo:
             )
         except Exception:  # noqa: BLE001 - a helper never fails a request
             value = None
-        if value is None:
+        if not _usable_limit(value):
             self._limit_hold_until = self._clock() + LIMIT_RETRY_HOLD_S
             return
         self._store_limit(value)
+
+
+def _usable_limit(value: object) -> TypeGuard[int]:
+    """True for a limit worth storing: an int above 0 (0 or below is a failed read)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _is_pool_timeout(exc: BaseException) -> bool:
+    """True when ``exc`` is, or was raised from, a wait for a pooled connection."""
+    return isinstance(exc, httpx.PoolTimeout) or isinstance(exc.__cause__, httpx.PoolTimeout)
