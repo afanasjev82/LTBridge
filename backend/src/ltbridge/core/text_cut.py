@@ -65,8 +65,10 @@ _SENTENCE_END = frozenset(".!?。！？…።।؟")
 #: Closing quotes and brackets: directly after a terminator they still belong to its sentence.
 _CLOSERS = frozenset("\"'”’»）)]」』")
 #: A CJK stop (``。！？``, a run of them, closing quotes after it) not followed by whitespace: a
-#: zero-length sentence gap right after the match.
-_CJK_STOP = re.compile("[。！？][。！？…]*[" + re.escape("".join(sorted(_CLOSERS))) + r"]*(?=\S)")
+#: zero-length sentence gap right after the match. Both runs are possessive: a stop whose
+#: closing quote is followed by whitespace or the end has no gap at all (the whitespace gap
+#: after the quote serves), never one between the stop and its quote.
+_CJK_STOP = re.compile("[。！？][。！？…]*+[" + re.escape("".join(sorted(_CLOSERS))) + r"]*+(?=\S)")
 #: A character reference: ``&name;``, ``&#n;`` or ``&#xh;``.
 _ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);")
 #: Kinds whose text carries character references a character-boundary cut must not split.
@@ -182,6 +184,8 @@ def halve_text(text: str, kind: str = KIND_TEXT, *, html: bool = False) -> list[
     if best is None:
         ref_kind = KIND_HTML if html else kind
         mid = _cut_boundary(text, start, start + (end - start) // 2, end - 1, ref_kind)
+        if mid >= end:  # one character reference: it is not cut
+            return None
         best = (mid, mid)
     units = [(start, best[0], _CHARACTER), (best[1], end, _PARAGRAPH)]
     return _segments(text, units, [0], kind)
@@ -278,15 +282,45 @@ def _outside_cluster(q: str, lo: int, pos: int, hi: int) -> int:
     return p if p <= hi else pos
 
 
+def _in_entity(q: str, lo: int, pos: int) -> int | None:
+    """The end of the character reference that a cut at ``pos`` would split (one starting
+    after ``lo``, or at it), else None."""
+    amp = q.rfind("&", lo, pos)
+    if amp == -1:
+        return None
+    m = _ENTITY.match(q, amp)
+    return m.end() if m is not None and m.end() > pos else None
+
+
 def _cut_boundary(q: str, lo: int, pos: int, hi: int, kind: str) -> int:
     """``pos`` moved out of a character reference (:func:`_outside_entity`) and off a joined
-    boundary (:func:`_outside_cluster`), within ``(lo, hi]``."""
+    boundary (:func:`_outside_cluster`), within ``(lo, hi]``.
+
+    For :data:`KIND_RUN` and :data:`KIND_HTML` the reference rule has the last word: when the
+    moves do not settle on a position that satisfies both rules, the position nearest ``pos``
+    in ``(lo, hi]`` that does is taken; when there is none, the nearest one outside every
+    reference; and when every position of the room is inside a reference, the end of the
+    reference holding ``hi`` (beyond ``hi``, possibly the end of the run: no cut).
+    """
+    start = pos
     for _ in range(4):  # each move is short; a few rounds settle any mix of the two
         moved = _outside_cluster(q, lo, _outside_entity(q, lo, pos, hi, kind), hi)
         if moved == pos:
             break
         pos = moved
-    return pos
+    if kind not in _ENTITY_KINDS or (_in_entity(q, lo, pos) is None and not _joined(q, pos)):
+        return pos
+    order = sorted(range(lo + 1, hi + 1), key=lambda p: (abs(p - start), p))
+    for p in order:
+        if _in_entity(q, lo, p) is None and not _joined(q, p):
+            return p
+    if _in_entity(q, lo, pos) is None:
+        return pos
+    for p in order:
+        if _in_entity(q, lo, p) is None:
+            return p
+    end = _in_entity(q, lo, hi)
+    return pos if end is None else end
 
 
 def _char_cuts(q: str, s: int, e: int, max_chars: int, kind: str) -> list[int]:
@@ -301,6 +335,8 @@ def _char_cuts(q: str, s: int, e: int, max_chars: int, kind: str) -> list[int]:
         slices = -(-left // max_chars)
         pos = prev + -(-left // slices)
         pos = _cut_boundary(q, prev, pos, min(prev + max_chars, e - 1), kind)
+        if pos >= e:  # the rest is one character reference: it is not cut
+            break
         points.append(pos)
         prev = pos
     return points

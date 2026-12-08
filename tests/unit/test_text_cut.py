@@ -858,3 +858,89 @@ def test_cut_text_on_32k_lines_at_small_target_is_fast() -> None:
         for _ in range(1100)
     )[:32000]
     assert _best_ms(lambda: cut_text(q, 40)) < 150
+
+
+# --- K5: no cut between a CJK stop and its closing quote ---------------------------------------
+
+_STOP, _CLOSE_Q, _OPEN_Q = chr(0x3002), chr(0x300D), chr(0x300C)
+_SAYS = chr(0x5F7C) + chr(0x306F) + _OPEN_Q + chr(0x884C) + chr(0x304D) + chr(0x307E)
+_SAYS += chr(0x3059) + _STOP + _CLOSE_Q  # "he said 'I will go.'"
+_TAIL = chr(0x3068) + chr(0x8A00) + chr(0x3063) + chr(0x305F) + _STOP
+
+
+@pytest.mark.parametrize("text", [_SAYS + " " + _TAIL, _SAYS + "\n" + _TAIL, _SAYS])
+def test_no_gap_between_a_cjk_stop_and_its_closing_quote(text: str) -> None:
+    from ltbridge.core import text_cut
+
+    gaps = text_cut._text_gaps(text, 0, len(text))
+    assert all(text[s - 1 : s + 1] != _STOP + _CLOSE_Q for s, _e, _l in gaps)
+
+
+def test_cjk_closing_quote_without_whitespace_keeps_its_gap_after_the_quote() -> None:
+    from ltbridge.core import text_cut
+
+    text = _SAYS + _TAIL
+    gaps = text_cut._text_gaps(text, 0, len(text))
+    assert (len(_SAYS), len(_SAYS), 3) in gaps
+    assert all(text[s - 1 : s + 1] != _STOP + _CLOSE_Q for s, _e, _l in gaps)
+
+
+def test_cut_text_never_starts_a_piece_with_a_closing_quote() -> None:
+    text = (_SAYS + " ") * 30
+    for target in range(20, 198, 3):
+        pieces = cut_text(text, target)
+        assert "".join(s.text for s in pieces) == text
+        assert not any(s.text.startswith(_CLOSE_Q) for s in pieces), target
+
+
+# --- K6: the character-reference rule has the last word ---------------------------------------
+
+_ZWJ_CH = chr(0x200D)
+_VS16 = chr(0xFE0F)
+_ACUTE = chr(0x0301)
+_REF = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);")
+
+
+def _inside_reference(text: str, pos: int) -> bool:
+    return any(m.start() < pos < m.end() for m in _REF.finditer(text))
+
+
+def _boundaries(pieces: list[Segment]) -> list[int]:
+    out, pos = [], 0
+    for s in pieces:
+        out.append(pos)
+        pos += len(s.text)
+    return [*out, pos]
+
+
+def test_cut_text_html_prefers_a_position_outside_both_a_reference_and_a_cluster() -> None:
+    q = "&#160;" + _ZWJ_CH + "a" + _VS16 + "&#160;&#160;ba" + chr(0x1F468)
+    pieces = cut_text(q, 11, html=True)
+    assert "".join(s.text for s in pieces) == q
+    assert not any(_inside_reference(q, b) for b in _boundaries(pieces))
+    assert pieces[0].text == "&#160;" + _ZWJ_CH + "a" + _VS16
+
+
+def test_halve_text_html_never_splits_a_reference() -> None:
+    q = "&#160;" + _VS16
+    halves = halve_text(q, html=True)
+    assert halves is not None
+    assert "".join(s.text for s in halves) == q
+    assert not any(_inside_reference(q, b) for b in _boundaries(halves))
+    assert halve_text("&#160;", html=True) is None
+
+
+def test_html_character_cuts_never_split_a_reference_sweep() -> None:
+    rng = random.Random(11)
+    alphabet = ["a", "b", "&#160;", "&amp;", _ZWJ_CH, _VS16, _ACUTE]
+    for _ in range(2000):
+        q = "".join(rng.choice(alphabet) for _ in range(rng.randint(2, 8)))
+        target = rng.randint(2, 14)
+        pieces = cut_text(q, target, html=True)
+        assert "".join(s.text for s in pieces) == q
+        bad = [b for b in _boundaries(pieces) if _inside_reference(q, b)]
+        assert not bad, (q, target, [s.text for s in pieces])
+        halves = halve_text(q, html=True)
+        if halves is not None:
+            assert "".join(s.text for s in halves) == q
+            assert not any(_inside_reference(q, b) for b in _boundaries(halves)), q

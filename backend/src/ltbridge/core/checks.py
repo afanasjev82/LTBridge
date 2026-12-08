@@ -105,7 +105,10 @@ def check_answer(
 def check_structure(source: str, answer: str, rules: CheckRules) -> tuple[str, ...]:
     """Only the paragraphs, lines and tags checks (the join guard). The tags check counts
     script and style elements, comments, doctypes and CDATA sections as well as start tags
-    (see :func:`~ltbridge.core.html_tree.opening_tag_counts`)."""
+    (see :func:`~ltbridge.core.html_tree.opening_tag_counts`), and also fails when the answer
+    holds more unterminated markup than the source
+    (:func:`~ltbridge.core.html_tree.stray_markup_count`): a stray ``<!--`` or ``<script>``
+    could pair with markup copied after it in the joined text and hide what lies between."""
     failed: list[str] = []
     if rules.structure:
         paragraphs = count_paragraphs(source)
@@ -117,6 +120,8 @@ def check_structure(source: str, answer: str, rules: CheckRules) -> tuple[str, .
     if rules.markup:
         answer_counts = html_tree.opening_tag_counts(answer)
         source_counts = html_tree.opening_tag_counts(source)
-        if any(answer_counts[name] < n for name, n in source_counts.items()):
+        if any(answer_counts[name] < n for name, n in source_counts.items()) or (
+            html_tree.stray_markup_count(answer) > html_tree.stray_markup_count(source)
+        ):
             failed.append(CHECK_TAGS)
     return tuple(failed)

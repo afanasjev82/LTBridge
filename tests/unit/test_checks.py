@@ -181,3 +181,40 @@ def test_check_structure_subset() -> None:
     assert check_structure("A\n\nB", "A B", PLAIN) == (CHECK_PARAGRAPHS, CHECK_LINES)
     assert check_structure("<p>a</p><p>b</p>", "<p>a b</p>", HTML) == (CHECK_TAGS,)
     assert check_structure("<b>x</b>", "<p><b>x</b></p>", HTML_CUT) == ()
+
+
+# --- K2: an answer may not add unterminated markup ------------------------------------------
+
+_PARA = "<p>" + " ".join(["Alpha word"] * 30) + ".</p>"
+_GAMMA = " ".join(["Gamma term"] * 30)
+
+
+def test_answer_adding_an_unclosed_comment_fails_tags() -> None:
+    answer = "<p>Gamma <!-- " + _GAMMA + ".</p>"
+    assert CHECK_TAGS in check_answer(_PARA, answer, "stop", HTML_CUT)
+    assert check_structure(_PARA, answer, HTML) == (CHECK_TAGS,)
+
+
+def test_answer_adding_an_unclosed_script_fails_tags() -> None:
+    answer = "<p>Gamma <script> " + _GAMMA + ".</p>"
+    assert CHECK_TAGS in check_answer(_PARA, answer, "stop", HTML_CUT)
+
+
+def test_answer_adding_an_unclosed_attribute_and_closing_tag_fails_tags_once() -> None:
+    answer = '<p>Gamma <a title="x ' + _GAMMA + " </b .</p>"
+    assert check_structure(_PARA, answer, HTML) == (CHECK_TAGS,)
+    # A dropped tag and an added stray still give one tags entry.
+    assert check_structure("<p>a</p><p>b</p>", "<p>a <!-- b</p>", HTML) == (CHECK_TAGS,)
+
+
+def test_answer_keeping_or_dropping_the_units_own_stray_passes() -> None:
+    assert check_answer("<p>if a <b then c</p>", "<p>si a <b alors c</p>", "stop", HTML_CUT) == ()
+    assert check_answer("<p>x <y and <!-- z</p>", "<p>x and z</p>", "stop", HTML_CUT) == ()
+
+
+def test_stray_markup_ignores_a_less_than_that_opens_nothing() -> None:
+    assert check_answer("<p>a b</p>", "<p>a < b <3 <= 2 < /x</p>", "stop", HTML_CUT) == ()
+
+
+def test_stray_markup_is_not_checked_without_markup_rules() -> None:
+    assert check_structure("a b", "a <!-- b", PLAIN) == ()
