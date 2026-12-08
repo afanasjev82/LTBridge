@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    from .config import split_flag
+    from .config import split_flag, split_number
 
     p = argparse.ArgumentParser(
         prog="ltbridge",
@@ -149,7 +149,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--split-max-tokens",
         type=int,
-        default=int(os.environ.get("LTBRIDGE_SPLIT_MAX_TOKENS", "0")),
+        default=split_number("LTBRIDGE_SPLIT_MAX_TOKENS", 0, int),
         metavar="N",
         help=(
             "Upper bound for the per-request token budget (prompt plus answer); 0 = the "
@@ -159,7 +159,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--split-expansion",
         type=float,
-        default=float(os.environ.get("LTBRIDGE_SPLIT_EXPANSION", "3.5")),
+        default=split_number("LTBRIDGE_SPLIT_EXPANSION", 3.5, float),
         metavar="X",
         help=(
             "Answer tokens reserved per prompt token when sizing pieces and output limits. "
@@ -169,7 +169,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--split-parallel",
         type=int,
-        default=int(os.environ.get("LTBRIDGE_SPLIT_PARALLEL", "4")),
+        default=split_number("LTBRIDGE_SPLIT_PARALLEL", 4, int),
         metavar="N",
         help=(
             "Engine calls of one request at a time; 1 = one after another. "
@@ -179,7 +179,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--split-max-calls",
         type=int,
-        default=int(os.environ.get("LTBRIDGE_SPLIT_MAX_CALLS", "64")),
+        default=split_number("LTBRIDGE_SPLIT_MAX_CALLS", 64, int),
         metavar="N",
         help=(
             "Engine translate calls one request may make (helper calls not counted). "
@@ -189,7 +189,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--split-deadline-s",
         type=float,
-        default=float(os.environ.get("LTBRIDGE_SPLIT_DEADLINE_S", "300")),
+        default=split_number("LTBRIDGE_SPLIT_DEADLINE_S", 300.0, float),
         metavar="SECONDS",
         help=(
             "Wall-time limit per request once more than one call is needed; unfinished parts "

@@ -247,3 +247,43 @@ def test_export_env_resolved_model_fills_empty_model() -> None:
     _export_env(Config(llm_url="u"), "resolved")
     assert Config.from_env().llm_model == "resolved"
     assert os.environ["LTBRIDGE_SPLIT"] == "1"
+
+
+# --- K7: a blank or unreadable split number does not stop the start ---------------------------
+
+_SPLIT_NUMBERS = [
+    ("LTBRIDGE_SPLIT_MAX_TOKENS", "split_max_tokens", 0),
+    ("LTBRIDGE_SPLIT_EXPANSION", "split_expansion", 3.5),
+    ("LTBRIDGE_SPLIT_PARALLEL", "split_parallel", 4),
+    ("LTBRIDGE_SPLIT_MAX_CALLS", "split_max_calls", 64),
+    ("LTBRIDGE_SPLIT_DEADLINE_S", "split_deadline_s", 300.0),
+]
+
+
+@pytest.mark.parametrize("var,field,default", _SPLIT_NUMBERS)
+@pytest.mark.parametrize("raw,warned", [("", False), ("   ", False), ("abc", True)])
+def test_blank_or_bad_split_number_gives_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    var: str,
+    field: str,
+    default: float,
+    raw: str,
+    warned: bool,
+) -> None:
+    monkeypatch.setenv("LTBRIDGE_LLM_URL", "u")
+    monkeypatch.setenv(var, raw)
+    with caplog.at_level(logging.WARNING, logger="ltbridge.config"):
+        config = Config.from_env()
+    assert getattr(config, field) == default
+    lines = [r.getMessage() for r in caplog.records if r.name == "ltbridge.config"]
+    if warned:
+        assert len(lines) == 1 and var in lines[0] and "abc" not in lines[0]
+    else:
+        assert lines == []
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="ltbridge.config"):
+        args = _build_parser().parse_args(["--llm-url", "u"])
+    assert getattr(args, field) == default
+    lines = [r.getMessage() for r in caplog.records if r.name == "ltbridge.config"]
+    assert len(lines) == (1 if warned else 0)
