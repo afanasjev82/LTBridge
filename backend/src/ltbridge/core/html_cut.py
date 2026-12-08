@@ -11,11 +11,13 @@ Opaque spans (comments, doctypes, CDATA, whole ``script``/``style`` elements) ar
 a sent segment in any unit made by a cut: they are copied. Every function returns
 :class:`~ltbridge.core.segments.Segment` lists whose texts join back to the input exactly.
 Malformed markup (or a tree nested deeper than :data:`MAX_TREE_DEPTH`) is cut flat at block
-tags and ``br``/``hr``. Pure: no I/O, no logging, no module state read at call time.
+tags and ``br``/``hr``; a flat span is cut or halved further only outside its tags, never inside
+one. Pure: no I/O, no logging, no module state read at call time.
 """
 
 from __future__ import annotations
 
+import bisect
 from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import pairwise
@@ -24,6 +26,7 @@ from ltbridge.core.html_tree import (
     BLOCK_TAGS,
     BREAK_TAGS,
     Node,
+    Token,
     parse_html,
     tokenize_html,
 )
@@ -37,11 +40,20 @@ from ltbridge.core.segments import (
     unit,
 )
 from ltbridge.core.text_cut import (
+    _CHARACTER,
+    _LEVEL_PENALTY,
+    _PARAGRAPH,
     MAX_REPAIR_PARTS,
+    _balanced_cuts,
+    _char_cuts,
     _cuts_within,
+    _Gap,
+    _heading_cuts,
     _min_pieces,
     _next_content,
+    _outside_entity,
     _segments,
+    _text_gaps,
     _Unit,
     cut_text,
     halve_text,
@@ -84,7 +96,9 @@ def cut_html(q: str, target_chars: int) -> list[Segment]:
     element whose subtree holds an opaque span, is opened: its tags are copied and its children
     grouped the same way. Opaque spans are copied. A text node longer than the target is cut by
     :func:`~ltbridge.core.text_cut.cut_text`; a void or childless element longer than the
-    target stays one unit. Malformed markup is cut flat (see :func:`_flat_items`).
+    target stays one unit. Malformed markup is cut flat (see :func:`_flat_items`); a flat span
+    longer than the target is cut like plain text but only outside its tags (see
+    :func:`_cut_span`), so a sent piece never holds part of a tag.
 
     Every sent segment is :data:`KIND_HTML`. Invariant: ``"".join(s.text for s in result) ==
     q``.
@@ -97,7 +111,7 @@ def cut_html(q: str, target_chars: int) -> list[Segment]:
         if node is not None and node.kind == "element" and node.children:
             return _opened(q, node, inner(node))
         if node is None or node.kind == "text":
-            return cut_text(q[s:e], target, KIND_HTML)
+            return _cut_span(q[s:e], target)
         return [unit(q[s:e], KIND_HTML)]
 
     def inner(node: Node) -> list[Segment]:
@@ -126,6 +140,10 @@ def repair_html(text: str, max_parts: int = MAX_REPAIR_PARTS) -> list[Segment] |
     whitespace is descended into, its tags copied; an inline-only level gives None. Opaque spans
     are copied and split the level; an element holding one is opened. Malformed markup is cut
     flat at block tags and ``br``/``hr``. A part without letters rides with a neighbour.
+
+    An opaque span is a cut of its own, whatever the level: an inline-only level that holds one
+    (``Hello <b>x</b> <!-- c --> world``) is cut there, and every stretch between opaque spans
+    is at least one part, so the result may hold more than ``max_parts`` sent parts.
 
     Returns None when no cut gives at least two sent parts, or ``max_parts < 2``. Invariant:
     ``"".join(s.text for s in result) == text``.
@@ -184,12 +202,13 @@ def halve_html(text: str) -> list[Segment] | None:
     Several top-level nodes: two balanced groups between them. A single element with children
     is opened (tags copied) and its children halved; a single text node is halved by
     :func:`~ltbridge.core.text_cut.halve_text`. Opaque spans are copied and split the level (each
-    stretch between them is one group); an element holding one is opened. Malformed markup is
-    halved over its flat spans the same way.
+    stretch between them is one group, so there may be more than two sent parts); an element
+    holding one is opened. Malformed markup is halved over its flat spans the same way, and a
+    single flat span only outside its tags (see :func:`_halve_span`).
 
-    Returns None for a void, a childless element, an opaque span, a text under 2 characters,
-    or anything else with no part to send. Invariant: ``"".join(s.text for s in result) ==
-    text``.
+    Returns None for a void, a childless element, an opaque span, a single tag, a text under 2
+    characters, or anything else with no part to send. Invariant: ``"".join(s.text for s in
+    result) == text``.
     """
 
     def inner(node: Node) -> list[Segment]:
@@ -216,7 +235,7 @@ def halve_html(text: str) -> list[Segment] | None:
             sub = level(node.children, node.inner_start, node.inner_end)
             return None if sub is None else _opened(text, node, sub)
         if node is None or node.kind == "text":
-            return halve_text(text[item.start : item.end], KIND_HTML)
+            return _halve_span(text[item.start : item.end])
         return None
 
     def from_items(items: list[_Item], lo: int, hi: int) -> list[Segment] | None:
@@ -263,6 +282,167 @@ def split_opaque(segments: list[Segment]) -> list[Segment]:
                 pos = tok.end
         out.extend(edge_split(seg.text[pos:], seg.kind))
     return out
+
+
+# --- a span that may hold tags, cut like plain text but never inside a tag --------------------
+
+
+def _cut_span(q: str, target: int) -> list[Segment]:
+    """:func:`~ltbridge.core.text_cut.cut_text` for a :data:`KIND_HTML` span that may hold
+    tags, cut only outside them.
+
+    The gaps are those of plain text (paragraph, line, sentence, whitespace) that lie in the
+    span's text tokens; a stretch still too long without one is cut between its tokens and, inside
+    a text token, at character boundaries outside a character reference. A tag token is never
+    cut: one longer than ``target`` is a piece of its own, and the stretches around it are
+    balanced as usual. A span without tags is ``cut_text(q, target, KIND_HTML)``. Invariant:
+    ``"".join(s.text for s in result) == q``.
+    """
+    tokens = tokenize_html(q)
+    if all(t.kind == "text" for t in tokens):
+        return cut_text(q, target, KIND_HTML)
+    start = len(q) - len(q.lstrip())
+    end = len(q.rstrip())
+    if end - start <= target:
+        return edge_split(q, KIND_HTML)
+    gaps = _span_gaps(q, tokens, start, end)
+    units = _span_units(q, tokens, gaps, start, end, target)
+    cuts: set[int] = set()
+    m = len(units)
+    i = 0
+    while i < m:
+        if units[i][1] - units[i][0] > target:  # a tag longer than the target
+            cuts.update(b for b in (i - 1, i) if 0 <= b < m - 1)
+            i += 1
+            continue
+        j = i
+        while j < m and units[j][1] - units[j][0] <= target:
+            j += 1
+        cuts.update(i + b for b in _run_cuts(q, units[i:j], gaps, start, target))
+        i = j
+    return _segments(q, units, sorted(cuts), KIND_HTML)
+
+
+def _run_cuts(q: str, run: list[_Unit], gaps: list[_Gap], start: int, target: int) -> list[int]:
+    """``cut_text``'s balanced, heading-aware cut choice over ``run`` (units that each fit)."""
+    content: list[bool] | None = [has_letters(q[s:e], KIND_HTML) for s, e, _ in run]
+    if not any(content or []):
+        content = None
+    headings = _heading_cuts(q, gaps, start, run, KIND_HTML)
+    cuts = _balanced_cuts(run, target, headings, content)
+    if isinstance(cuts, str):
+        cuts = _balanced_cuts(run, target, headings, None)
+    if isinstance(cuts, str):  # unreachable: every unit fits alone, so cutting after each does
+        cuts = list(range(len(run) - 1))
+    return cuts
+
+
+def _span_gaps(q: str, tokens: list[Token], start: int, end: int) -> list[_Gap]:
+    """The plain-text gaps of ``q[start:end]`` that lie in a text token (none inside a tag)."""
+    texts = [(t.start, t.end) for t in tokens if t.kind == "text"]
+    text_starts = [s for s, _ in texts]
+    out: list[_Gap] = []
+    for gap in _text_gaps(q, start, end):
+        k = bisect.bisect_right(text_starts, gap[0]) - 1
+        if k >= 0 and gap[1] <= texts[k][1]:
+            out.append(gap)
+    return out
+
+
+def _span_units(
+    q: str, tokens: list[Token], gaps: list[_Gap], start: int, end: int, max_chars: int
+) -> list[_Unit]:
+    """``q[start:end]`` cut into units of at most ``max_chars`` (a longer tag excepted), with
+    the strongest gap level that works inside each block, like ``text_cut._text_units``; a
+    stretch without any gap that is too long is cut into its tokens, and a text token longer
+    than ``max_chars`` at character boundaries."""
+    units: list[_Unit] = []
+    gap_starts = [g[0] for g in gaps]
+    tok_starts = [t.start for t in tokens]
+
+    def atoms(s: int, e: int, follow: int) -> None:
+        first = max(0, bisect.bisect_right(tok_starts, s) - 1)
+        pieces: list[tuple[int, int]] = []
+        for tok in tokens[first:]:
+            if tok.start >= e:
+                break
+            a, b = max(tok.start, s), min(tok.end, e)
+            if a >= b:
+                continue
+            if tok.kind == "text":
+                prev = a
+                for point in _char_cuts(q, a, b, max_chars, KIND_HTML):
+                    pieces.append((prev, point))
+                    prev = point
+                pieces.append((prev, b))
+            else:
+                pieces.append((a, b))
+        for a, b in pieces[:-1]:
+            units.append((a, b, _CHARACTER))
+        units.append((pieces[-1][0], pieces[-1][1], follow))
+
+    def cut(s: int, e: int, level: int, follow: int) -> None:
+        if e - s <= max_chars:
+            units.append((s, e, follow))
+            return
+        if level >= _CHARACTER:
+            atoms(s, e, follow)
+            return
+        lo = bisect.bisect_right(gap_starts, s)
+        hi = bisect.bisect_left(gap_starts, e)
+        inner = [g for g in gaps[lo:hi] if g[1] < e and g[2] <= level]
+        if not inner:
+            cut(s, e, level + 1, follow)
+            return
+        seg_start = s
+        for g_start, g_end, g_level in inner:
+            cut(seg_start, g_start, level + 1, g_level)
+            seg_start = g_end
+        cut(seg_start, e, level + 1, follow)
+
+    cut(start, end, _PARAGRAPH, _PARAGRAPH)
+    return units
+
+
+def _halve_span(text: str) -> list[Segment] | None:
+    """:func:`~ltbridge.core.text_cut.halve_text` for a :data:`KIND_HTML` span that may hold
+    tags: the best gap near the middle among those in its text tokens (same score), else the
+    middle character when it falls in a text token (outside a character reference), else the
+    token boundary nearest the middle. The middle is that of the stretch from the first letter
+    to the last, so a run of tags at one end does not pull the cut away from the text. None
+    when no cut leaves two non-empty parts: a single tag or a text under 2 characters."""
+    tokens = tokenize_html(text)
+    if all(t.kind == "text" for t in tokens):
+        return halve_text(text, KIND_HTML)
+    start = len(text) - len(text.lstrip())
+    end = len(text.rstrip())
+    if end - start < 2:
+        return None
+    letters = [
+        i for t in tokens if t.kind == "text" for i in range(t.start, t.end) if text[i].isalpha()
+    ]
+    lo, hi = (letters[0], letters[-1] + 1) if letters else (start, end)
+    half = (hi - lo) / 2
+    best: tuple[int, int] | None = None
+    best_score = 0.0
+    for g_start, g_end, level in _span_gaps(text, tokens, start, end):
+        score = abs(g_start - lo - half) + level * _LEVEL_PENALTY * len(text)
+        if best is None or score < best_score:
+            best, best_score = (g_start, g_end), score
+    if best is None:
+        mid = lo + (hi - lo) // 2
+        tok = next(t for t in tokens if t.start <= mid < t.end)
+        if tok.kind == "text" and tok.start < mid:
+            point = _outside_entity(text, tok.start, mid, tok.end - 1, KIND_HTML)
+        else:  # mid inside a tag (or at a token's start): the nearer edge of that token
+            point = min((tok.start, tok.end), key=lambda p: (abs(p - mid), p))
+            if not start < point < end:
+                point = max(tok.start, tok.end) if point == tok.start else tok.start
+        if not start < point < end:
+            return None
+        best = (point, point)
+    units = [(start, best[0], _CHARACTER), (best[1], end, _PARAGRAPH)]
+    return _segments(text, units, [0], KIND_HTML)
 
 
 # --- shared machinery -------------------------------------------------------------------------
@@ -414,9 +594,10 @@ def _units(run: list[_Item]) -> list[_Unit]:
 
 def _run_segments(q: str, units: list[_Unit], cuts: list[int] | None) -> list[Segment]:
     """``units`` (a run) cut after each index in ``cuts``: sent :data:`KIND_HTML` groups with
-    the whitespace between them copied; covers the first unit's start to the last unit's end."""
-    if cuts is None:  # unreachable: every caller's units fit the bound it asked for
-        cuts = list(range(len(units) - 1))
+    the whitespace between them copied; covers the first unit's start to the last unit's end.
+    ``cuts`` is None only when a caller asked for a bound its units do not fit: a bug, so it
+    fails loudly rather than change the output's shape."""
+    assert cuts is not None, "every caller's units fit the bound it asked for"
     s0 = units[0][0]
     shifted = [(s - s0, e - s0, level) for s, e, level in units]
     return _segments(q[s0 : units[-1][1]], shifted, cuts, KIND_HTML)

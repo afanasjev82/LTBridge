@@ -9,6 +9,8 @@ import html
 import random
 import re
 
+import pytest
+from ltbridge.core import html_cut
 from ltbridge.core.html_cut import (
     cut_html,
     halve_html,
@@ -16,8 +18,16 @@ from ltbridge.core.html_cut import (
     repair_html,
     split_opaque,
 )
-from ltbridge.core.html_tree import parse_html
-from ltbridge.core.segments import KIND_HTML, KIND_RUN, KIND_TEXT, Segment, copy, sent_text
+from ltbridge.core.html_tree import parse_html, tokenize_html
+from ltbridge.core.segments import (
+    KIND_HTML,
+    KIND_RUN,
+    KIND_TEXT,
+    Segment,
+    copy,
+    sent_text,
+    unit,
+)
 from ltbridge.core.text_cut import cut_text
 
 _SENTENCE = "Lorem ipsum dolor sit amet, consectetur adipiscing elit sed do eiusmod tempor."
@@ -172,9 +182,11 @@ def test_cut_html_deep_nesting_does_not_recurse_without_bound() -> None:
     q = "<b>" * depth + "word " * 50 + "</b>" * depth
     segs = cut_html(q, 30)
     assert _join(segs) == q
-    assert repair_html(q) is None or _join(repair_html(q) or []) == q
+    assert repair_html(q) is None  # inline only, read flat: no block boundary
     halved = halve_html(q)
-    assert halved is None or _join(halved) == q
+    assert halved is not None and _join(halved) == q
+    sends = _sends(halved)
+    assert len(sends) == 2 and all(len(s) < len(q) for s in sends)
 
 
 def test_nested_elements_holding_opaque_spans_are_walked_once() -> None:
@@ -221,6 +233,27 @@ def test_repair_html_descends_through_single_wrapper() -> None:
 
 def test_repair_html_inline_only_returns_none() -> None:
     assert repair_html("Hello <b>bold</b> and <i>it</i> here.") is None
+
+
+def test_repair_html_inline_level_is_cut_at_an_opaque_span() -> None:
+    text = "Hello <b>x</b> <!-- c --> world"
+    segs = repair_html(text)
+    assert segs is not None and _join(segs) == text
+    assert _sends(segs) == ["Hello <b>x</b>", "world"]
+    assert "<!-- c -->" in _copies(segs)
+
+
+def test_repair_and_halve_may_exceed_their_part_count_at_opaque_spans() -> None:
+    text = "<p>a b.</p><!-- 1 --><p>c d.</p><!-- 2 --><p>e f.</p>"
+    segs = repair_html(text, max_parts=2)
+    assert segs is not None and _join(segs) == text and len(_sends(segs)) == 3
+    halved = halve_html(text)
+    assert halved is not None and _join(halved) == text and len(_sends(halved)) == 3
+
+
+def test_run_segments_refuses_a_missing_cut_list() -> None:
+    with pytest.raises(AssertionError):
+        html_cut._run_segments("ab", [(0, 1, 1), (1, 2, 1)], None)
 
 
 def test_repair_html_max_parts_and_malformed() -> None:
@@ -377,3 +410,247 @@ def test_split_opaque_whole_text_with_blank_lines_inside_opaque_spans() -> None:
     assert "<!-- note\n\nstill the note -->" in _copies(out)
     assert "<script>\nvar a = 1;\n\nvar b = 2;\n</script>" in _copies(out)
     assert _sends(out) == ["Intro words here.", "Body text follows.", "End words."]
+
+
+# --- a stray "<" plus letter hides no text (H1) ------------------------------------------------
+
+#: A real tag of the test documents below: their attribute values hold no "<" or ">".
+_REAL_TAG = re.compile(r"</?[A-Za-z][^<>]*>")
+
+
+def _sent_mask(text: str, segs: list[Segment]) -> list[bool]:
+    mask = [False] * len(text)
+    pos = 0
+    for seg in segs:
+        if seg.send:
+            mask[pos : pos + len(seg.text)] = [True] * len(seg.text)
+        pos += len(seg.text)
+    return mask
+
+
+def _assert_letters_sent(text: str, segs: list[Segment] | None) -> None:
+    """Every letter outside a real tag lies in a send segment (an oracle that does not use the
+    tokenizer under test)."""
+    if segs is None:
+        return
+    assert _join(segs) == text
+    in_tag = [False] * len(text)
+    for m in _REAL_TAG.finditer(text):
+        in_tag[m.start() : m.end()] = [True] * (m.end() - m.start())
+    sent = _sent_mask(text, segs)
+    lost = [i for i, ch in enumerate(text) if ch.isalpha() and not in_tag[i] and not sent[i]]
+    assert not lost, repr(text[lost[0] : lost[0] + 40])
+
+
+_BODY = " ".join(f"w{j}ord" for j in range(300))
+_STRAY_SHAPES = [
+    pytest.param(
+        "<p>" + _BODY + " if a <b then " + _BODY + "</p><p>" + _BODY + "</p>",
+        id="if-a-lt-b-inside-a-paragraph",
+    ),
+    pytest.param(
+        "<p>First line<br Second line goes here and is long enough to matter.</p>",
+        id="br-missing-its-gt",
+    ),
+    pytest.param(
+        "".join(
+            "<p>"
+            + " ".join(f"p{i}w{j}" for j in range(30))
+            + (" if x <b holds" if i == 4 else "")
+            + "</p>\n"
+            for i in range(10)
+        ),
+        id="300-word-document-with-one-stray-b",
+    ),
+    pytest.param(
+        "Compare <i>both</i> values: if a <b then the loop stops early and the <b>result</b> is "
+        "kept for later use.",
+        id="inline-unit",
+    ),
+]
+
+
+@pytest.mark.parametrize("doc", _STRAY_SHAPES)
+def test_stray_lt_letter_text_is_always_sent(doc: str) -> None:
+    for target in (1, 7, 40, 200, 1162, 10_000):
+        _assert_letters_sent(doc, cut_html(doc, target))
+    _assert_letters_sent(doc, repair_html(doc))
+    _assert_letters_sent(doc, halve_html(doc))
+    _assert_letters_sent(doc, html_text_runs(doc))
+    for target in (40, 300):
+        for piece in _sends(cut_html(doc, target)):
+            _assert_letters_sent(piece, repair_html(piece))
+            _assert_letters_sent(piece, halve_html(piece))
+            _assert_letters_sent(piece, html_text_runs(piece))
+
+
+# --- no cut inside a tag (H3) -----------------------------------------------------------------
+
+_LINK_A = (
+    '<a href="/page" title="read the full article here">see the article</a> and more words follow '
+)
+_LINK_B = '<a href="https://example.test/a b" title="see the page">read more</a>, and '
+_TAG_DOCS = [
+    pytest.param("<p>" + _LINK_A * 40 + "</p></div>", id="stray-end-div"),
+    pytest.param("<p>Intro.<p>" + ("words and " + _LINK_B) * 200 + "end.<p>Tail.", id="omitted-p"),
+    pytest.param("<b>" + _LINK_A * 40, id="one-open-inline-span"),
+]
+
+
+def _assert_no_cut_inside_a_tag(text: str, segs: list[Segment] | None) -> None:
+    if segs is None:
+        return
+    assert _join(segs) == text
+    inside = [False] * (len(text) + 1)
+    for tok in tokenize_html(text):
+        if tok.kind != "text":
+            inside[tok.start + 1 : tok.end] = [True] * (tok.end - tok.start - 1)
+    pos = 0
+    for seg in segs:
+        assert not inside[pos], repr(text[max(0, pos - 30) : pos + 30])
+        pos += len(seg.text)
+    for s in _sends(segs):
+        assert s.count("<") == s.count(">"), repr(s[-60:])
+
+
+@pytest.mark.parametrize("doc", _TAG_DOCS)
+def test_html_span_is_never_cut_inside_a_tag(doc: str) -> None:
+    longest_tag = max(len(m.group()) for m in _REAL_TAG.finditer(doc))
+    for target in (1, 7, 40, 100, 200, 300, 700, 1000, 1500, 3000):
+        segs = cut_html(doc, target)
+        _assert_no_cut_inside_a_tag(doc, segs)
+        for piece in _sends(segs):
+            assert len(piece) <= target + longest_tag
+            _assert_no_cut_inside_a_tag(piece, halve_html(piece))
+    _assert_no_cut_inside_a_tag(doc, halve_html(doc))
+
+
+def test_html_span_cut_keeps_an_oversized_tag_whole() -> None:
+    tag = '<a title="' + "x" * 300 + '">'
+    doc = "<b>" + "word " * 40 + tag + "link</a> " + "word " * 40
+    assert parse_html(doc) is None
+    for target in (10, 50, 120):
+        segs = cut_html(doc, target)
+        _assert_no_cut_inside_a_tag(doc, segs)
+        assert all(len(s) <= target for s in _sends(segs))
+    assert halve_html(tag) is None
+    halved = halve_html("<b>" + tag + "link")
+    _assert_no_cut_inside_a_tag("<b>" + tag + "link", halved)
+
+
+def test_html_span_character_cut_falls_outside_a_reference() -> None:
+    doc = "<b>" + "x&amp;" * 60 + "<i>y</i>"
+    shape = re.compile(r"(<b>|<i>|</i>|x|y|&amp;)+")
+    for target in (5, 6, 7, 20):  # a reference fits in every piece
+        segs = cut_html(doc, target)
+        _assert_no_cut_inside_a_tag(doc, segs)
+        assert all(shape.fullmatch(s) for s in _sends(segs))
+
+
+# --- properties over generated HTML (H5) ------------------------------------------------------
+
+_P_WORDS = ["alpha", "beta", "gamma", "delta", "kappa", "omega", "x", "Zeta"]
+_P_ATTRS = [
+    "",
+    ' class="c1"',
+    ' title="a > b c"',
+    " title='x \"y\" > z'",
+    " href=/",
+    ' data-x="1 2"',
+]
+_P_TEXT_TAILS = ["", ".", ". ", "\n", "\n\n", " &amp; ", " &eacute;t&#169; ", "! ", " "]
+_P_OPAQUE = [
+    "<!-- note\n\nstill <b>the</b> note -->",
+    "<script>\nif (a < b) { s = '</p>'; }\n\nx();\n</script>",
+    "<style>\np > b { color: red; }\n\n</style>",
+    "<!DOCTYPE html>",
+]
+_P_STRAY = ["if a <b then ", "<br Second line ", "x <y z ", "a < b ", "</div>", "</b>", "<p"]
+
+
+def _prop_text(rng: random.Random) -> str:
+    words = " ".join(
+        rng.choice(_P_WORDS) + str(rng.randint(0, 99)) for _ in range(rng.randint(1, 12))
+    )
+    return words + rng.choice(_P_TEXT_TAILS)
+
+
+def _prop_doc(rng: random.Random, depth: int = 0) -> str:
+    parts: list[str] = []
+    for _ in range(rng.randint(1, 4)):
+        r = rng.random()
+        if r < 0.25 or depth >= 3:
+            parts.append(_prop_text(rng))
+        elif r < 0.38:
+            tag = rng.choice(["p", "div", "section", "blockquote", "li"])
+            end = "" if rng.random() < 0.15 else f"</{tag}>"
+            parts.append(f"<{tag}{rng.choice(_P_ATTRS)}>{_prop_doc(rng, depth + 1)}{end}")
+        elif r < 0.45:
+            rows = []
+            for _ in range(rng.randint(1, 3)):
+                cells = "".join(
+                    f"<td>{_prop_text(rng)}" + ("" if rng.random() < 0.2 else "</td>")
+                    for _ in range(rng.randint(1, 3))
+                )
+                rows.append(f"<tr>{cells}</tr>")
+            parts.append("<table>" + "".join(rows) + "</table>")
+        elif r < 0.52:
+            items = "".join(f"<li>{_prop_text(rng)}" for _ in range(rng.randint(1, 4)))
+            parts.append(f"<ul>{items}</ul>")
+        elif r < 0.66:
+            tag = rng.choice(["b", "i", "a", "span", "em"])
+            parts.append(f"<{tag}{rng.choice(_P_ATTRS)}>{_prop_doc(rng, depth + 1)}</{tag}>")
+        elif r < 0.73:
+            parts.append(rng.choice(["<br>", "<hr/>", '<img src="a b.png" alt="x > y">', "<wbr>"]))
+        elif r < 0.82:
+            parts.append(rng.choice(_P_OPAQUE))
+        elif r < 0.92:
+            parts.append(rng.choice(_P_STRAY) + _prop_text(rng))
+        else:
+            parts.append(rng.choice([" ", "\n", "\r\n\r\n", "\t"]))
+    return "".join(parts)
+
+
+_ENTITY_RE = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);")
+
+
+def _check_properties(text: str, segs: list[Segment] | None, smaller: bool = False) -> None:
+    if segs is None:
+        return
+    assert _join(segs) == text  # (a)
+    tokens = tokenize_html(text)
+    sent = _sent_mask(text, segs)
+    # (b) every letter of a text token (outside a character reference) is sent
+    for tok in tokens:
+        if tok.kind != "text":
+            continue
+        refs = [m.span() for m in _ENTITY_RE.finditer(text, tok.start, tok.end)]
+        for i in range(tok.start, tok.end):
+            if text[i].isalpha() and not sent[i] and not any(s <= i < e for s, e in refs):
+                raise AssertionError(repr(text[i : i + 40]))
+    # (c) no opaque span is sent; (d) no segment boundary inside a tag or opaque span
+    bounds = set()
+    pos = 0
+    for seg in segs:
+        bounds.add(pos)
+        pos += len(seg.text)
+    for tok in tokens:
+        if tok.kind == "opaque":
+            assert not any(sent[tok.start : tok.end]), repr(text[tok.start : tok.end])
+        if tok.kind != "text":
+            assert not any(tok.start < b < tok.end for b in bounds), repr(text[tok.start : tok.end])
+    # (e) every sent part of a repair or a halving is strictly shorter than its input
+    if smaller:
+        assert all(len(s) < len(text) for s in _sends(segs))
+
+
+def test_properties_on_generated_html() -> None:
+    rng = random.Random(20261208)
+    for _ in range(300):
+        doc = _prop_doc(rng)
+        for size in (1, 7, 40, 200, 1000):
+            _check_properties(doc, cut_html(doc, size))
+        _check_properties(doc, repair_html(doc), smaller=True)
+        _check_properties(doc, halve_html(doc), smaller=True)
+        _check_properties(doc, html_text_runs(doc))
+        _check_properties(doc, split_opaque([unit(doc, KIND_HTML)]))

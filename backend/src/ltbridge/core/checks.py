@@ -22,8 +22,12 @@ CHECK_NEW_TAG = "new_tag"
 CHECK_JOIN = "join"
 
 SHORT_MIN_CHARS = 200
-SHORT_RATIO = 0.25
-SHORT_RATIO_DENSE = 0.08
+#: The short check's ratios, in percent: compared in integers, so the boundary does not depend
+#: on float rounding.
+SHORT_PERCENT = 25
+SHORT_PERCENT_DENSE = 8
+SHORT_RATIO = SHORT_PERCENT / 100
+SHORT_RATIO_DENSE = SHORT_PERCENT_DENSE / 100
 DENSE_LANGUAGES = frozenset({"zh", "zt", "ja", "ko"})
 
 
@@ -85,19 +89,23 @@ def check_answer(
     if answer_alnum == 0 and any(ch.isalpha() for ch in letters_text):
         failed.append(CHECK_EMPTY)
     if len(unit) >= SHORT_MIN_CHARS:
-        ratio = SHORT_RATIO_DENSE if rules.dense else SHORT_RATIO
-        if answer_alnum < ratio * count_alnum(unit, rules.markup):
+        percent = SHORT_PERCENT_DENSE if rules.dense else SHORT_PERCENT
+        if answer_alnum * 100 < percent * count_alnum(unit, rules.markup):
             failed.append(CHECK_SHORT)
     failed.extend(check_structure(unit, answer, rules))
     if rules.markup and rules.cut:
-        unit_names = html_tree.opening_tag_counts(unit)
-        if any(name not in unit_names for name in html_tree.opening_tag_counts(answer)):
+        # Start tags only: the pseudo-names of opaque spans never raise new_tag.
+        unit_names = html_tree.opening_tag_counts(unit, opaque=False)
+        answer_names = html_tree.opening_tag_counts(answer, opaque=False)
+        if any(name not in unit_names for name in answer_names):
             failed.append(CHECK_NEW_TAG)
     return tuple(failed)
 
 
 def check_structure(source: str, answer: str, rules: CheckRules) -> tuple[str, ...]:
-    """Only the paragraphs, lines and tags checks (the join guard)."""
+    """Only the paragraphs, lines and tags checks (the join guard). The tags check counts
+    script and style elements, comments, doctypes and CDATA sections as well as start tags
+    (see :func:`~ltbridge.core.html_tree.opening_tag_counts`)."""
     failed: list[str] = []
     if rules.structure:
         paragraphs = count_paragraphs(source)
