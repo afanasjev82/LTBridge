@@ -63,7 +63,7 @@ Fully compatible with the [LibreTranslate API](https://libretranslate.com/docs/)
 | `/languages` | GET | List supported languages |
 | `/health` | GET | Health check |
 | `/frontend/settings` | GET | Frontend config |
-| `/metrics` | GET | Prometheus metrics (`ltengine_http_requests_total`, `ltengine_http_requests_duration_seconds` — actix_web_prom-compatible schema) |
+| `/metrics` | GET | Prometheus metrics (`ltengine_http_requests_total`, `ltengine_http_requests_duration_seconds` — actix_web_prom-compatible schema; plus the `ltbridge_translate_*` counters while loss-proof translation is on) |
 
 ### Translate
 
@@ -116,6 +116,42 @@ app, so every route the host owns must be listed in `extra_api_paths` (exact
 strings — a trailing-slash variant is not implied). Pass `serve_static=False`
 to drop the bundled UI and 404 the whole static surface instead. The wrapper
 records **no metrics** — the host owns its own request accounting.
+
+`create_router(config, llm_client, observer=...)` (v0.2.0) takes an optional
+`TranslateObserver`: any object with an `on_translate(stats)` method. With
+`Config(split_enabled=True)` (the default) it receives one `TranslateStats` per
+translated request (counts only, never text: calls, units cut, repairs, filled
+units, untranslated characters, failed checks, outcome, seconds); an observer
+that raises is logged and never fails the request. `PrometheusTranslateObserver(registry)`
+counts them as `ltbridge_translate_*` on a host's own `CollectorRegistry`, which
+is what the standalone server does on its `/metrics`:
+
+```python
+from ltbridge.server import PrometheusTranslateObserver
+
+router = create_router(config, llm_client,
+                       observer=PrometheusTranslateObserver(my_registry))
+```
+
+## Loss-proof translation
+
+From v0.2.0 every `/translate` answer is checked before it is served. An engine
+answer fails when it was cut off (`finish_reason` other than `stop`), is empty or
+far too short, lost paragraphs or lines of the source, or lost HTML tags. A text
+too long for the engine's context (`max_model_len` from `/v1/models` or
+`/tokenize`, bounded by `--split-max-tokens`) is cut into pieces sent in parallel.
+A failed piece is repaired: retried once with a larger output limit when it was
+cut off, else cut into smaller pieces at paragraph, line or sentence (HTML: block
+or text-run) boundaries. A piece that still fails is **filled** with its source
+text, and the body is then marked with two extra keys, after the usual ones:
+`"fallback"` (`incomplete`, `llm_error` or `llm_timeout`) and `"untranslatedChars"`
+(the characters of `q` left untranslated). An answer that passed carries neither
+key and is byte-identical to v0.1.6. A failure after the 1 s grace (the echo of
+`q`) is always marked this way while the feature is on. Limits per request:
+`--split-parallel`, `--split-max-calls`, `--split-deadline-s` (see CLI Options).
+`--no-split` (`LTBRIDGE_SPLIT=0`) restores v0.1.6 exactly; **it is not a
+rollback**: it removes the protection, sending long texts whole and serving
+cut-off answers unchecked.
 
 ## CLI Options
 

@@ -220,7 +220,7 @@ class _SlowFailingUpstream:
 
 
 def _config(**overrides: Any) -> Config:
-    return Config(llm_url="http://127.0.0.1:1", llm_model="m", **overrides)
+    return Config(llm_url="http://127.0.0.1:1", llm_model="m", split_enabled=False, **overrides)
 
 
 async def _post_translate(

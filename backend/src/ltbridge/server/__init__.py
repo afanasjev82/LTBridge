@@ -17,14 +17,24 @@ Public embedding surface:
   wrap around its own app::
 
       app = boundary(litestar_app, extra_api_paths=frozenset({"/my/route"}))
+
+* v0.2.0+ — ``create_router(..., observer=...)``: with ``Config.split_enabled``
+  (loss-proof translation) the observer's ``on_translate`` receives a
+  ``TranslateStats`` (counts only, never text) for every translated request.
+  ``PrometheusTranslateObserver(registry)`` counts them on a host's Prometheus
+  registry, as ``create_app`` does on its own ``/metrics``.
 """
 
+from ..pipeline import PrometheusTranslateObserver, TranslateObserver, TranslateStats
 from .app import build_llm_client, exception_handlers
 from .boundary import API_PATHS, boundary
 from .routes import create_router
 
 __all__ = [
     "API_PATHS",
+    "PrometheusTranslateObserver",
+    "TranslateObserver",
+    "TranslateStats",
     "boundary",
     "build_llm_client",
     "create_router",

@@ -9,6 +9,7 @@ other than what a test generates.
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import re
 from collections.abc import Callable
@@ -16,11 +17,14 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 import httpx
+from litestar import Litestar
 from ltbridge.config import Config
 from ltbridge.core.languages import detect_language
 from ltbridge.llm_client import LLMClient
+from ltbridge.pipeline import TranslateObserver
 from ltbridge.pipeline.engine import EngineInfo
 from ltbridge.pipeline.runner import RunResult, make_job, run_translation
+from ltbridge.server import create_router, exception_handlers
 
 _TAG = re.compile(r"(<[^>]*>)")
 _HANG_S = 3600.0
@@ -210,3 +214,71 @@ async def run(
     )
     result = await run_translation(job, config=config, llm=llm, engine=info)
     return result, engine
+
+
+async def post_translate(
+    config: Config,
+    engine: FakeEngine,
+    payload: dict[str, Any],
+    *,
+    observer: TranslateObserver | None = None,
+    disconnect_after_first_chunk: bool = False,
+) -> tuple[int, bool, list[bytes]]:
+    """POST ``/translate`` through ``create_router`` as raw ASGI, ``engine`` as the upstream.
+
+    Returns ``(status, streamed, chunks)``: ``streamed`` is True when any body message
+    announced ``more_body`` (the chunked path), ``chunks`` the non-empty body payloads in
+    wire order. With ``disconnect_after_first_chunk`` the client reports a disconnect as soon
+    as the first chunk of a streamed body is on the wire.
+    """
+    llm = LLMClient(url=config.llm_url, model="m", http_client=cast(httpx.AsyncClient, engine))
+    app = Litestar(
+        route_handlers=[create_router(config, llm, observer=observer)],
+        exception_handlers=exception_handlers(),
+        logging_config=None,
+    )
+    raw = json.dumps(payload).encode()
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/translate",
+        "raw_path": b"/translate",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(raw)).encode()),
+        ],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 5050),
+    }
+    gone = asyncio.Event()
+    delivered = False
+    messages: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        nonlocal delivered
+        if not delivered:
+            delivered = True
+            return {"type": "http.request", "body": raw, "more_body": False}
+        # Litestar's Stream listens for a disconnect until the response is out; a real
+        # server reports one only after the last body message, or when the client leaves.
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        messages.append(message)
+        if message["type"] != "http.response.body":
+            return
+        more = message.get("more_body", False)
+        if not more or (disconnect_after_first_chunk and message.get("body")):
+            gone.set()
+
+    await app(scope, receive, send)  # type: ignore[arg-type]
+    status = next(m["status"] for m in messages if m["type"] == "http.response.start")
+    bodies = [m for m in messages if m["type"] == "http.response.body"]
+    streamed = any(m.get("more_body", False) for m in bodies)
+    return status, streamed, [m["body"] for m in bodies if m.get("body")]
