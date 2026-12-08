@@ -17,6 +17,7 @@ from __future__ import annotations
 import bisect
 import collections
 import re
+import unicodedata
 from collections.abc import Callable
 
 from ltbridge.core.segments import (
@@ -58,9 +59,14 @@ _NO_BOUNDARY = "no_boundary"
 _CONTENT_FREE = "content_free"
 
 _WS_RUN = re.compile(r"\s+")
-#: A CJK full stop not followed by whitespace: a zero-length sentence gap right after it.
-_CJK_STOP = re.compile(r"(?<=。)(?=\S)")
-_SENTENCE_END = frozenset(".!?。")
+#: Sentence terminators: ASCII, CJK and full-width, the ellipsis, the Ethiopic full stop, the
+#: danda and the Arabic question mark.
+_SENTENCE_END = frozenset(".!?。！？…።।؟")
+#: Closing quotes and brackets: directly after a terminator they still belong to its sentence.
+_CLOSERS = frozenset("\"'”’»）)]」』")
+#: A CJK stop (``。！？``, a run of them, closing quotes after it) not followed by whitespace: a
+#: zero-length sentence gap right after the match.
+_CJK_STOP = re.compile("[。！？][。！？…]*[" + re.escape("".join(sorted(_CLOSERS))) + r"]*(?=\S)")
 #: A character reference: ``&name;``, ``&#n;`` or ``&#xh;``.
 _ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);")
 #: Kinds whose text carries character references a character-boundary cut must not split.
@@ -73,7 +79,9 @@ _Unit = tuple[int, int, int]
 _Gap = tuple[int, int, int]
 
 
-def cut_text(q: str, target_chars: int, kind: str = KIND_TEXT) -> list[Segment]:
+def cut_text(
+    q: str, target_chars: int, kind: str = KIND_TEXT, *, html: bool = False
+) -> list[Segment]:
     """Cut ``q`` into balanced pieces of at most ``target_chars`` characters each.
 
     Invariant: ``"".join(s.text for s in result) == q``. Every sent segment has no edge
@@ -83,9 +91,12 @@ def cut_text(q: str, target_chars: int, kind: str = KIND_TEXT) -> list[Segment]:
 
     The pieces are as few as possible and of roughly equal size (balanced, not greedy). They are
     cut at paragraph breaks (a blank line); a paragraph longer than the target on its own is cut
-    at line breaks, a line at sentence ends (``. ``, ``! ``, ``? `` and the CJK full stop), then
-    at whitespace, and a run without whitespace at character boundaries into equal slices. With
-    ``kind`` :data:`KIND_RUN` or :data:`KIND_HTML` a character-boundary cut never falls inside a
+    at line breaks, a line at sentence ends (a terminator of :data:`_SENTENCE_END`, closing
+    quotes after it allowed, before whitespace; or ``。！？`` and their closing quotes before any
+    character), then at whitespace, and a run without whitespace at character boundaries into
+    equal slices. A character-boundary cut avoids a combining mark, a joiner or a variation
+    selector when the room allows; with ``kind`` :data:`KIND_RUN` or :data:`KIND_HTML`, or with
+    ``html`` (the text of an html request, cut as plain text), it never falls inside a
     character reference. A cut right after a heading-like paragraph (see
     :data:`HEADING_MAX_CHARS`) is avoided when possible, and every piece holds a letter when
     the target allows it (else content-free pieces are cut like any other and copied).
@@ -99,7 +110,7 @@ def cut_text(q: str, target_chars: int, kind: str = KIND_TEXT) -> list[Segment]:
     if end - start <= target:
         return edge_split(q, kind)
     gaps = _text_gaps(q, start, end)
-    units = _text_units(q, gaps, start, end, target, kind)
+    units = _text_units(q, gaps, start, end, target, KIND_HTML if html else kind)
     content: list[bool] | None = [has_letters(q[s:e], kind) for s, e, _ in units]
     if not any(content or []):
         content = None
@@ -145,13 +156,14 @@ def repair_text(
     return _segments(text, units, cuts, kind)
 
 
-def halve_text(text: str, kind: str = KIND_TEXT) -> list[Segment] | None:
+def halve_text(text: str, kind: str = KIND_TEXT, *, html: bool = False) -> list[Segment] | None:
     """Cut ``text`` in two at the gap nearest its middle, else at the middle character.
 
     A gap of any level qualifies; each scores ``abs(left - half) + level * _LEVEL_PENALTY *
     len(text)`` (``left`` the length of the first part, ``half`` half the stripped length) and
-    the lowest score wins. A text without a gap is cut at its middle character (outside a
-    character reference for :data:`KIND_RUN` and :data:`KIND_HTML`).
+    the lowest score wins. A text without a gap is cut at its middle character, off a joined
+    boundary when possible (see :func:`cut_text`) and outside a character reference for
+    :data:`KIND_RUN`, :data:`KIND_HTML` or ``html``.
 
     Invariant: ``"".join(s.text for s in result) == text``. Returns None when the stripped text
     has fewer than 2 characters.
@@ -168,7 +180,8 @@ def halve_text(text: str, kind: str = KIND_TEXT) -> list[Segment] | None:
         if best is None or score < best_score:
             best, best_score = (g_start, g_end), score
     if best is None:
-        mid = _outside_entity(text, start, start + (end - start) // 2, end - 1, kind)
+        ref_kind = KIND_HTML if html else kind
+        mid = _cut_boundary(text, start, start + (end - start) // 2, end - 1, ref_kind)
         best = (mid, mid)
     units = [(start, best[0], _CHARACTER), (best[1], end, _PARAGRAPH)]
     return _segments(text, units, [0], kind)
@@ -232,19 +245,73 @@ def _outside_entity(q: str, lo: int, pos: int, hi: int, kind: str) -> int:
     return pos
 
 
+_ZWJ = chr(0x200D)  # zero-width joiner
+
+
+def _joined(q: str, pos: int) -> bool:
+    """True when a cut at ``pos`` would split a character from what is attached to it: before a
+    combining mark (category ``M*``), a zero-width joiner or a variation selector, or right
+    after a zero-width joiner."""
+    ch = q[pos]
+    if q[pos - 1] == _ZWJ or ch == _ZWJ:
+        return True
+    code = ord(ch)
+    if 0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF:
+        return True
+    return unicodedata.category(ch).startswith("M")
+
+
+def _outside_cluster(q: str, lo: int, pos: int, hi: int) -> int:
+    """``pos``, a character-boundary cut in ``q[lo:]``, moved off a joined boundary (see
+    :func:`_joined`): back to the nearest free boundary after ``lo``, else forward to the
+    nearest one at most ``hi``, else left as is (the cluster is longer than the room)."""
+    if not _joined(q, pos):
+        return pos
+    p = pos - 1
+    while p > lo and _joined(q, p):
+        p -= 1
+    if p > lo:
+        return p
+    p = pos + 1
+    while p <= hi and _joined(q, p):
+        p += 1
+    return p if p <= hi else pos
+
+
+def _cut_boundary(q: str, lo: int, pos: int, hi: int, kind: str) -> int:
+    """``pos`` moved out of a character reference (:func:`_outside_entity`) and off a joined
+    boundary (:func:`_outside_cluster`), within ``(lo, hi]``."""
+    for _ in range(4):  # each move is short; a few rounds settle any mix of the two
+        moved = _outside_cluster(q, lo, _outside_entity(q, lo, pos, hi, kind), hi)
+        if moved == pos:
+            break
+        pos = moved
+    return pos
+
+
 def _char_cuts(q: str, s: int, e: int, max_chars: int, kind: str) -> list[int]:
     """Cut positions inside ``q[s:e]`` (a run without whitespace) giving slices of at most
-    ``max_chars`` characters, as equal as possible."""
+    ``max_chars`` characters, as equal as possible. A cut never splits a character reference
+    (for :data:`KIND_RUN` and :data:`KIND_HTML`) and avoids a joined boundary (a combining
+    mark, a joiner or a variation selector) whenever the room allows."""
     points: list[int] = []
     prev = s
     while e - prev > max_chars:
         left = e - prev
         slices = -(-left // max_chars)
         pos = prev + -(-left // slices)
-        pos = _outside_entity(q, prev, pos, min(prev + max_chars, e - 1), kind)
+        pos = _cut_boundary(q, prev, pos, min(prev + max_chars, e - 1), kind)
         points.append(pos)
         prev = pos
     return points
+
+
+def _ends_sentence(q: str, pos: int) -> bool:
+    """True when ``q[:pos]`` ends with a sentence terminator, closing quotes after it allowed."""
+    j = pos - 1
+    while j >= 0 and q[j] in _CLOSERS:
+        j -= 1
+    return j >= 0 and q[j] in _SENTENCE_END
 
 
 def _text_gaps(q: str, start: int, end: int) -> list[_Gap]:
@@ -256,14 +323,14 @@ def _text_gaps(q: str, start: int, end: int) -> list[_Gap]:
             level = _PARAGRAPH
         elif "\n" in run or "\r" in run:
             level = _LINE
-        elif q[m.start() - 1] in _SENTENCE_END:
+        elif _ends_sentence(q, m.start()):
             level = _SENTENCE
         else:
             level = _WHITESPACE
         gaps.append((m.start(), m.end(), level))
     for m in _CJK_STOP.finditer(q, start, end):
-        if m.start() < end:
-            gaps.append((m.start(), m.start(), _SENTENCE))
+        if m.end() < end:
+            gaps.append((m.end(), m.end(), _SENTENCE))
     gaps.sort()
     return gaps
 
@@ -275,6 +342,7 @@ def _text_units(
     the strongest gap level that works inside each block; a run without any gap that is too long
     is cut at character boundaries (see :func:`_char_cuts`)."""
     units: list[_Unit] = []
+    starts = [g[0] for g in gaps]  # sorted: a block's gaps are one slice of ``gaps``
 
     def cut(s: int, e: int, level: int, follow: int) -> None:
         if e - s <= max_chars:
@@ -287,7 +355,9 @@ def _text_units(
                 prev = point
             units.append((prev, e, follow))
             return
-        inner = [g for g in gaps if s < g[0] and g[1] < e and g[2] <= level]
+        lo = bisect.bisect_right(starts, s)
+        hi = bisect.bisect_left(starts, e)
+        inner = [g for g in gaps[lo:hi] if g[1] < e and g[2] <= level]
         if not inner:
             cut(s, e, level + 1, follow)
             return
@@ -418,8 +488,10 @@ def _heading_table(
 
 #: Above this many cells (pieces × units) the exact fewest-heading-cuts search is skipped and a
 #: heading cut that cannot be avoided allows every other one (the earlier all-or-nothing rule).
-#: The cap bounds the search, which runs on the event loop, to about a quarter of a second.
-_HEADING_SEARCH_CELLS = 100_000
+#: The cap bounds the search, which runs on the event loop and rebuilds its table at every step
+#: of a binary search, to about 20 ms (measured at 32,000 characters: about 3 ms per 1,000
+#: cells).
+_HEADING_SEARCH_CELLS = 5_000
 
 
 def _balanced_cuts(

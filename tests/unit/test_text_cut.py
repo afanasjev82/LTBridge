@@ -681,3 +681,180 @@ def test_char_boundary_cuts_split_entities_in_plain_text() -> None:
     segs = cut_text(_ENTITY_Q, 7, KIND_TEXT)
     assert "".join(s.text for s in segs) == _ENTITY_Q
     assert any(not _WHOLE.fullmatch(s.text) for s in segs if s.send)
+
+
+@pytest.mark.parametrize("target", [7, 13, 100, 333, 600])
+def test_html_flag_keeps_references_whole_in_text_kind(target: int) -> None:
+    q = "abcd&amp;" * 333
+    segs = cut_text(q, target, KIND_TEXT, html=True)
+    assert "".join(s.text for s in segs) == q
+    assert all(s.text.count("&") == s.text.count("&amp;") == s.text.count("amp;") for s in segs)
+    assert all(s.kind == KIND_TEXT for s in segs)
+    halves = halve_text(q, KIND_TEXT, html=True)
+    assert halves is not None
+    assert all(s.text.count("&") == s.text.count("&amp;") for s in halves)
+    halves = halve_text("ab&amp;cd", KIND_TEXT, html=True)
+    assert halves is not None and all(s.text.count("&") == s.text.count("&amp;") for s in halves)
+
+
+# --- code points: combining marks, joiners, variation selectors -------------------------------
+
+_ZWJ = chr(0x200D)
+_ACUTE = chr(0x301)  # combining acute accent
+_VS16 = chr(0xFE0F)  # variation selector 16
+_FAMILY = chr(0x1F468) + _ZWJ + chr(0x1F469) + _ZWJ + chr(0x1F467)  # five code points
+
+
+def _bad_boundary(text: str, pos: int) -> bool:
+    """True when a cut at ``pos`` falls before a combining mark, a joiner or a variation
+    selector, or right after a joiner."""
+    import unicodedata
+
+    nxt = text[pos]
+    prev = text[pos - 1]
+    selector = 0xFE00 <= ord(nxt) <= 0xFE0F or 0xE0100 <= ord(nxt) <= 0xE01EF
+    return unicodedata.category(nxt).startswith("M") or nxt == _ZWJ or selector or prev == _ZWJ
+
+
+def _cut_points(segs: list[Segment]) -> list[int]:
+    points, at = [], 0
+    for seg in segs[:-1]:
+        at += len(seg.text)
+        points.append(at)
+    return points
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        ("e" + _ACUTE) * 400,
+        _FAMILY * 120,
+        (chr(0x2764) + _VS16 + "x") * 200,
+        "a" + _ACUTE * 3 + "b" * 50 + (("e" + _ACUTE) * 3 + _FAMILY) * 60,
+    ],
+    ids=["combining", "zwj-family", "variation-selector", "mixed"],
+)
+@pytest.mark.parametrize("target", [7, 11, 20, 64, 333])
+def test_char_boundary_cuts_keep_clusters_whole(q: str, target: int) -> None:
+    for segs in (cut_text(q, target), halve_text(q)):
+        assert segs is not None
+        assert "".join(s.text for s in segs) == q
+        bad = [p for p in _cut_points(segs) if _bad_boundary(q, p)]
+        assert bad == [], bad[:5]
+    assert all(len(s.text) <= target for s in cut_text(q, target) if s.send)
+
+
+# --- sentence ends: other scripts, ellipsis, closing quotes -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("q", "parts"),
+    [
+        (
+            "你今天去哪里了？我去了公园！天气很好啊！我们明天再去吧？好的！",
+            ["你今天去哪里了？", "我去了公园！", "天气很好啊！", "我们明天再去吧？", "好的！"],
+        ),
+        (
+            "मैं घर जा रहा हूँ। वह स्कूल जा रही है। हम कल मिलेंगे।",
+            ["मैं घर जा रहा हूँ।", "वह स्कूल जा रही है।", "हम कल मिलेंगे।"],
+        ),
+        (
+            "هل أنت بخير؟ نعم أنا بخير؟ شكرا لك؟",
+            ["هل أنت بخير؟", "نعم أنا بخير؟", "شكرا لك؟"],
+        ),
+        (
+            'He said "Stop now." She said "No way." They left "at once."',
+            ['He said "Stop now."', 'She said "No way."', 'They left "at once."'],
+        ),
+        (
+            "Wait for it… Then it came… And it went…",
+            ["Wait for it…", "Then it came…", "And it went…"],
+        ),
+        (
+            "He left (for good.) She stayed [in town!] They saw «it?» Done.",
+            ["He left (for good.)", "She stayed [in town!]", "They saw «it?»", "Done."],
+        ),
+    ],
+    ids=["zh", "hi", "ar", "quoted", "ellipsis", "brackets"],
+)
+def test_repair_text_cuts_at_sentence_ends_of_other_scripts(q: str, parts: list[str]) -> None:
+    segs = repair_text(q, max_parts=len(parts))
+    assert segs is not None
+    assert "".join(s.text for s in segs) == q
+    assert _sends(segs) == parts
+
+
+def test_cjk_quotation_is_never_cut_between_stop_and_closing_quote() -> None:
+    q = "彼は「行きます。」と言った。私は「待って。」と答えた。"
+    # From 10 characters up (finding 9 used 10); below the longest sentence (14) a sentence
+    # is cut at character boundaries.
+    for segs in [repair_text(q), *(cut_text(q, t) for t in range(10, len(q) + 1))]:
+        assert segs is not None
+        assert "".join(s.text for s in segs) == q
+        for p in _cut_points(segs):
+            assert not (q[p - 1] == "。" and q[p] == "」"), p
+    segs = repair_text(q)
+    # The quotation ends its sentence: the cut falls after the closing quote.
+    assert segs is not None
+    assert _sends(segs) == ["彼は「行きます。」", "と言った。", "私は「待って。」", "と答えた。"]
+
+
+def test_cjk_question_and_exclamation_are_zero_width_sentence_ends() -> None:
+    # Sentences of 13, 21, 9 and 13 characters: equal character slices would not land on
+    # their ends.
+    q = "这是测试" * 3 + "？" + "那是句子" * 5 + "！" + "好的" * 4 + "？" + "再见" * 6 + "！"
+    segs = _check(q, 30)
+    texts = _texts(segs)
+    assert len(texts) == 3
+    assert all(text[-1] in "？！" for text in texts)
+
+
+def test_a_run_of_terminators_is_not_split() -> None:
+    q = "你在说什么？！我不知道！！好吧。。。再见"
+    for t in range(8, len(q) + 1):  # every sentence fits: no character-boundary cut
+        segs = cut_text(q, t)
+        for p in _cut_points(segs):
+            assert not (q[p - 1] in "。！？" and q[p] in "。！？"), (t, p)
+
+
+def test_existing_sentence_rules_unchanged() -> None:
+    q = "Alpha beta. Gamma delta! Epsilon zeta? Eta theta"
+    segs = repair_text(q)
+    assert segs is not None
+    assert _sends(segs) == ["Alpha beta.", "Gamma delta!", "Epsilon zeta?", "Eta theta"]
+    # A closing quote that does not follow a terminator is no sentence end.
+    assert repair_text('He said "stop" and "go" then left') is None
+
+
+# --- time: the exact heading search and the gap scan stay cheap -------------------------------
+
+
+def _best_ms(fn: object, repeat: int = 3) -> float:
+    import time
+
+    best = float("inf")
+    for _ in range(repeat):
+        t0 = time.perf_counter()
+        fn()  # type: ignore[operator]
+        best = min(best, time.perf_counter() - t0)
+    return best * 1000
+
+
+@pytest.mark.parametrize("target", [300, 500, 800, 1000, 1500, 2000, 3000])
+def test_cut_text_on_32k_short_paragraphs_is_fast(target: int) -> None:
+    rng = random.Random(5)
+    paras: list[str] = []
+    while sum(len(p) + 2 for p in paras) < 32000:
+        paras.append(" ".join(rng.choice(["alpha", "beta", "gamma"]) for _ in range(8)) + ".")
+    q = "\n\n".join(paras)[:32000]
+    # Generous bound for a loaded CI host; the measured figures are in the fix report.
+    assert _best_ms(lambda: cut_text(q, target)) < 150
+
+
+def test_cut_text_on_32k_lines_at_small_target_is_fast() -> None:
+    rng = random.Random(6)
+    q = "\n".join(
+        " ".join(rng.choice(["alpha", "beta", "gamma", "delta"]) for _ in range(6))
+        for _ in range(1100)
+    )[:32000]
+    assert _best_ms(lambda: cut_text(q, 40)) < 150
