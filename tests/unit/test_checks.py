@@ -62,6 +62,30 @@ def test_is_dense_pair() -> None:
     assert is_dense_pair("en", "zh") is False
 
 
+def test_is_dense_pair_underscore_and_upper_case_codes() -> None:
+    assert is_dense_pair("ZH_TW", "en") is True
+    assert is_dense_pair("Ja", "EN") is True
+    assert is_dense_pair("en", "ZH_TW") is False
+
+
+def test_combined_failures_keep_the_check_order() -> None:
+    unit = "\n\n".join(["Para " + "a" * 120] * 2)
+    assert check_answer(unit, "", "length", PLAIN) == (
+        CHECK_CUT,
+        CHECK_EMPTY,
+        CHECK_SHORT,
+        CHECK_PARAGRAPHS,
+        CHECK_LINES,
+    )
+    html_unit = "<p>" + "a" * 250 + "</p><p>b</p>"
+    assert check_answer(html_unit, "<i>x</i>", "length", HTML_CUT) == (
+        CHECK_CUT,
+        CHECK_SHORT,
+        CHECK_TAGS,
+        CHECK_NEW_TAG,
+    )
+
+
 def test_paragraphs_check_with_line_ending_normalisation() -> None:
     assert check_answer("A\r\n\r\nB", "A B", None, PLAIN) == (CHECK_PARAGRAPHS, CHECK_LINES)
     assert count_paragraphs("A\n \nB\n\nC") == 3

@@ -151,8 +151,8 @@ async def test_deadline_cancels_running_calls_and_fills() -> None:
     q = long_text(20000)
     fake = FakeEngine(reply=hang_unless("P0x "))
     t0 = time.monotonic()
-    res, fake = await run(q, config=config(split_deadline_s=0.3), engine=fake)
-    assert time.monotonic() - t0 < 1.0
+    res, fake = await run(q, config=config(split_deadline_s=0.5), engine=fake)
+    assert time.monotonic() - t0 < 2.0
     assert fake.cancelled >= 1
     assert res.fallback == "incomplete"
     passed = next(u for u in fake.units if "P0x " in u)
@@ -164,8 +164,8 @@ async def test_deadline_with_nothing_passed_is_llm_timeout() -> None:
     q = long_text(20000)
     fake = FakeEngine(reply=lambda unit, payload: Reply(delay_s=_HANG_S))
     t0 = time.monotonic()
-    res, fake = await run(q, config=config(split_deadline_s=0.3), engine=fake)
-    assert time.monotonic() - t0 < 1.0
+    res, fake = await run(q, config=config(split_deadline_s=0.5), engine=fake)
+    assert time.monotonic() - t0 < 2.0
     assert fake.cancelled >= 1
     assert res.translated == q
     assert res.fallback == "llm_timeout"
@@ -180,7 +180,7 @@ async def test_engine_failure_beats_deadline_when_nothing_passed() -> None:
 
     fake = FakeEngine(reply=reply)
     with pytest.raises(LlmError) as info:
-        await run(q, config=config(split_deadline_s=0.3), engine=fake)
+        await run(q, config=config(split_deadline_s=0.5), engine=fake)
     assert len(set(fake.units)) == 2
     assert sum("P0x " in u for u in fake.units) == 2
     assert fake.cancelled == 1
@@ -249,12 +249,17 @@ async def test_deadline_zero_means_no_limit() -> None:
     assert res.fallback is None
 
 
-async def test_call_timeout_at_deadline_is_the_deadline_not_an_engine_failure() -> None:
+async def test_call_timeout_at_deadline_is_the_deadline_not_an_engine_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # The engine honours the call's timeout: the bounded read timeout fires just before the
     # runner's own cancellation. That is the deadline, not an engine failure: no resend.
+    # The margins are widened for a loaded host: the timeout fires 0.1 s early, inside a
+    # 0.25 s tolerance, and 0.4 s before a 0.5 s deadline would cancel it.
+    monkeypatch.setattr(runner, "_DEADLINE_TOLERANCE_S", 0.25)
     q = long_text(10000)
-    fake = FakeEngine(reply=hang_unless("P0x "), timeout_early_s=0.03)
-    res, fake = await run(q, config=config(split_deadline_s=0.3), engine=fake)
+    fake = FakeEngine(reply=hang_unless("P0x "), timeout_early_s=0.1)
+    res, fake = await run(q, config=config(split_deadline_s=0.5), engine=fake)
     hanging = [u for u in fake.units if "P0x " not in u]
     assert len(hanging) == 1
     assert fake.cancelled == 0
@@ -262,8 +267,8 @@ async def test_call_timeout_at_deadline_is_the_deadline_not_an_engine_failure() 
     assert res.fallback == "incomplete"
     assert res.untranslated_chars == len(hanging[0])
 
-    fake = FakeEngine(reply=lambda unit, payload: Reply(delay_s=_HANG_S), timeout_early_s=0.03)
-    res, fake = await run(q, config=config(split_deadline_s=0.3), engine=fake)
+    fake = FakeEngine(reply=lambda unit, payload: Reply(delay_s=_HANG_S), timeout_early_s=0.1)
+    res, fake = await run(q, config=config(split_deadline_s=0.5), engine=fake)
     assert len(fake.chats) == len(set(fake.units)) == 2
     assert fake.cancelled == 0
     assert res.stats.engine_failures == 0

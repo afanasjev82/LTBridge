@@ -67,4 +67,6 @@ async def test_on_with_passing_answer_equals_off(
     assert [json.dumps(c) for c in on_engine.chats] == [json.dumps(c) for c in off_engine.chats]
     assert len(on_engine.chats) == 1
     assert on_engine.tokenize_calls == (1 if payload is SHAPES[FITS_BY_COUNT] else 0)
+    assert off_engine.tokenize_calls == 0
+    assert off_engine.models_calls == 0
     assert on == off  # status, streamed flag and body bytes

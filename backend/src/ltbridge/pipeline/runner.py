@@ -10,11 +10,15 @@ calls, call limit, engine-failure stop, deadline). It never imports Litestar:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
+from builtins import BaseExceptionGroup  # 3.11+; named so ruff's default target sees it
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
+
+import httpx
 
 from ..config import Config
 from ..core import sizing
@@ -71,6 +75,10 @@ MAX_COUNTS_PER_REQUEST_FACTOR = 4
 #: is the deadline's doing, not an engine failure: the call's own read timeout was the time
 #: left, so it fires together with the runner's cancellation.
 _DEADLINE_TOLERANCE_S = 0.05
+
+#: The tag that closes a reasoning block. The client drops everything before it when the
+#: reply has no opening tag, so a unit whose own text holds it cannot be checked.
+_THINK_CLOSE = "</think>"
 
 _log = logging.getLogger("ltbridge.split")
 
@@ -188,6 +196,26 @@ class _NoCall(Exception):
     def __init__(self, *, by_engine: bool) -> None:
         super().__init__()
         self.by_engine = by_engine
+
+
+def _first_error(grouped: BaseExceptionGroup) -> BaseException:
+    """The first exception of ``grouped`` (nested groups opened) that is not a cancellation;
+    ``grouped`` itself when there is none."""
+    for exc in grouped.exceptions:
+        if isinstance(exc, BaseExceptionGroup):
+            inner = _first_error(exc)
+            if inner is not exc:
+                return inner
+        elif not isinstance(exc, asyncio.CancelledError):
+            return exc
+    return grouped
+
+
+def _shrinks(segment: Segment, parts: list[Segment] | None) -> list[Segment] | None:
+    """``parts`` when every send part is strictly shorter than ``segment``, else None."""
+    if parts is None or any(s.send and len(s.text) >= len(segment.text) for s in parts):
+        return None
+    return parts
 
 
 class _Run:
@@ -329,7 +357,8 @@ class _Run:
         if not self.structure:
             return cut_html(q, piece)
         whole = Segment(q, True, KIND_TEXT)
-        cut = self._by_stretch(whole, lambda text, kind: cut_text(text, piece, kind))
+        html = self.job.fmt == "html"
+        cut = self._by_stretch(whole, lambda text, kind: cut_text(text, piece, kind, html=html))
         return [copy(q)] if cut is None else cut
 
     # --- units ----------------------------------------------------------------------------
@@ -350,24 +379,84 @@ class _Run:
             self.bytes_mode = True
         return count
 
-    async def _unit_count(self, segment: Segment, prompt: Prompt) -> int:
-        """A cut unit's count: ``/tokenize``, else its bytes plus the allowance.
+    def _counting(self) -> bool:
+        """True while units may still be counted over ``/tokenize``."""
+        return (
+            self.t_max is not None and not self.bytes_mode and self.tokenize_calls < self.max_counts
+        )
 
-        Once the request made ``max_counts`` counts, units are sized by their bytes.
+    async def _unit_count(self, segment: Segment, prompt: Prompt) -> tuple[int, bool]:
+        """A cut unit's count (``/tokenize``, else its bytes plus the allowance) and whether
+        the caller now holds a slot of the request's parallel limit.
+
+        A ``/tokenize`` count runs in a slot of the same semaphore the engine calls use, and,
+        with a deadline, within the time left to it. The slot is kept on return, for the
+        unit's first call: a unit is counted only when it is about to be sent, so counts never
+        run ahead of calls (a caller that does not send releases it). Raises :class:`_NoCall`
+        (no slot held) when a limit stopped new calls by the time the unit holds a slot, or the
+        deadline ended the count (a count in flight then sets the deadline flag, like a running
+        call). Once the request made ``max_counts`` counts, units are sized by bytes.
         """
-        if self.t_max is not None and not self.bytes_mode and self.tokenize_calls < self.max_counts:
-            count = await self._count(prompt)
-            if count is not None:
-                return count
-        return sizing.byte_count(sent_text(segment))
+        if not self._counting():
+            return sizing.byte_count(sent_text(segment)), False
+        deadline = self.deadline
+        window = asyncio.timeout(None if deadline is None else self._left(deadline))
+        held = running = False
+        try:
+            async with window:
+                await self.semaphore.acquire()
+                held = True
+                stop = self._stop(bounded=True)
+                if stop is not None:
+                    raise stop
+                count = None
+                if self._counting():
+                    running = True
+                    count = await self._count(prompt)
+        except BaseException as exc:
+            if held:
+                self.semaphore.release()
+            if isinstance(exc, TimeoutError) and window.expired():
+                if running:
+                    self.deadline_cut = True
+                raise _NoCall(by_engine=False) from None
+            raise
+        if count is None:
+            count = sizing.byte_count(sent_text(segment))
+        return count, True
+
+    @contextlib.asynccontextmanager
+    async def _slot(self, held: bool) -> AsyncIterator[None]:
+        """A slot of the parallel limit: taken here unless ``held`` (the caller's), and
+        released on exit either way."""
+        if not held:
+            await self.semaphore.acquire()
+        try:
+            yield
+        finally:
+            self.semaphore.release()
 
     async def _cut_units(self, segments: list[Segment]) -> list[str]:
-        """The output parts of ``segments``: copies as they are, send units run concurrently."""
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(self._cut_unit(s)) if s.send else None for s in segments]
+        """The output parts of ``segments``: copies as they are, send units run concurrently.
+
+        A unit whose task ended cancelled while the request itself goes on is filled. An
+        unexpected error of a unit leaves as itself, not wrapped in an exception group.
+        """
+        try:
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(self._cut_unit(s)) if s.send else None for s in segments]
+        except BaseExceptionGroup as grouped:
+            raise _first_error(grouped) from None
         parts: list[str] = []
         for segment, task in zip(segments, tasks, strict=True):
-            parts.extend([segment.text] if task is None else task.result())
+            if task is None:
+                parts.append(segment.text)
+            elif task.cancelled():
+                if self.deadline is not None and time.monotonic() >= self.deadline:
+                    self.deadline_cut = True
+                parts.extend(self._fill(segment, by_engine=False))
+            else:
+                parts.extend(task.result())
         return parts
 
     async def _cut_unit(self, segment: Segment) -> list[str]:
@@ -379,19 +468,27 @@ class _Run:
         if stop is not None:
             return self._fill(segment, by_engine=stop.by_engine)
         prompt = self._prompt(segment)
-        count = await self._unit_count(segment, prompt)
+        try:
+            count, held = await self._unit_count(segment, prompt)
+        except _NoCall as stopped:
+            return self._fill(segment, by_engine=stopped.by_engine)
         if self.t_max is not None and count > self.t_max:
+            if held:  # never held across the halves' own units
+                self.semaphore.release()
             halves = self._halve(segment)
             if halves is None:
                 return self._fill(segment, by_engine=False)
             self.units_cut += sum(s.send for s in halves)
             return await self._cut_units(halves)
-        return await self._solve(segment, prompt, count, whole=False)
+        return await self._solve(segment, prompt, count, whole=False, held=held)
 
     async def _solve(
-        self, segment: Segment, prompt: Prompt, count: int, *, whole: bool
+        self, segment: Segment, prompt: Prompt, count: int, *, whole: bool, held: bool = False
     ) -> list[str]:
-        """Send one unit until it passes, is repaired into smaller units, or is filled."""
+        """Send one unit until it passes, is repaired into smaller units, or is filled.
+
+        With ``held`` the caller's slot of the parallel limit is used by the first call.
+        """
         config = self.config
         rules = CheckRules(
             structure=self.structure,
@@ -403,14 +500,19 @@ class _Run:
             cap = sizing.first_call_cap(self.job.first_cap, self.budget, count)
         else:
             cap = sizing.unit_cap(
-                count, self.budget, config.split_expansion, config.llm_max_tokens_floor
+                count,
+                self.budget,
+                config.split_expansion,
+                config.llm_max_tokens_floor,
+                config.llm_max_tokens,
             )
         text = sent_text(segment)
         first = whole
         length_retried = engine_retried = resent = False
         while True:
             try:
-                done = await self._call(prompt, cap, bounded=not first)
+                use, held = held, False  # the held slot serves the first call only
+                done = await self._call(prompt, cap, bounded=not first, held=use)
             except _NoCall as stop:
                 return self._fill(segment, by_engine=stop.by_engine)
             except Exception as exc:
@@ -429,6 +531,10 @@ class _Run:
             finally:
                 first = False
             failed = check_answer(text, done.text, done.finish_reason, rules)
+            if done.reasoning_stripped and _THINK_CLOSE in text.lower() and CHECK_CUT not in failed:
+                # The client dropped the answer up to the unit's own </think>: what is
+                # left cannot be checked, so the answer counts as cut off.
+                failed = (*failed, CHECK_CUT)
             if not failed:
                 self.passed = True
                 return [done.text if whole else render_answer(segment, done.text)]
@@ -470,23 +576,26 @@ class _Run:
             return _NoCall(by_engine=False)
         return None
 
-    async def _call(self, prompt: Prompt, cap: int | None, *, bounded: bool) -> Completion:
+    async def _call(
+        self, prompt: Prompt, cap: int | None, *, bounded: bool, held: bool = False
+    ) -> Completion:
         """One engine call under the request's parallel limit and its counters.
 
         Every call but the whole first attempt is ``bounded``: with a deadline it gets the
         time left as its timeout, and the wait for a slot and the call are cancelled at the
         deadline. Raises :class:`_NoCall` when no call may start or the deadline ended it; a
-        timeout of the call's own that lands at the deadline counts as the deadline's.
+        timeout of the call's own that lands at the deadline counts as the deadline's. With
+        ``held`` the call uses (and releases) the caller's slot instead of waiting for one.
         """
         deadline = self.deadline if bounded else None
         if deadline is None:
-            async with self.semaphore:
+            async with self._slot(held):
                 self._start(bounded=bounded)
                 return await self.llm.complete(prompt.system, prompt.user, cap)
         running = False
         window = asyncio.timeout(self._left(deadline))
         try:
-            async with window, self.semaphore:
+            async with window, self._slot(held):
                 self._start(bounded=True)
                 running = True
                 return await self.llm.complete(
@@ -520,6 +629,16 @@ class _Run:
         return max(0.0, deadline - time.monotonic())
 
     def _engine_failed(self, exc: BaseException) -> None:
+        status = getattr(exc, "upstream_status", None)
+        if status is None and isinstance(exc, httpx.HTTPStatusError):
+            status = exc.response.status_code
+        # The class name and status only: an exception's message can quote the engine's
+        # answer or the client's text.
+        _log.warning(
+            "translate engine failure (type=%s status=%s)",
+            type(exc).__name__,
+            "-" if status is None else status,
+        )
         self.engine_failures += 1
         if self.first_failure is None:
             self.first_failure = exc
@@ -536,21 +655,24 @@ class _Run:
     def _repair(self, segment: Segment) -> list[Segment] | None:
         """A failed unit cut into smaller units, or None when it cannot be cut.
 
-        HTML: repair step 1, else step 2 (its text runs; the unit is not sent again).
+        HTML: repair step 1, else step 2 (its text runs; the unit is not sent again). A cut
+        whose send parts are not all strictly shorter than the unit is no repair (None).
         """
+        parts: list[Segment] | None
         if segment.kind == KIND_HTML:
-            return repair_html(segment.text) or html_text_runs(segment.text)
-        return self._by_stretch(segment, repair_text)
+            parts = repair_html(segment.text) or html_text_runs(segment.text)
+        else:
+            parts = self._by_stretch(segment, repair_text)
+        return _shrinks(segment, parts)
 
     def _halve(self, segment: Segment) -> list[Segment] | None:
         """A unit above ``T_max`` cut in two, or None when it cannot be cut."""
         if segment.kind == KIND_HTML:
             halves = halve_html(segment.text)
         else:
-            halves = self._by_stretch(segment, halve_text)
-        if halves is None or any(s.send and len(s.text) >= len(segment.text) for s in halves):
-            return None
-        return halves
+            html = self.job.fmt == "html"
+            halves = self._by_stretch(segment, lambda text, kind: halve_text(text, kind, html=html))
+        return _shrinks(segment, halves)
 
     def _by_stretch(self, segment: Segment, cutter: _Cutter) -> list[Segment] | None:
         """``cutter`` applied to each send stretch of the unit; None when nothing was cut.

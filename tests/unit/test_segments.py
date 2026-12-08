@@ -31,5 +31,28 @@ def test_render_run_escapes_amp_lt_gt_only() -> None:
 
 
 def test_sent_text_run_decodes_entities() -> None:
-    assert sent_text(Segment("x&amp;y&nbsp;", True, KIND_RUN)) == "x&y\xa0"
+    # The decoded edge whitespace (here the no-break space of ``&nbsp;``) is not sent; the
+    # answer gets it back (see test_split_runner_fixes).
+    assert sent_text(Segment("x&amp;y&nbsp;", True, KIND_RUN)) == "x&y"
+    assert sent_text(Segment("x&amp;y&nbsp;z", True, KIND_RUN)) == "x&y\xa0z"
     assert sent_text(Segment("x&amp;y", True, KIND_HTML)) == "x&amp;y"
+
+
+def test_render_run_puts_decoded_edge_whitespace_back() -> None:
+    run = Segment("&#160;a&nbsp;b&nbsp;", True, KIND_RUN)
+    assert render_answer(run, " A\xa0B ") == "\xa0A\xa0B\xa0"
+
+
+def test_edge_split_whitespace_only_and_empty() -> None:
+    assert edge_split("", KIND_TEXT) == []
+    assert edge_split(" \n\t ", KIND_TEXT) == [copy(" \n\t ")]
+
+
+def test_edge_split_core_without_letters_is_copied() -> None:
+    assert edge_split("  12 ", KIND_TEXT) == [copy("  "), copy("12"), copy(" ")]
+
+
+def test_edge_split_parts_join_to_source() -> None:
+    for text in ["", " ", "a", " a ", "\n\nab c\n", "  12 ", "　x　", "x\r\n"]:
+        for kind in (KIND_TEXT, KIND_RUN, KIND_HTML):
+            assert "".join(s.text for s in edge_split(text, kind)) == text

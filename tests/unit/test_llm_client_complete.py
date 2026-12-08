@@ -189,7 +189,31 @@ async def test_tokenize_body_and_result() -> None:
         "chat_template_kwargs": {"enable_thinking": False},
     }
     timeout = kwargs["timeout"]
-    assert (timeout.connect, timeout.read, timeout.write, timeout.pool) == (2.0, 2.0, 2.0, 2.0)
+    assert (timeout.connect, timeout.read, timeout.write, timeout.pool) == (2.0, 2.0, 2.0, 1.5)
+
+
+async def test_complete_timeout_with_a_duck_typed_client_timeout() -> None:
+    def phases(t: httpx.Timeout) -> tuple[float | None, ...]:
+        return (t.connect, t.read, t.write, t.pool)
+
+    for client_timeout, expected in ((5.0, 5.0), (60, 10.0), (None, 10.0), ("x", 10.0)):
+        http = _CapturingClient()
+        http.timeout = client_timeout  # type: ignore[assignment]
+        await _llm(http).complete("sys", "usr", timeout_s=10.0)
+        assert phases(http.calls[0][1]["timeout"]) == (expected,) * 4
+
+
+async def test_complete_reports_a_stripped_reasoning_block() -> None:
+    for content, text, stripped in (
+        ("T", "T", False),
+        ("<think>notes</think>T", "T", True),
+        ("notes</think>T", "T", True),
+        ("A <think>later</think> B", "A <think>later</think> B", False),
+    ):
+        body = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+        done = await _llm(_CapturingClient(body=body)).complete("sys", "usr")
+        assert (done.text, done.reasoning_stripped) == (text, stripped)
+        assert await _llm(_CapturingClient(body=body)).translate("sys", "usr") == text
 
 
 async def test_tokenize_max_model_len_absent_or_bad_is_none() -> None:
