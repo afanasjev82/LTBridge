@@ -118,6 +118,17 @@ def _model_row(config: Config, resolved_model: str | None) -> str:
     return "(unresolved)"
 
 
+def _split_row(config: Config) -> str:
+    if not config.split_enabled:
+        return "off"
+    budget = str(config.split_max_tokens) if config.split_max_tokens > 0 else "engine"
+    deadline = f"{_fmt_num(config.split_deadline_s)}s" if config.split_deadline_s > 0 else "none"
+    return (
+        f"on (budget {budget}, expansion {_fmt_num(config.split_expansion)}, "
+        f"parallel {config.split_parallel}, calls {config.split_max_calls}, deadline {deadline})"
+    )
+
+
 def _runtime_rows(
     config: Config, resolved_model: str | None, workers: int
 ) -> list[tuple[str, str]]:
@@ -135,6 +146,7 @@ def _runtime_rows(
         ("llm reasoning", config.llm_reasoning_effort or "(not sent)"),
         # Python-specific: --mark-fallback has no Rust equivalent
         ("mark fallback", "on" if config.mark_fallback else "off"),
+        ("split", _split_row(config)),  # Python-specific: --split has no Rust equivalent
         ("workers", str(workers)),  # Python-specific: --workers has no Rust equivalent
     ]
 

@@ -6,6 +6,15 @@ import os
 from dataclasses import dataclass
 
 
+def env_flag(name: str, default: bool) -> bool:
+    """Read a boolean environment variable: true iff its stripped, lower-cased value is
+    one of ``1``, ``true``, ``on``, ``yes``; unset gives ``default``."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "on", "yes")
+
+
 @dataclass
 class Config:
     """Runtime configuration for ltbridge, sourced from CLI arguments."""
@@ -28,6 +37,14 @@ class Config:
     # `"fallback": "llm_timeout" | "llm_error"`. Off = Rust's bytes. Last field,
     # so a positional Config(...) built by an embedder keeps its meaning.
     mark_fallback: bool = False
+    # Loss-proof translation (v0.2.0). Appended last so a positional Config(...) keeps
+    # its meaning. `split_enabled=False` restores v0.1.6 behaviour exactly.
+    split_enabled: bool = True
+    split_max_tokens: int = 0       # 0 = the engine's max_model_len alone
+    split_expansion: float = 3.5
+    split_parallel: int = 4
+    split_max_calls: int = 64
+    split_deadline_s: float = 300.0  # 0 = no limit in LTBridge
 
     @classmethod
     def from_env(cls) -> Config:
@@ -56,4 +73,10 @@ class Config:
             llm_reasoning_effort=os.environ.get("LTBRIDGE_LLM_REASONING_EFFORT", ""),
             verbose=os.environ.get("LTBRIDGE_VERBOSE", "") == "1",
             mark_fallback=os.environ.get("LTBRIDGE_MARK_FALLBACK", "") == "1",
+            split_enabled=env_flag("LTBRIDGE_SPLIT", True),
+            split_max_tokens=int(os.environ.get("LTBRIDGE_SPLIT_MAX_TOKENS", "0")),
+            split_expansion=float(os.environ.get("LTBRIDGE_SPLIT_EXPANSION", "3.5")),
+            split_parallel=int(os.environ.get("LTBRIDGE_SPLIT_PARALLEL", "4")),
+            split_max_calls=int(os.environ.get("LTBRIDGE_SPLIT_MAX_CALLS", "64")),
+            split_deadline_s=float(os.environ.get("LTBRIDGE_SPLIT_DEADLINE_S", "300")),
         )

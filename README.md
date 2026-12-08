@@ -135,6 +135,12 @@ records **no metrics** — the host owns its own request accounting.
 | `--llm-timeout` | `120` | HTTP timeout in seconds for LLM API requests (`0` = no timeout) |
 | `--llm-reasoning-effort` | `` | Send OpenAI's `reasoning_effort` verbatim (`none`, `minimal`, `low`, `medium`, `high`). `none` disables thinking on LM Studio and recent vLLM. Empty = field omitted (Rust byte-parity); servers that reject the field (older vLLM, non-reasoning OpenAI models) keep working |
 | `--mark-fallback` | off | When the LLM call fails after the 1 s grace period (the chunked `200` is already sent, so the body echoes the original text), add `"fallback": "llm_timeout"` or `"llm_error"` to that body. Off = byte-identical to the Rust reference. Also on with `LTBRIDGE_MARK_FALLBACK=1`; an embedder sets `Config(mark_fallback=True)`. Every such fallback logs one `WARNING` on `ltbridge.server.streaming` either way (reason, error class, elapsed seconds, character count, language codes; never the text) |
+| `--split` / `--no-split` | on | Check every answer, cut long texts into parallel pieces sized from the engine's limit, repair failed parts, mark what could not be translated (`fallback`, `untranslatedChars`). Off = v0.1.6 behaviour: one call, no checks, no extra keys; off is not a rollback, it removes the protection. Also `LTBRIDGE_SPLIT`. |
+| `--split-max-tokens` | `0` | Upper bound for the per-request token budget (prompt plus answer); 0 = the engine's `max_model_len` alone. Also `LTBRIDGE_SPLIT_MAX_TOKENS`. |
+| `--split-expansion` | `3.5` | Answer tokens reserved per prompt token when sizing pieces and output limits. Also `LTBRIDGE_SPLIT_EXPANSION`. |
+| `--split-parallel` | `4` | Engine calls of one request at a time; 1 = one after another. Also `LTBRIDGE_SPLIT_PARALLEL`. |
+| `--split-max-calls` | `64` | Engine translate calls one request may make (helper calls not counted). Also `LTBRIDGE_SPLIT_MAX_CALLS`. |
+| `--split-deadline-s` | `300` | Wall-time limit per request once more than one call is needed; unfinished parts are filled with source text and marked; 0 = no limit in LTBridge. Also `LTBRIDGE_SPLIT_DEADLINE_S`. |
 | `--workers` | `1` | Granian worker processes. **Warning:** `N>1` currently breaks `/metrics` — each worker is a separate process with its own metrics registry, so scraped counters are not aggregated and are not monotonically increasing. Leave at `1` for any deployment that scrapes `/metrics`; raise it only for a concurrency benchmark |
 | `--verbose`, `-v` | off | Verbose logging |
 

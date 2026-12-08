@@ -9,9 +9,15 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .config import Config
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    from .config import env_flag
+
     p = argparse.ArgumentParser(
         prog="ltbridge",
         description="LibreTranslate-compatible translation server backed by an OpenAI-compatible LLM.",
@@ -124,6 +130,71 @@ def _build_parser() -> argparse.ArgumentParser:
             "(default: off)"
         ),
     )
+    # Like --mark-fallback, each split flag's default reads its LTBRIDGE_* variable, because
+    # _export_env() writes every LTBRIDGE_* back from the parsed args before Granian starts.
+    p.add_argument(
+        "--split",
+        action=argparse.BooleanOptionalAction,
+        default=env_flag("LTBRIDGE_SPLIT", True),
+        help=(
+            "Check every answer, cut long texts into parallel pieces sized from the engine's "
+            "limit, repair failed parts, mark what could not be translated (`fallback`, "
+            "`untranslatedChars`). --no-split = v0.1.6 behaviour: one call, no checks, no extra "
+            "keys; it removes the protection, it is not a rollback. Also LTBRIDGE_SPLIT "
+            "(default: on)"
+        ),
+    )
+    p.add_argument(
+        "--split-max-tokens",
+        type=int,
+        default=int(os.environ.get("LTBRIDGE_SPLIT_MAX_TOKENS", "0")),
+        metavar="N",
+        help=(
+            "Upper bound for the per-request token budget (prompt plus answer); 0 = the "
+            "engine's max_model_len alone. Also LTBRIDGE_SPLIT_MAX_TOKENS (default: 0)"
+        ),
+    )
+    p.add_argument(
+        "--split-expansion",
+        type=float,
+        default=float(os.environ.get("LTBRIDGE_SPLIT_EXPANSION", "3.5")),
+        metavar="X",
+        help=(
+            "Answer tokens reserved per prompt token when sizing pieces and output limits. "
+            "Also LTBRIDGE_SPLIT_EXPANSION (default: 3.5)"
+        ),
+    )
+    p.add_argument(
+        "--split-parallel",
+        type=int,
+        default=int(os.environ.get("LTBRIDGE_SPLIT_PARALLEL", "4")),
+        metavar="N",
+        help=(
+            "Engine calls of one request at a time; 1 = one after another. "
+            "Also LTBRIDGE_SPLIT_PARALLEL (default: 4)"
+        ),
+    )
+    p.add_argument(
+        "--split-max-calls",
+        type=int,
+        default=int(os.environ.get("LTBRIDGE_SPLIT_MAX_CALLS", "64")),
+        metavar="N",
+        help=(
+            "Engine translate calls one request may make (helper calls not counted). "
+            "Also LTBRIDGE_SPLIT_MAX_CALLS (default: 64)"
+        ),
+    )
+    p.add_argument(
+        "--split-deadline-s",
+        type=float,
+        default=float(os.environ.get("LTBRIDGE_SPLIT_DEADLINE_S", "300")),
+        metavar="SECONDS",
+        help=(
+            "Wall-time limit per request once more than one call is needed; unfinished parts "
+            "are filled with source text and marked; 0 = no limit in LTBridge. "
+            "Also LTBRIDGE_SPLIT_DEADLINE_S (default: 300)"
+        ),
+    )
     p.add_argument(
         "--verbose", "-v",
         action="store_true",
@@ -198,6 +269,40 @@ def _resolve_model_or_exit(llm_url: str, llm_api_key: str) -> str:
     return str(model_id)
 
 
+def _export_env(config: Config, resolved_model: str | None) -> None:
+    """Hand ``config`` to Granian's worker processes through ``LTBRIDGE_*`` variables.
+
+    ``Config.from_env()`` reads them back inside ``app_factory()``; ``resolved_model``
+    fills ``LTBRIDGE_LLM_MODEL`` only when ``config.llm_model`` is empty.
+    """
+    os.environ["LTBRIDGE_LLM_URL"] = config.llm_url
+    os.environ["LTBRIDGE_HOST"] = config.host
+    os.environ["LTBRIDGE_PORT"] = str(config.port)
+    os.environ["LTBRIDGE_CHAR_LIMIT"] = str(config.char_limit)
+    os.environ["LTBRIDGE_API_KEY"] = config.api_key
+    os.environ["LTBRIDGE_LLM_API_KEY"] = config.llm_api_key
+    # Carry the already-resolved name through so a spawned worker's lifespan
+    # (`server/app.py`'s `if not config.llm_model:`) sees it pre-filled and
+    # skips its own /v1/models round-trip. `config.llm_model` wins when set
+    # (an explicit --llm-model); `resolved_model` fills the gap only when it
+    # was empty and this process already resolved it above.
+    os.environ["LTBRIDGE_LLM_MODEL"] = config.llm_model or resolved_model or ""
+    os.environ["LTBRIDGE_LLM_MAX_TOKENS"] = str(config.llm_max_tokens)
+    os.environ["LTBRIDGE_LLM_CHARS_PER_TOKEN"] = str(config.llm_chars_per_token)
+    os.environ["LTBRIDGE_LLM_MAX_TOKENS_MULT"] = str(config.llm_max_tokens_mult)
+    os.environ["LTBRIDGE_LLM_MAX_TOKENS_FLOOR"] = str(config.llm_max_tokens_floor)
+    os.environ["LTBRIDGE_LLM_TIMEOUT"] = str(config.llm_timeout)
+    os.environ["LTBRIDGE_LLM_REASONING_EFFORT"] = config.llm_reasoning_effort
+    os.environ["LTBRIDGE_VERBOSE"] = "1" if config.verbose else "0"
+    os.environ["LTBRIDGE_MARK_FALLBACK"] = "1" if config.mark_fallback else "0"
+    os.environ["LTBRIDGE_SPLIT"] = "1" if config.split_enabled else "0"
+    os.environ["LTBRIDGE_SPLIT_MAX_TOKENS"] = str(config.split_max_tokens)
+    os.environ["LTBRIDGE_SPLIT_EXPANSION"] = str(config.split_expansion)
+    os.environ["LTBRIDGE_SPLIT_PARALLEL"] = str(config.split_parallel)
+    os.environ["LTBRIDGE_SPLIT_MAX_CALLS"] = str(config.split_max_calls)
+    os.environ["LTBRIDGE_SPLIT_DEADLINE_S"] = str(config.split_deadline_s)
+
+
 def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
@@ -220,6 +325,12 @@ def main() -> None:
         llm_reasoning_effort=args.llm_reasoning_effort,
         verbose=args.verbose,
         mark_fallback=args.mark_fallback,
+        split_enabled=args.split,
+        split_max_tokens=args.split_max_tokens,
+        split_expansion=args.split_expansion,
+        split_parallel=args.split_parallel,
+        split_max_calls=args.split_max_calls,
+        split_deadline_s=args.split_deadline_s,
     )
 
     # Fail fast, before Granian spawns anything — matches the Rust reference's
@@ -247,26 +358,7 @@ def main() -> None:
     # ("ltbridge.server.app:app_factory") + factory=True, and hand the config to the worker via
     # environment variables (Config.from_env(), read inside app_factory()) instead of a
     # live object.
-    os.environ["LTBRIDGE_LLM_URL"] = config.llm_url
-    os.environ["LTBRIDGE_HOST"] = config.host
-    os.environ["LTBRIDGE_PORT"] = str(config.port)
-    os.environ["LTBRIDGE_CHAR_LIMIT"] = str(config.char_limit)
-    os.environ["LTBRIDGE_API_KEY"] = config.api_key
-    os.environ["LTBRIDGE_LLM_API_KEY"] = config.llm_api_key
-    # Carry the already-resolved name through so a spawned worker's lifespan
-    # (`server/app.py`'s `if not config.llm_model:`) sees it pre-filled and
-    # skips its own /v1/models round-trip. `config.llm_model` wins when set
-    # (an explicit --llm-model); `resolved_model` fills the gap only when it
-    # was empty and this process already resolved it above.
-    os.environ["LTBRIDGE_LLM_MODEL"] = config.llm_model or resolved_model or ""
-    os.environ["LTBRIDGE_LLM_MAX_TOKENS"] = str(config.llm_max_tokens)
-    os.environ["LTBRIDGE_LLM_CHARS_PER_TOKEN"] = str(config.llm_chars_per_token)
-    os.environ["LTBRIDGE_LLM_MAX_TOKENS_MULT"] = str(config.llm_max_tokens_mult)
-    os.environ["LTBRIDGE_LLM_MAX_TOKENS_FLOOR"] = str(config.llm_max_tokens_floor)
-    os.environ["LTBRIDGE_LLM_TIMEOUT"] = str(config.llm_timeout)
-    os.environ["LTBRIDGE_LLM_REASONING_EFFORT"] = config.llm_reasoning_effort
-    os.environ["LTBRIDGE_VERBOSE"] = "1" if config.verbose else "0"
-    os.environ["LTBRIDGE_MARK_FALLBACK"] = "1" if config.mark_fallback else "0"
+    _export_env(config, resolved_model)
 
     print(f"Listening on http://{config.host}:{config.port}")
 
