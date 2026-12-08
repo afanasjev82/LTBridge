@@ -221,13 +221,8 @@ def _markup_at(text: str, lt: int, finder: _Finder) -> Token | None:
         return Token("end", lt, gt + 1, name)
     if name in RAW_TAGS and not self_closing:
         # The closing tag must name this element exactly: "</script-x>" does not close it.
-        at = gt + 1
-        while (span := finder.find(_RAW_CLOSE[name], at)) is not None:
-            close_gt, _ = _tag_end(text, span[1])
-            if close_gt != -1:
-                return Token("opaque", lt, close_gt + 1, name)
-            at = span[0] + 1
-        return None
+        end = finder.raw_close(name, gt + 1)
+        return None if end is None else Token("opaque", lt, end, name)
     return Token("start", lt, gt + 1, name, self_closing)
 
 
@@ -239,6 +234,8 @@ class _Finder:
     def __init__(self, text: str) -> None:
         self.text = text
         self._memo: dict[re.Pattern[str], tuple[int, tuple[int, int] | None]] = {}
+        #: Per raw element name: (asked position, start of the closer found or None, result).
+        self._raw: dict[str, tuple[int, int | None, int | None]] = {}
 
     def find(self, pattern: re.Pattern[str], pos: int) -> tuple[int, int] | None:
         memo = self._memo.get(pattern)
@@ -250,6 +247,31 @@ class _Finder:
         span = m.span() if m else None
         self._memo[pattern] = (pos, span)
         return span
+
+    def raw_close(self, name: str, pos: int) -> int | None:
+        """The index after the ``>`` of the first closing tag of raw element ``name`` at or
+        after ``pos`` that really closes (its :func:`_tag_end` is not -1); None when none does.
+
+        Whether a closer closes depends only on its own position, so the last answer per name
+        holds for any later ``pos`` not after the closer it found (for every later ``pos`` when
+        none was found): many unclosed openers cost one scan of the text, not one each.
+        """
+        memo = self._raw.get(name)
+        if memo is not None:
+            asked, found, result = memo
+            if asked <= pos and (found is None or pos <= found):
+                return result
+        pattern = _RAW_CLOSE[name]
+        at = pos
+        found = result = None
+        while (m := pattern.search(self.text, at)) is not None:
+            gt, _ = _tag_end(self.text, m.end())
+            if gt != -1:
+                found, result = m.start(), gt + 1
+                break
+            at = m.start() + 1
+        self._raw[name] = (pos, found, result)
+        return result
 
 
 def tokenize_html(text: str) -> list[Token]:
@@ -353,6 +375,21 @@ def opening_tag_counts(text: str, opaque: bool = True) -> Counter[str]:
         elif tok.kind == "opaque" and opaque and (name := _opaque_name(text, tok)):
             counts[name] += 1
     return counts
+
+
+#: A ``<`` that opens markup: before an ASCII letter, ``/`` and an ASCII letter, ``!`` or ``?``.
+_MARKUP_OPEN = re.compile(r"<(?:[A-Za-z]|/[A-Za-z]|[!?])")
+
+
+def stray_markup_count(text: str) -> int:
+    """The ``<`` in the text tokens of :func:`tokenize_html` that open markup (followed by an
+    ASCII letter, by ``/`` and an ASCII letter, by ``!`` or by ``?``): markup the tokenizer
+    left as text because it is unterminated. ``a < b`` and ``<3`` are not counted."""
+    return sum(
+        len(_MARKUP_OPEN.findall(text, t.start, t.end))
+        for t in tokenize_html(text)
+        if t.kind == "text"
+    )
 
 
 def strip_markup(text: str) -> str:

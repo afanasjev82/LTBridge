@@ -335,3 +335,99 @@ def test_strip_markup_decodes_entities() -> None:
     assert h.strip_markup("a&amp;b<b>c</b>") == "a&b c "
     assert h.strip_markup("a < b &lt; c") == "a < b < c"
     assert h.strip_markup("x<!-- c -->y") == "x y"
+
+
+# --- K2: stray markup count ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text,count",
+    [
+        ("", 0),
+        ("a < b", 0),
+        ("<3 and <= and < /x and <-", 0),
+        ("if a <b then", 1),
+        ("x <!-- y", 1),
+        ("x <script> y", 1),
+        ('x <a title="y', 1),
+        ("x </b y", 1),
+        ("x <? y <!z", 2),
+        ("<p>closed</p><!-- c --><b>x</b>", 0),
+        ("<p>a <b c</p>", 1),
+    ],
+)
+def test_stray_markup_count(text: str, count: int) -> None:
+    assert h.stray_markup_count(text) == count
+
+
+# --- K3: the raw-element closer search is linear ----------------------------------------------
+
+
+def _reference_raw_close(self: h._Finder, name: str, pos: int) -> int | None:
+    """The first closer of ``name`` at or after ``pos`` that closes; no memo."""
+    pattern = h._RAW_CLOSE[name]
+    at = pos
+    while (m := pattern.search(self.text, at)) is not None:
+        gt, _ = h._tag_end(self.text, m.end())
+        if gt != -1:
+            return gt + 1
+        at = m.start() + 1
+    return None
+
+
+_SOUP = [
+    "<script>",
+    "<SCRIPT>",
+    "<style>",
+    "<Style >",
+    "</script>",
+    "</SCRIPT >",
+    "</script",
+    "</script x",
+    "</style>",
+    "</STYLE",
+    "</style q",
+    "</script-x>",
+    "</style/>",
+    "<script/>",
+    "<b>",
+    "</b>",
+    "<",
+    ">",
+    "x",
+    " ",
+    '"',
+    "=",
+    "a=",
+    "<!--",
+    "-->",
+]
+
+
+def _soup(rng: random.Random) -> str:
+    return "".join(rng.choice(_SOUP) for _ in range(rng.randint(1, 40)))
+
+
+def test_raw_close_memo_matches_a_plain_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    rng = random.Random(7)
+    texts = [_soup(rng) for _ in range(300)]
+    fast = [h.tokenize_html(t) for t in texts]
+    monkeypatch.setattr(h._Finder, "raw_close", _reference_raw_close)
+    plain = [h.tokenize_html(t) for t in texts]
+    for text, a, b in zip(texts, fast, plain, strict=True):
+        assert a == b, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<script>" * 2000 + "</script x" * 1600,
+        ("Use <script> and close it with </script then go on. " * 700)[:32000],
+    ],
+)
+def test_tokenize_with_many_unclosed_raw_openers_is_fast(text: str) -> None:
+    import time
+
+    t0 = time.perf_counter()
+    h.tokenize_html(text)
+    assert time.perf_counter() - t0 < 0.1
