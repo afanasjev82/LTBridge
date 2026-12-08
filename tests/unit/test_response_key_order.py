@@ -58,6 +58,18 @@ def _translate_bodies() -> list[tuple[str, dict[str, Any]]]:
                 "hi", "hi", alternatives=2, detected=_DETECTED, fallback="llm_timeout"
             ),
         ),
+        # v0.2.0 loss-proof translation: the filled characters ride beside the marker
+        (
+            "fallback_with_untranslated",
+            _translate_response_body(
+                "hi",
+                "hi",
+                alternatives=2,
+                detected=_DETECTED,
+                fallback="incomplete",
+                untranslated_chars=2,
+            ),
+        ),
     ]
 
 
@@ -113,6 +125,23 @@ def test_translate_response_body_fallback_sits_between_detected_language_and_tex
     )
     assert list(body) == ["alternatives", "detectedLanguage", "fallback", "translatedText"]
     assert body["fallback"] == "llm_timeout"
+
+
+def test_translate_response_body_untranslated_chars_follows_translated_text() -> None:
+    """v0.2.0: ``untranslatedChars`` sorts last; None omits it."""
+    body = _translate_response_body(
+        "hi", "hi", alternatives=1, detected=_DETECTED, fallback="incomplete", untranslated_chars=2
+    )
+    assert list(body) == [
+        "alternatives",
+        "detectedLanguage",
+        "fallback",
+        "translatedText",
+        "untranslatedChars",
+    ]
+    assert body["untranslatedChars"] == 2
+    unmarked = _translate_response_body("hi", "hi", alternatives=0, detected=None)
+    assert "untranslatedChars" not in unmarked
 
 
 def test_detection_json_keys_are_alphabetical() -> None:

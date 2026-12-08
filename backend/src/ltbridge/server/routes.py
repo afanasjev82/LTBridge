@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any
 
 from litestar import Request, Response, Router, get, post
@@ -30,6 +31,9 @@ from ..core.languages import LANGUAGES, DetectionResult, detect_language, get_la
 from ..core.prompt import PromptBuilder
 from ..core.token_budget import output_cap
 from ..llm_client import LLMClient
+from ..pipeline.engine import EngineInfo
+from ..pipeline.observer import TranslateObserver
+from ..pipeline.runner import make_job, run_translation
 from .streaming import logger as _fallback_logger
 from .streaming import respond_with_grace
 
@@ -343,6 +347,7 @@ def _translate_response_body(
     alternatives: int,
     detected: DetectionResult | None,
     fallback: str | None = None,
+    untranslated_chars: int | None = None,
 ) -> dict[str, Any]:
     """Port of main.rs's ``translate_response_json``. Single source of truth
     for EVERY ``/translate`` 200 body — identity, fast success, and the
@@ -358,12 +363,18 @@ def _translate_response_body(
     Rust's ``serde_json::json!({...})`` — a dynamically-built ``Value::Object``
     serializes via serde_json's default BTreeMap (alphabetical), not
     insertion order: alternatives < detectedLanguage < fallback <
-    translatedText. Insert in that fixed order regardless of which optional
-    keys end up present.
+    translatedText < untranslatedChars. Insert in that fixed order regardless
+    of which optional keys end up present.
 
     ``fallback`` is Python-only (v0.1.5, ``--mark-fallback``): the reason a
     slow-failure fallback is echoing the original text (``"llm_timeout"`` or
-    ``"llm_error"``). ``None`` omits the key, which is every body Rust builds.
+    ``"llm_error"``; with the switch on also ``"incomplete"``). ``None`` omits
+    the key, which is every body Rust builds.
+
+    ``untranslated_chars`` is Python-only too (v0.2.0, loss-proof translation):
+    the characters of ``q`` left untranslated in a marked body, sorted last
+    (``translatedText < untranslatedChars``). ``None`` omits the key; the route
+    passes it only together with ``fallback``.
     """
     body: dict[str, Any] = {}
 
@@ -377,6 +388,9 @@ def _translate_response_body(
         body["fallback"] = fallback
 
     body["translatedText"] = improve_formatting(q, translated_text)
+
+    if untranslated_chars is not None:
+        body["untranslatedChars"] = untranslated_chars
     return body
 
 
@@ -385,7 +399,9 @@ def _translate_response_body(
 # ---------------------------------------------------------------------------
 
 
-def create_router(config: Config, llm_client: LLMClient) -> Router:
+def create_router(
+    config: Config, llm_client: LLMClient, *, observer: TranslateObserver | None = None
+) -> Router:
     """Build the ``Router`` housing every public API route handler.
 
     ``config`` and ``llm_client`` are closed over by the handlers below (plain
@@ -394,7 +410,13 @@ def create_router(config: Config, llm_client: LLMClient) -> Router:
     filled in later by ``server/app.py``'s lifespan (``resolve_model()``); the
     same instance is captured here, so that later mutation is visible to every
     handler without any additional wiring.
+
+    v0.2.0: with ``config.split_enabled`` (loss-proof translation, see
+    ``ltbridge.pipeline.runner``) one :class:`EngineInfo` is kept per router and
+    ``observer`` receives the counts of every translated request. With the
+    switch off neither is used and ``/translate`` is v0.1.6 byte for byte.
     """
+    engine = EngineInfo(llm_client) if config.split_enabled else None
 
     @get("/health", name="health")
     async def health() -> Response:
@@ -518,9 +540,19 @@ def create_router(config: Config, llm_client: LLMClient) -> Router:
         # byte-identical rearrangement of Rust's per-call `detect_lang`.
         detected = detect_language(q) if source == "auto" else None
 
-        def _result_body(translated_text: str, *, fallback: str | None = None) -> dict[str, Any]:
+        def _result_body(
+            translated_text: str,
+            *,
+            fallback: str | None = None,
+            untranslated_chars: int | None = None,
+        ) -> dict[str, Any]:
             return _translate_response_body(
-                q, translated_text, alternatives=alternatives, detected=detected, fallback=fallback
+                q,
+                translated_text,
+                alternatives=alternatives,
+                detected=detected,
+                fallback=fallback,
+                untranslated_chars=untranslated_chars,
             )
 
         # Identity path: no LLM call, so no grace machinery — Rust returns here
@@ -532,18 +564,58 @@ def create_router(config: Config, llm_client: LLMClient) -> Router:
                 content=_result_body(q), status_code=HTTP_200_OK, media_type="application/json"
             )
 
-        prompt = pb.build(q)
-        cap = output_cap(
-            len(q),
-            config.llm_max_tokens,
-            config.llm_chars_per_token,
-            config.llm_max_tokens_mult,
-            config.llm_max_tokens_floor,
-        )
+        if engine is None:
+            prompt = pb.build(q)
+            cap = output_cap(
+                len(q),
+                config.llm_max_tokens,
+                config.llm_chars_per_token,
+                config.llm_max_tokens_mult,
+                config.llm_max_tokens_floor,
+            )
 
-        async def work() -> dict[str, Any]:
-            raw = await llm_client.translate(prompt.system, prompt.user, max_tokens=cap)
-            return _result_body(raw)
+            async def work() -> dict[str, Any]:
+                raw = await llm_client.translate(prompt.system, prompt.user, max_tokens=cap)
+                return _result_body(raw)
+
+            fallback_body = _result_body(q)
+        else:
+            # With the switch on, see ltbridge.pipeline.runner: the text is sent whole
+            # when it fits, else cut into units; every answer is checked, a failed unit
+            # is repaired or filled, and a body with a filled unit is marked. It all runs
+            # inside this one `work()` task, so the grace, the heartbeats and the cancel
+            # on client disconnect below cover every engine call of the request. The
+            # runner publishes the request's counts itself (once; never when cancelled).
+            job = make_job(
+                q=q,
+                fmt=fmt,
+                source_code=source,
+                target_code=target,
+                detected=detected,
+                config=config,
+            )
+            split_engine = engine
+
+            async def work() -> dict[str, Any]:
+                result = await run_translation(
+                    job,
+                    config=config,
+                    llm=llm_client,
+                    engine=split_engine,
+                    observer=observer,
+                    started=time.monotonic(),
+                )
+                return _result_body(
+                    result.translated,
+                    fallback=result.fallback,
+                    untranslated_chars=result.untranslated_chars if result.fallback else None,
+                )
+
+            # Served when the fallback hook itself raises: marked like the hook's own
+            # body would be, with the reason it cannot name any more.
+            fallback_body = _result_body(
+                q, fallback=errors.FALLBACK_LLM_ERROR, untranslated_chars=len(q)
+            )
 
         # Grace-race (main.rs:364-411). A failure that lands INSIDE the grace
         # period propagates as an LlmError to `_llm_error_handler` (server/app.py
@@ -570,11 +642,16 @@ def create_router(config: Config, llm_client: LLMClient) -> Router:
                 source,
                 target,
             )
+            if engine is not None:
+                # With the switch on (see ltbridge.pipeline.runner) the whole-text echo
+                # is always marked, whatever `mark_fallback` says: nothing of q was
+                # translated.
+                return _result_body(q, fallback=reason, untranslated_chars=len(q))
             # Opt-in marker (Python-only); off = the body Rust builds, byte for byte.
             return _result_body(q, fallback=reason if config.mark_fallback else None)
 
         return await respond_with_grace(
-            work(), fallback_body=_result_body(q), on_fallback=_on_fallback
+            work(), fallback_body=fallback_body, on_fallback=_on_fallback
         )
 
     @post("/translate_file", name="translate_file")

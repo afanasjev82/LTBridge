@@ -36,6 +36,7 @@ from prometheus_client import (
 from ..config import Config
 from ..core.errors import LlmError
 from ..llm_client import LLMClient
+from ..pipeline import PrometheusTranslateObserver
 from .boundary import (
     _METHOD_NOT_ALLOWED_BODY,
     _METHOD_NOT_ALLOWED_HEADERS,
@@ -247,7 +248,15 @@ def create_app(config: Config) -> Litestar:
     # Route handlers
     # ------------------------------------------------------------------
 
-    router = create_router(config, llm_client)
+    # v0.2.0: the loss-proof translation counters (`ltbridge_translate_*`) are
+    # declared on this registry only with the switch on; off, `/metrics` is the
+    # v0.1.6 page.
+    if config.split_enabled:
+        router = create_router(
+            config, llm_client, observer=PrometheusTranslateObserver(registry)
+        )
+    else:
+        router = create_router(config, llm_client)
 
     @get("/metrics", name="metrics")
     async def metrics() -> Response:
