@@ -122,7 +122,9 @@ records **no metrics** — the host owns its own request accounting.
 `Config(split_enabled=True)` (the default) it receives one `TranslateStats` per
 translated request (counts only, never text: calls, units cut, repairs, filled
 units, untranslated characters, failed checks, outcome, seconds); an observer
-that raises is logged and never fails the request. `PrometheusTranslateObserver(registry)`
+that raises is logged and never fails the request. With the switch on, the echo of
+`q` after a failure past the 1 s grace is always marked (`"fallback"` plus
+`"untranslatedChars"`), whatever `Config.mark_fallback` says. `PrometheusTranslateObserver(registry)`
 counts them as `ltbridge_translate_*` on a host's own `CollectorRegistry`, which
 is what the standalone server does on its `/metrics`:
 
@@ -149,6 +151,9 @@ text, and the body is then marked with two extra keys, after the usual ones:
 key and is byte-identical to v0.1.6. A failure after the 1 s grace (the echo of
 `q`) is always marked this way while the feature is on. Limits per request:
 `--split-parallel`, `--split-max-calls`, `--split-deadline-s` (see CLI Options).
+On a long HTML text that had to be cut, the attribute text of tags copied as
+structure (for example the `alt` of a standalone `<img>`) is not translated and is
+not counted in `untranslatedChars`.
 `--no-split` (`LTBRIDGE_SPLIT=0`) restores v0.1.6 exactly; **it is not a
 rollback**: it removes the protection, sending long texts whole and serving
 cut-off answers unchecked.
@@ -171,7 +176,7 @@ cut-off answers unchecked.
 | `--llm-timeout` | `120` | HTTP timeout in seconds for LLM API requests (`0` = no timeout) |
 | `--llm-reasoning-effort` | `` | Send OpenAI's `reasoning_effort` verbatim (`none`, `minimal`, `low`, `medium`, `high`). `none` disables thinking on LM Studio and recent vLLM. Empty = field omitted (Rust byte-parity); servers that reject the field (older vLLM, non-reasoning OpenAI models) keep working |
 | `--mark-fallback` | off | When the LLM call fails after the 1 s grace period (the chunked `200` is already sent, so the body echoes the original text), add `"fallback": "llm_timeout"` or `"llm_error"` to that body. Off = byte-identical to the Rust reference. Also on with `LTBRIDGE_MARK_FALLBACK=1`; an embedder sets `Config(mark_fallback=True)`. Every such fallback logs one `WARNING` on `ltbridge.server.streaming` either way (reason, error class, elapsed seconds, character count, language codes; never the text) |
-| `--split` / `--no-split` | on | Check every answer, cut long texts into parallel pieces sized from the engine's limit, repair failed parts, mark what could not be translated (`fallback`, `untranslatedChars`). Off = v0.1.6 behaviour: one call, no checks, no extra keys; off is not a rollback, it removes the protection. Also `LTBRIDGE_SPLIT`. |
+| `--split` / `--no-split` | on | Check every answer, cut long texts into parallel pieces sized from the engine's limit, repair failed parts, mark what could not be translated (`fallback`, `untranslatedChars`). Off = v0.1.6 behaviour: one call, no checks, no extra keys; off is not a rollback, it removes the protection. Also `LTBRIDGE_SPLIT`, read fail-safe: off only for `0`, `false`, `off` or `no` (any case, surrounding spaces ignored); unset, empty or any other value is on, and an unrecognised value logs one `WARNING` naming the variable. |
 | `--split-max-tokens` | `0` | Upper bound for the per-request token budget (prompt plus answer); 0 = the engine's `max_model_len` alone. Also `LTBRIDGE_SPLIT_MAX_TOKENS`. |
 | `--split-expansion` | `3.5` | Answer tokens reserved per prompt token when sizing pieces and output limits. Also `LTBRIDGE_SPLIT_EXPANSION`. |
 | `--split-parallel` | `4` | Engine calls of one request at a time; 1 = one after another. Also `LTBRIDGE_SPLIT_PARALLEL`. |

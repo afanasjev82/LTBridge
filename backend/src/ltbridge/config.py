@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import os
 from dataclasses import dataclass
+
+_log = logging.getLogger("ltbridge.config")
+
+_OFF_WORDS = frozenset({"0", "false", "off", "no"})
+_ON_WORDS = frozenset({"1", "true", "on", "yes"})
 
 
 def env_flag(name: str, default: bool) -> bool:
@@ -13,6 +20,24 @@ def env_flag(name: str, default: bool) -> bool:
     if raw is None:
         return default
     return raw.strip().lower() in ("1", "true", "on", "yes")
+
+
+def split_flag(name: str = "LTBRIDGE_SPLIT") -> bool:
+    """Read the loss-proof switch, failing safe: off only for an explicit ``0``, ``false``,
+    ``off`` or ``no`` (case-insensitive, surrounding whitespace ignored).
+
+    Unset, empty or any other value means on, so a placeholder or a typo never removes the
+    protection; an unrecognised non-empty value logs one WARNING naming the variable.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return True
+    value = raw.strip().lower()
+    if value in _OFF_WORDS:
+        return False
+    if value and value not in _ON_WORDS:
+        _log.warning("%s=%r is not one of 0/false/off/no or 1/true/on/yes: read as on", name, raw)
+    return True
 
 
 @dataclass
@@ -25,7 +50,7 @@ class Config:
     char_limit: int = 5000
     api_key: str = ""
     llm_api_key: str = ""
-    llm_model: str = ""     # empty = auto-resolved from /v1/models
+    llm_model: str = ""  # empty = auto-resolved from /v1/models
     llm_max_tokens: int = 0
     llm_chars_per_token: float = 0.0
     llm_max_tokens_mult: float = 0.0
@@ -40,11 +65,26 @@ class Config:
     # Loss-proof translation (v0.2.0). Appended last so a positional Config(...) keeps
     # its meaning. `split_enabled=False` restores v0.1.6 behaviour exactly.
     split_enabled: bool = True
-    split_max_tokens: int = 0       # 0 = the engine's max_model_len alone
+    split_max_tokens: int = 0  # 0 = the engine's max_model_len alone
     split_expansion: float = 3.5
     split_parallel: int = 4
     split_max_calls: int = 64
     split_deadline_s: float = 300.0  # 0 = no limit in LTBridge
+
+    def __post_init__(self) -> None:
+        """Normalise the loss-proof settings (no other field is touched; nothing raises).
+
+        A ``split_expansion`` or ``split_deadline_s`` that is not finite or is negative
+        takes its default; a negative ``split_max_tokens`` is 0; ``split_parallel`` and
+        ``split_max_calls`` are at least 1.
+        """
+        if not math.isfinite(self.split_expansion) or self.split_expansion < 0:
+            self.split_expansion = 3.5
+        if not math.isfinite(self.split_deadline_s) or self.split_deadline_s < 0:
+            self.split_deadline_s = 300.0
+        self.split_max_tokens = max(self.split_max_tokens, 0)
+        self.split_parallel = max(self.split_parallel, 1)
+        self.split_max_calls = max(self.split_max_calls, 1)
 
     @classmethod
     def from_env(cls) -> Config:
@@ -73,7 +113,7 @@ class Config:
             llm_reasoning_effort=os.environ.get("LTBRIDGE_LLM_REASONING_EFFORT", ""),
             verbose=os.environ.get("LTBRIDGE_VERBOSE", "") == "1",
             mark_fallback=os.environ.get("LTBRIDGE_MARK_FALLBACK", "") == "1",
-            split_enabled=env_flag("LTBRIDGE_SPLIT", True),
+            split_enabled=split_flag("LTBRIDGE_SPLIT"),
             split_max_tokens=int(os.environ.get("LTBRIDGE_SPLIT_MAX_TOKENS", "0")),
             split_expansion=float(os.environ.get("LTBRIDGE_SPLIT_EXPANSION", "3.5")),
             split_parallel=int(os.environ.get("LTBRIDGE_SPLIT_PARALLEL", "4")),

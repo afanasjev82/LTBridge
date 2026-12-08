@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    from .config import env_flag
+    from .config import split_flag
 
     p = argparse.ArgumentParser(
         prog="ltbridge",
@@ -47,7 +47,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Hostname to bind to (default: 0.0.0.0)",
     )
     p.add_argument(
-        "--port", "-p",
+        "--port",
+        "-p",
         type=int,
         default=5050,
         metavar="PORT",
@@ -79,7 +80,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0.0,
         metavar="LLM_CHARS_PER_TOKEN",
         help="Dynamic cap (opt-in): characters-per-token divisor. The cap is active only "
-             "when this, --llm-max-tokens, and --llm-max-tokens-mult are all > 0 (default: 0)",
+        "when this, --llm-max-tokens, and --llm-max-tokens-mult are all > 0 (default: 0)",
     )
     p.add_argument(
         "--llm-max-tokens-mult",
@@ -87,7 +88,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0.0,
         metavar="LLM_MAX_TOKENS_MULT",
         help="Dynamic cap (opt-in): output safety multiple. The cap is active only when "
-             "this, --llm-max-tokens, and --llm-chars-per-token are all > 0 (default: 0)",
+        "this, --llm-max-tokens, and --llm-chars-per-token are all > 0 (default: 0)",
     )
     p.add_argument(
         "--llm-max-tokens-floor",
@@ -123,7 +124,7 @@ def _build_parser() -> argparse.ArgumentParser:
         # silently overwritten with 0.
         default=os.environ.get("LTBRIDGE_MARK_FALLBACK", "") == "1",
         help=(
-            'When the LLM call fails after the 1 s grace period (the 200 is already sent), '
+            "When the LLM call fails after the 1 s grace period (the 200 is already sent), "
             'add "fallback": "llm_timeout" | "llm_error" to the body that echoes the original '
             "text. Off = byte-identical to the Rust reference. Also on with "
             "LTBRIDGE_MARK_FALLBACK=1. Every such fallback is logged at WARNING either way "
@@ -135,12 +136,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--split",
         action=argparse.BooleanOptionalAction,
-        default=env_flag("LTBRIDGE_SPLIT", True),
+        default=split_flag("LTBRIDGE_SPLIT"),
         help=(
             "Check every answer, cut long texts into parallel pieces sized from the engine's "
             "limit, repair failed parts, mark what could not be translated (`fallback`, "
             "`untranslatedChars`). --no-split = v0.1.6 behaviour: one call, no checks, no extra "
-            "keys; it removes the protection, it is not a rollback. Also LTBRIDGE_SPLIT "
+            "keys; it removes the protection, it is not a rollback. Also LTBRIDGE_SPLIT: off "
+            "only for 0/false/off/no, anything else (unset, empty, a typo) is on "
             "(default: on)"
         ),
     )
@@ -196,7 +198,8 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
-        "--verbose", "-v",
+        "--verbose",
+        "-v",
         action="store_true",
         help="Enable verbose/debug logging",
     )

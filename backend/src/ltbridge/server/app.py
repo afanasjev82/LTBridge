@@ -158,6 +158,16 @@ def build_llm_client(config: Config, http_client: httpx.AsyncClient) -> LLMClien
 def create_app(config: Config) -> Litestar:
     """Build and return the Litestar application for the given config."""
 
+    # With the switch on one admitted request can hold several completions and
+    # /tokenize counts at once, so httpx's default pool of 100 connections would
+    # bind at about 25 cut requests and queue the rest inside LTBridge, unseen by
+    # the router in front of it. The pool is then unbounded (keep-alive stays at
+    # httpx's 20); with the switch off the client is built exactly as in v0.1.6.
+    pool: dict[str, Any] = (
+        {"limits": httpx.Limits(max_connections=None, max_keepalive_connections=20)}
+        if config.split_enabled
+        else {}
+    )
     http_client = httpx.AsyncClient(
         timeout=None if config.llm_timeout == 0 else httpx.Timeout(config.llm_timeout),
         # reqwest follows redirects by default (up to 10); httpx's default is
@@ -168,6 +178,7 @@ def create_app(config: Config) -> Litestar:
         # Fix wave 2).
         follow_redirects=True,
         max_redirects=10,
+        **pool,
     )
     llm_client = build_llm_client(config, http_client)
 
@@ -252,9 +263,7 @@ def create_app(config: Config) -> Litestar:
     # declared on this registry only with the switch on; off, `/metrics` is the
     # v0.1.6 page.
     if config.split_enabled:
-        router = create_router(
-            config, llm_client, observer=PrometheusTranslateObserver(registry)
-        )
+        router = create_router(config, llm_client, observer=PrometheusTranslateObserver(registry))
     else:
         router = create_router(config, llm_client)
 
