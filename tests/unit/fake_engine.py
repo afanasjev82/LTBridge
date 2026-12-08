@@ -1,0 +1,194 @@
+"""A per-unit fake vLLM engine for the split runner tests (duck-typed ``httpx.AsyncClient``).
+
+:class:`FakeEngine` answers ``POST /v1/chat/completions`` per unit (the text inside LTBridge's
+user template), ``POST /tokenize`` with :func:`token_count` of the prompt, and ``GET
+/v1/models`` with its ``max_model_len``. Every helper is synthetic: no real engine, no text
+other than what a test generates.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, cast
+
+import httpx
+from ltbridge.config import Config
+from ltbridge.core.languages import detect_language
+from ltbridge.llm_client import LLMClient
+from ltbridge.pipeline.engine import EngineInfo
+from ltbridge.pipeline.runner import RunResult, make_job, run_translation
+
+_TAG = re.compile(r"(<[^>]*>)")
+_HANG_S = 3600.0
+
+
+@dataclass
+class Reply:
+    """One chat answer. ``content`` None means :func:`fake_translate` of the unit."""
+
+    content: str | None = None
+    finish_reason: str | None = "stop"
+    status: int = 200
+    delay_s: float = 0.0
+    exc: Exception | None = None
+    prompt_tokens: int | None = None
+
+
+def unit_text(payload: dict[str, Any]) -> str:
+    """The text inside LTBridge's user template (``"Text: {t}\\n\\n"`` or
+    ``"{source}: {t}\\n\\n"``)."""
+    user = cast(str, payload["messages"][1]["content"])
+    body = user.split("\n\n", 1)[1].rsplit("\n\n", 1)[0]
+    return body.split(": ", 1)[1]
+
+
+def token_count(text: str) -> int:
+    """The fake tokenizer: a quarter token per character, one per CJK-range character."""
+    return math.ceil(sum(1.0 if ord(ch) >= 0x2E80 else 0.25 for ch in text))
+
+
+def fake_translate(text: str) -> str:
+    """Outside ``<...>`` only: ``a`` -> ``ä``, ``e`` -> ``ë`` (passes every check)."""
+    parts = _TAG.split(text)
+    return "".join(
+        p if i % 2 else p.replace("a", "ä").replace("e", "ë") for i, p in enumerate(parts)
+    )
+
+
+def _prompt_text(payload: dict[str, Any]) -> str:
+    messages = payload["messages"]
+    return cast(str, messages[0]["content"]) + cast(str, messages[1]["content"])
+
+
+class FakeEngine:
+    """Answers chat, tokenize and models calls; records what was asked.
+
+    Args:
+        reply: ``(unit, payload) -> Reply``; default :func:`fake_translate` of the unit.
+        max_model_len: reported by ``/v1/models`` and ``/tokenize`` (None: not reported).
+        tokenize: ``"ok"``, ``"404"``, ``"error"`` (500), ``"hang"`` or ``"garbage"`` (200 with
+            a non-integer count).
+        models: ``"ok"``, ``"hang"`` or ``"error"`` (500).
+    """
+
+    def __init__(
+        self,
+        *,
+        reply: Callable[[str, dict[str, Any]], Reply] | None = None,
+        max_model_len: int | None = 8192,
+        tokenize: str = "ok",
+        models: str = "ok",
+    ) -> None:
+        self.reply = reply
+        self.max_model_len = max_model_len
+        self.tokenize = tokenize
+        self.models = models
+        self.chats: list[dict[str, Any]] = []
+        self.units: list[str] = []
+        self.tokenize_calls = 0
+        self.models_calls = 0
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self.cancelled = 0
+        self.timeouts: list[object] = []
+
+    @staticmethod
+    def _response(method: str, url: str, status: int, body: Any) -> httpx.Response:
+        request = httpx.Request(method, url)
+        if isinstance(body, str):
+            return httpx.Response(status, text=body, request=request)
+        return httpx.Response(status, json=body, request=request)
+
+    async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+        payload = cast(dict[str, Any], kwargs["json"])
+        if url.endswith("/tokenize"):
+            return await self._tokenize(url, payload)
+        return await self._chat(url, payload, kwargs.get("timeout"))
+
+    async def get(self, url: str, **kwargs: Any) -> httpx.Response:
+        self.models_calls += 1
+        if self.models == "hang":
+            await asyncio.sleep(_HANG_S)
+        if self.models == "error":
+            return self._response("GET", url, 500, "error")
+        row: dict[str, Any] = {"id": "m"}
+        if self.max_model_len is not None:
+            row["max_model_len"] = self.max_model_len
+        return self._response("GET", url, 200, {"data": [row]})
+
+    async def _tokenize(self, url: str, payload: dict[str, Any]) -> httpx.Response:
+        self.tokenize_calls += 1
+        if self.tokenize == "hang":
+            await asyncio.sleep(_HANG_S)
+        if self.tokenize == "404":
+            return self._response("POST", url, 404, "not found")
+        if self.tokenize == "error":
+            return self._response("POST", url, 500, "error")
+        if self.tokenize == "garbage":
+            return self._response("POST", url, 200, {"count": "x"})
+        body: dict[str, Any] = {"count": token_count(_prompt_text(payload))}
+        if self.max_model_len is not None:
+            body["max_model_len"] = self.max_model_len
+        return self._response("POST", url, 200, body)
+
+    async def _chat(self, url: str, payload: dict[str, Any], timeout: object) -> httpx.Response:
+        self.chats.append(payload)
+        self.timeouts.append(timeout)
+        unit = unit_text(payload)
+        self.units.append(unit)
+        reply = self.reply(unit, payload) if self.reply is not None else Reply()
+        self.in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        try:
+            await asyncio.sleep(reply.delay_s)
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        finally:
+            self.in_flight -= 1
+        if reply.exc is not None:
+            raise reply.exc
+        if reply.status != 200:
+            return self._response("POST", url, reply.status, "engine error")
+        content = fake_translate(unit) if reply.content is None else reply.content
+        prompt_tokens = reply.prompt_tokens
+        if prompt_tokens is None:
+            prompt_tokens = token_count(_prompt_text(payload))
+        body = {
+            "choices": [{"message": {"content": content}, "finish_reason": reply.finish_reason}],
+            "usage": {"prompt_tokens": prompt_tokens},
+        }
+        return self._response("POST", url, 200, body)
+
+
+def make_info(engine: FakeEngine, *, clock: Callable[[], float] | None = None) -> EngineInfo:
+    """An :class:`EngineInfo` over ``engine`` (own client, model ``m``)."""
+    llm = LLMClient(url="http://e", model="m", http_client=cast(httpx.AsyncClient, engine))
+    return EngineInfo(llm) if clock is None else EngineInfo(llm, clock=clock)
+
+
+async def run(
+    q: str,
+    *,
+    fmt: str = "text",
+    source: str = "en",
+    target: str = "ru",
+    config: Config | None = None,
+    engine: FakeEngine | None = None,
+    info: EngineInfo | None = None,
+) -> tuple[RunResult, FakeEngine]:
+    """Run one translation of ``q`` against ``engine`` (a fresh :class:`FakeEngine` by default)."""
+    engine = engine or FakeEngine()
+    config = config or Config(llm_url="http://e", llm_model="m")
+    llm = LLMClient(url="http://e", model="m", http_client=cast(httpx.AsyncClient, engine))
+    info = info or EngineInfo(llm)
+    detected = detect_language(q) if source == "auto" else None
+    job = make_job(
+        q=q, fmt=fmt, source_code=source, target_code=target, detected=detected, config=config
+    )
+    result = await run_translation(job, config=config, llm=llm, engine=info)
+    return result, engine

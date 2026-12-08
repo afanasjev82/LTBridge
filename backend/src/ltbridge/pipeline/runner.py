@@ -1,0 +1,439 @@
+"""One translate request: fit, first attempt, units, checks, repair, fill and join.
+
+:func:`run_translation` decides whether ``q`` fits the engine's budget (design 5.2), sends it
+whole or cut into units (5.3), checks every answer (5.4), repairs or fills a failed unit, and
+joins the parts in the order of ``q`` (5.6). It never imports Litestar: ``ltbridge.server``
+calls it from the ``/translate`` handler.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import Counter
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from ..config import Config
+from ..core import sizing
+from ..core.checks import (
+    CHECK_CUT,
+    CHECK_JOIN,
+    CheckRules,
+    check_answer,
+    check_structure,
+    is_dense_pair,
+)
+from ..core.errors import FALLBACK_INCOMPLETE, FALLBACK_LLM_ERROR, is_request_fault
+from ..core.formatting import improve_formatting
+from ..core.html_tree import has_tags
+from ..core.languages import DetectionResult, Language, get_language_by_code
+from ..core.prompt import Prompt, PromptBuilder
+from ..core.segments import KIND_HTML, KIND_RUN, KIND_TEXT, Segment, render_answer, sent_text
+from ..core.text_cut import cut_text, halve_text, repair_text
+from ..core.token_budget import output_cap
+from ..llm_client import Completion, LLMClient
+from .engine import EngineInfo
+from .observer import OUTCOME_MARKED, OUTCOME_OK, TranslateObserver, TranslateStats
+
+#: After this many engine failures in one request (retries count), no new call starts.
+MAX_ENGINE_FAILURES = 3
+
+_log = logging.getLogger("ltbridge.split")
+
+#: Cuts a send stretch into segments, or None when it cannot.
+_Cutter = Callable[[str, str], "list[Segment] | None"]
+
+
+@dataclass(frozen=True)
+class TranslateJob:
+    """What one ``/translate`` request asks for, resolved once.
+
+    ``source_name`` is ``"auto"`` for an auto source; ``unit_source_name`` is the name units
+    made by a cut use (the detected language when the detection is confident and differs from
+    the target). ``dense`` selects the short check's dense ratio; ``first_cap`` is the
+    ``output_cap`` value of the whole text (None: no ``max_tokens``).
+    """
+
+    q: str
+    fmt: str
+    source_code: str
+    target_code: str
+    source_name: str
+    target_name: str
+    unit_source_name: str
+    dense: bool
+    first_cap: int | None
+
+
+@dataclass(frozen=True)
+class RunResult:
+    """The outcome of :func:`run_translation`.
+
+    ``translated`` is the raw joined text (``improve_formatting`` is applied by the caller);
+    ``fallback`` is the marked reason or None; ``untranslated_chars`` counts source characters
+    left in ``translated``.
+    """
+
+    translated: str
+    fallback: str | None
+    untranslated_chars: int
+    stats: TranslateStats
+
+
+def _language(code: str) -> Language:
+    language = get_language_by_code(code)
+    if language is None:
+        raise ValueError(f"{code} is not supported")
+    return language
+
+
+def make_job(
+    *,
+    q: str,
+    fmt: str,
+    source_code: str,
+    target_code: str,
+    detected: DetectionResult | None,
+    config: Config,
+) -> TranslateJob:
+    """Resolve the language names, the dense flag and the first call's output cap."""
+    target = _language(target_code)
+    if source_code == "auto":
+        source_name = "auto"
+        unit_source_name = source_name
+        if (
+            detected is not None
+            and detected.confidence > 0
+            and detected.language.code != target.code
+        ):
+            unit_source_name = detected.language.name
+        dense_source = detected.language.code if detected is not None else source_code
+    else:
+        source_name = unit_source_name = _language(source_code).name
+        dense_source = source_code
+    return TranslateJob(
+        q=q,
+        fmt=fmt,
+        source_code=source_code,
+        target_code=target_code,
+        source_name=source_name,
+        target_name=target.name,
+        unit_source_name=unit_source_name,
+        dense=is_dense_pair(target_code, dense_source),
+        first_cap=output_cap(
+            len(q),
+            config.llm_max_tokens,
+            config.llm_chars_per_token,
+            config.llm_max_tokens_mult,
+            config.llm_max_tokens_floor,
+        ),
+    )
+
+
+def join_segments(parts: Sequence[str]) -> str:
+    """Join the output parts in the order of ``q``."""
+    return "".join(parts)
+
+
+def is_engine_failure(exc: BaseException) -> bool:
+    """True when a failed engine call is the engine's fault (retried once), not the request's.
+
+    The one place that classifies a failed call: timeouts, transport errors, 5xx, 408, 429 and
+    bad bodies are engine failures; any other 4xx is a request fault.
+    """
+    return not is_request_fault(exc)
+
+
+class _Run:
+    """The state of one request: budget, counters and the units' shared limits."""
+
+    def __init__(self, job: TranslateJob, config: Config, llm: LLMClient, engine: EngineInfo):
+        self.job = job
+        self.config = config
+        self.llm = llm
+        self.engine = engine
+        self.semaphore = asyncio.Semaphore(max(1, config.split_parallel))
+        #: The budget and prompt share; both None when nothing is cut for size.
+        self.budget: int | None = None
+        self.t_max: int | None = None
+        #: Set once a count failed: units are sized by bytes for the rest of the request.
+        self.bytes_mode = False
+        #: Paragraphs and lines apply (text, or html without any tag); else tags apply.
+        self.structure = job.fmt == "text" or not has_tags(job.q)
+        self.calls = 0
+        self.tokenize_calls = 0
+        self.units_cut = 0
+        self.repairs = 0
+        self.retries = 0
+        self.filled_units = 0
+        self.untranslated_chars = 0
+        self.engine_failures = 0
+        self.failed_checks: Counter[str] = Counter()
+        self.first_failure: BaseException | None = None
+        self.filled_by_engine = False
+        self.passed = False
+
+    def stats(
+        self, outcome: str, fallback: str | None, untranslated: int, seconds: float
+    ) -> TranslateStats:
+        return TranslateStats(
+            fmt=self.job.fmt,
+            source=self.job.source_code,
+            target=self.job.target_code,
+            q_chars=len(self.job.q),
+            calls=self.calls,
+            tokenize_calls=self.tokenize_calls,
+            units_cut=self.units_cut,
+            repairs=self.repairs,
+            retries=self.retries,
+            filled_units=self.filled_units,
+            untranslated_chars=untranslated,
+            engine_failures=self.engine_failures,
+            failed_checks=dict(self.failed_checks),
+            outcome=outcome,
+            fallback=fallback,
+            seconds=seconds,
+        )
+
+    # --- the request ----------------------------------------------------------------------
+
+    async def execute(self) -> tuple[str, str | None, int]:
+        """Return ``(translated, fallback, untranslated_chars)``; raise as design 5.6 says."""
+        job, q = self.job, self.job.q
+        if job.fmt == "html":
+            raise NotImplementedError("html: cycle b")
+        await self._set_budget()
+        whole = Segment(q, True, KIND_TEXT if self.structure else KIND_HTML)
+        prompt = self._prompt(whole, whole=True)
+        count = sizing.byte_count(q)
+        piece: int | None = None
+        if self.t_max is not None and not sizing.fits_by_bytes(q, self.t_max):
+            counted = await self._count(prompt)
+            if counted is None:
+                piece = sizing.piece_chars(self.t_max, len(q), sizing.utf8_len(q))
+            elif counted <= self.t_max:
+                count = counted
+            else:
+                piece = sizing.piece_chars(self.t_max, len(q), counted)
+        if piece is None:
+            parts = await self._solve(whole, prompt, count, whole=True)
+        else:
+            segments = self._first_cut(piece)
+            self.units_cut += sum(s.send for s in segments)
+            parts = await self._cut_units(segments)
+        translated = join_segments(parts)
+        if not self.passed and self.first_failure is not None:
+            raise self.first_failure
+        if self.filled_units:
+            reason = FALLBACK_LLM_ERROR if self.filled_by_engine else FALLBACK_INCOMPLETE
+            return translated, reason, self.untranslated_chars
+        rules = CheckRules(
+            structure=self.structure, markup=not self.structure, cut=False, dense=job.dense
+        )
+        failed = check_structure(q, improve_formatting(q, translated), rules)
+        if not failed:
+            return translated, None, 0
+        self.failed_checks[CHECK_JOIN] += 1
+        _log.error(
+            "translate join check failed (checks=%s q_chars=%d fmt=%s src=%s tgt=%s)",
+            ",".join(failed),
+            len(q),
+            job.fmt,
+            job.source_code,
+            job.target_code,
+        )
+        return translated, FALLBACK_INCOMPLETE, len(q)
+
+    async def _set_budget(self) -> None:
+        """``B`` and ``T_max``; left None when ``B`` is unknown or ``T_max`` is too small."""
+        budget = sizing.budget(await self.engine.model_limit(), self.config.split_max_tokens)
+        if budget is None:
+            return
+        t_max = sizing.prompt_share(budget, self.config.split_expansion)
+        if t_max <= sizing.ALLOWANCE_TOKENS:
+            raise NotImplementedError("small budget: cycle c")
+        self.budget, self.t_max = budget, t_max
+
+    def _first_cut(self, piece: int) -> list[Segment]:
+        return cut_text(self.job.q, piece, KIND_TEXT)
+
+    # --- units ----------------------------------------------------------------------------
+
+    def _prompt(self, segment: Segment, *, whole: bool = False) -> Prompt:
+        job = self.job
+        builder = PromptBuilder()
+        builder.set_source_language(job.source_name if whole else job.unit_source_name)
+        builder.set_target_language(job.target_name)
+        builder.set_format("text" if segment.kind == KIND_RUN else job.fmt)
+        return builder.build(job.q if whole else sent_text(segment))
+
+    async def _count(self, prompt: Prompt) -> int | None:
+        self.tokenize_calls += 1
+        count = await self.engine.count(prompt.system, prompt.user)
+        if count is None:
+            raise NotImplementedError("bytes mode: cycle c")
+        return count
+
+    async def _unit_count(self, segment: Segment, prompt: Prompt) -> int:
+        """A cut unit's count: ``/tokenize``, else its bytes plus the allowance."""
+        if self.t_max is not None and not self.bytes_mode:
+            count = await self._count(prompt)
+            if count is not None:
+                return count
+        return sizing.byte_count(sent_text(segment))
+
+    async def _cut_units(self, segments: list[Segment]) -> list[str]:
+        """The output parts of ``segments``: copies as they are, send units run concurrently."""
+        async with asyncio.TaskGroup() as group:
+            tasks = [
+                group.create_task(self._cut_unit(s)) if s.send else None for s in segments
+            ]
+        parts: list[str] = []
+        for segment, task in zip(segments, tasks, strict=True):
+            parts.extend([segment.text] if task is None else task.result())
+        return parts
+
+    async def _cut_unit(self, segment: Segment) -> list[str]:
+        """A unit made by a cut: counted, halved while above ``T_max``, then solved."""
+        prompt = self._prompt(segment)
+        count = await self._unit_count(segment, prompt)
+        if self.t_max is not None and count > self.t_max:
+            halves = self._halve(segment)
+            if halves is None:
+                return self._fill(segment, by_engine=False)
+            self.units_cut += sum(s.send for s in halves)
+            return await self._cut_units(halves)
+        return await self._solve(segment, prompt, count, whole=False)
+
+    async def _solve(
+        self, segment: Segment, prompt: Prompt, count: int, *, whole: bool
+    ) -> list[str]:
+        """Send one unit until it passes, is repaired into smaller units, or is filled."""
+        config = self.config
+        rules = CheckRules(
+            structure=self.structure,
+            markup=not self.structure and segment.kind == KIND_HTML,
+            cut=not whole,
+            dense=self.job.dense,
+        )
+        if whole:
+            cap = sizing.first_call_cap(self.job.first_cap, self.budget, count)
+        else:
+            cap = sizing.unit_cap(
+                count, self.budget, config.split_expansion, config.llm_max_tokens_floor
+            )
+        text = sent_text(segment)
+        first = whole
+        length_retried = engine_retried = resent = False
+        while True:
+            try:
+                done = await self._call(prompt, cap)
+            except Exception as exc:
+                if first:
+                    if is_engine_failure(exc):
+                        self._engine_failed(exc)
+                    raise
+                if not is_engine_failure(exc):
+                    return self._fill(segment, by_engine=False)
+                self._engine_failed(exc)
+                if engine_retried:
+                    return self._fill(segment, by_engine=True)
+                engine_retried = True
+                self.retries += 1
+                continue
+            finally:
+                first = False
+            if done is None:  # the engine-failure limit was reached
+                return self._fill(segment, by_engine=True)
+            failed = check_answer(text, done.text, done.finish_reason, rules)
+            if not failed:
+                self.passed = True
+                return [done.text if whole else render_answer(segment, done.text)]
+            self.failed_checks.update(failed)
+            if (
+                CHECK_CUT in failed
+                and done.finish_reason == "length"
+                and not length_retried
+                and cap is not None
+            ):
+                p = done.prompt_tokens if done.prompt_tokens is not None else count
+                allowed = sizing.length_retry_cap(
+                    p, self.budget, config.split_expansion, config.llm_max_tokens
+                )
+                if cap < allowed:
+                    length_retried = True
+                    cap = allowed
+                    self.retries += 1
+                    continue
+            parts = self._repair(segment)
+            if parts is not None:
+                self.repairs += 1
+                return await self._cut_units(parts)
+            if resent:
+                return self._fill(segment, by_engine=False)
+            resent = True
+            self.retries += 1
+
+    async def _call(self, prompt: Prompt, cap: int | None) -> Completion | None:
+        """One engine call under the request's parallel limit; None when no call may start."""
+        async with self.semaphore:
+            if self.engine_failures >= MAX_ENGINE_FAILURES:
+                return None
+            self.calls += 1
+            return await self.llm.complete(prompt.system, prompt.user, cap)
+
+    def _engine_failed(self, exc: BaseException) -> None:
+        self.engine_failures += 1
+        if self.first_failure is None:
+            self.first_failure = exc
+
+    def _fill(self, segment: Segment, *, by_engine: bool) -> list[str]:
+        """The unit's source span stands in its place."""
+        self.filled_units += 1
+        self.untranslated_chars += len(segment.text)
+        self.filled_by_engine = self.filled_by_engine or by_engine
+        return [segment.text]
+
+    # --- cutting a unit ---------------------------------------------------------------------
+
+    def _repair(self, segment: Segment) -> list[Segment] | None:
+        """A failed unit cut into smaller units, or None when it cannot be cut."""
+        return self._by_stretch(segment, repair_text)
+
+    def _halve(self, segment: Segment) -> list[Segment] | None:
+        """A unit above ``T_max`` cut in two, or None when it cannot be cut."""
+        halves = self._by_stretch(segment, halve_text)
+        if halves is None or any(s.send and len(s.text) >= len(segment.text) for s in halves):
+            return None
+        return halves
+
+    def _by_stretch(self, segment: Segment, cutter: _Cutter) -> list[Segment] | None:
+        """``cutter`` applied to the unit; None when nothing was cut."""
+        cut = cutter(segment.text, segment.kind)
+        if cut is None or not any(s.send for s in cut):
+            return None
+        return cut
+
+
+async def run_translation(
+    job: TranslateJob,
+    *,
+    config: Config,
+    llm: LLMClient,
+    engine: EngineInfo,
+    observer: TranslateObserver | None = None,
+    started: float | None = None,
+) -> RunResult:
+    """Translate ``job.q``: whole when it fits, else in counted units; check, repair, join.
+
+    Raises the first engine failure when no unit passed (and, unchanged, any failure of the
+    first attempt on a whole text that fits).
+    """
+    started = time.monotonic() if started is None else started
+    run = _Run(job, config, llm, engine)
+    translated, fallback, untranslated = await run.execute()
+    outcome = OUTCOME_OK if fallback is None else OUTCOME_MARKED
+    stats = run.stats(outcome, fallback, untranslated, time.monotonic() - started)
+    return RunResult(translated, fallback, untranslated, stats)
