@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 from ltbridge.config import Config
-from ltbridge.server.banner import render_banner
+from ltbridge.server.banner import _runtime_rows, render_banner
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -205,6 +205,18 @@ def test_missing_llm_model_pre_resolve_failure_exits_1() -> None:
     assert "Failed to resolve model" in proc.stderr
     # The banner (which needs a resolved model) must never have printed.
     assert "LTBridge" not in proc.stdout
+
+
+def test_render_banner_split_row() -> None:
+    assert ("split", "off") in _runtime_rows(_make_config(split_enabled=False), None, 1)
+    assert (
+        "split",
+        "on (budget engine, expansion 3.5, parallel 4, calls 64, deadline 300s)",
+    ) in _runtime_rows(_make_config(), None, 1)
+    assert (
+        "split",
+        "on (budget 8192, expansion 3.5, parallel 4, calls 64, deadline none)",
+    ) in _runtime_rows(_make_config(split_max_tokens=8192, split_deadline_s=0), None, 1)
 
 
 @pytest.mark.parametrize("workers", [1, 3])
