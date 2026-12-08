@@ -10,6 +10,7 @@ dead port with no --llm-model, to prove the pre-resolve fail-fast path.
 
 from __future__ import annotations
 
+import importlib.metadata
 import re
 import socket
 import subprocess
@@ -21,6 +22,10 @@ from ltbridge.config import Config
 from ltbridge.server.banner import _runtime_rows, render_banner
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_package_version_is_0_2_0() -> None:
+    assert importlib.metadata.version("ltbridge") == "0.2.0"
 
 
 def _free_port() -> int:
