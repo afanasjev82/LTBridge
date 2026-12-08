@@ -73,6 +73,11 @@ class FakeEngine:
         tokenize: ``"ok"``, ``"404"``, ``"error"`` (500), ``"hang"`` or ``"garbage"`` (200 with
             a non-integer count).
         models: ``"ok"``, ``"hang"`` or ``"error"`` (500).
+        timeout_early_s: None: the ``timeout`` argument of a chat call is only recorded.
+            Else it is honoured: a call whose delay exceeds its read timeout raises
+            ``httpx.ReadTimeout`` this many seconds before that timeout elapses.
+        tokenize_delay_s: how long a ``/tokenize`` call takes (0: it answers without
+            yielding to the event loop; above 0 concurrent counts overlap, as with real I/O).
     """
 
     def __init__(
@@ -82,11 +87,15 @@ class FakeEngine:
         max_model_len: int | None = 8192,
         tokenize: str = "ok",
         models: str = "ok",
+        timeout_early_s: float | None = None,
+        tokenize_delay_s: float = 0.0,
     ) -> None:
         self.reply = reply
         self.max_model_len = max_model_len
         self.tokenize = tokenize
         self.models = models
+        self.timeout_early_s = timeout_early_s
+        self.tokenize_delay_s = tokenize_delay_s
         self.chats: list[dict[str, Any]] = []
         self.units: list[str] = []
         self.tokenize_calls = 0
@@ -122,6 +131,8 @@ class FakeEngine:
 
     async def _tokenize(self, url: str, payload: dict[str, Any]) -> httpx.Response:
         self.tokenize_calls += 1
+        if self.tokenize_delay_s > 0:
+            await asyncio.sleep(self.tokenize_delay_s)
         if self.tokenize == "hang":
             await asyncio.sleep(_HANG_S)
         if self.tokenize == "404":
@@ -141,15 +152,22 @@ class FakeEngine:
         unit = unit_text(payload)
         self.units.append(unit)
         reply = self.reply(unit, payload) if self.reply is not None else Reply()
+        delay = reply.delay_s
+        read = getattr(timeout, "read", None) if self.timeout_early_s is not None else None
+        timed_out = read is not None and delay > read
+        if timed_out:
+            delay = max(0.0, cast(float, read) - cast(float, self.timeout_early_s))
         self.in_flight += 1
         self.max_in_flight = max(self.max_in_flight, self.in_flight)
         try:
-            await asyncio.sleep(reply.delay_s)
+            await asyncio.sleep(delay)
         except asyncio.CancelledError:
             self.cancelled += 1
             raise
         finally:
             self.in_flight -= 1
+        if timed_out:
+            raise httpx.ReadTimeout("read timed out", request=httpx.Request("POST", url))
         if reply.exc is not None:
             raise reply.exc
         if reply.status != 200:

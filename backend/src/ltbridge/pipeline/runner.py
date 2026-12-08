@@ -2,8 +2,9 @@
 
 :func:`run_translation` decides whether ``q`` fits the engine's budget (design 5.2), sends it
 whole or cut into units (5.3), checks every answer (5.4), repairs or fills a failed unit, and
-joins the parts in the order of ``q`` (5.6). It never imports Litestar: ``ltbridge.server``
-calls it from the ``/translate`` handler.
+joins the parts in the order of ``q`` (5.6), within the request's limits (5.5: parallel
+calls, call limit, engine-failure stop, deadline). It never imports Litestar:
+``ltbridge.server`` calls it from the ``/translate`` handler.
 """
 
 from __future__ import annotations
@@ -25,7 +26,13 @@ from ..core.checks import (
     check_structure,
     is_dense_pair,
 )
-from ..core.errors import FALLBACK_INCOMPLETE, FALLBACK_LLM_ERROR, is_request_fault
+from ..core.errors import (
+    FALLBACK_INCOMPLETE,
+    FALLBACK_LLM_ERROR,
+    FALLBACK_LLM_TIMEOUT,
+    fallback_reason,
+    is_request_fault,
+)
 from ..core.formatting import improve_formatting
 from ..core.html_cut import cut_html, halve_html, html_text_runs, repair_html, split_opaque
 from ..core.html_tree import has_tags
@@ -55,6 +62,15 @@ from .observer import (
 
 #: After this many engine failures in one request (retries count), no new call starts.
 MAX_ENGINE_FAILURES = 3
+
+#: A request makes at most this many times ``split_max_calls`` ``/tokenize`` counts; later
+#: units are sized by their UTF-8 bytes (bytes are never fewer than tokens).
+MAX_COUNTS_PER_REQUEST_FACTOR = 4
+
+#: A timeout of a deadline-bounded call that lands this close to the deadline (or after it)
+#: is the deadline's doing, not an engine failure: the call's own read timeout was the time
+#: left, so it fires together with the runner's cancellation.
+_DEADLINE_TOLERANCE_S = 0.05
 
 _log = logging.getLogger("ltbridge.split")
 
@@ -162,15 +178,42 @@ def _is_engine_failure(exc: BaseException) -> bool:
     return not is_request_fault(exc)
 
 
+class _NoCall(Exception):
+    """No engine call may start, or the deadline ended a running one: the unit is filled.
+
+    ``by_engine`` is True when the stop came from the engine-failure limit (the fill then
+    counts as an engine failure's, design 5.6).
+    """
+
+    def __init__(self, *, by_engine: bool) -> None:
+        super().__init__()
+        self.by_engine = by_engine
+
+
 class _Run:
     """The state of one request: budget, counters and the units' shared limits."""
 
-    def __init__(self, job: TranslateJob, config: Config, llm: LLMClient, engine: EngineInfo):
+    def __init__(
+        self,
+        job: TranslateJob,
+        config: Config,
+        llm: LLMClient,
+        engine: EngineInfo,
+        started: float,
+    ):
         self.job = job
         self.config = config
         self.llm = llm
         self.engine = engine
         self.semaphore = asyncio.Semaphore(max(1, config.split_parallel))
+        self.max_calls = max(1, config.split_max_calls)
+        self.max_counts = MAX_COUNTS_PER_REQUEST_FACTOR * self.max_calls
+        #: ``time.monotonic()`` of the deadline; None when ``split_deadline_s`` is 0.
+        self.deadline: float | None = (
+            started + config.split_deadline_s if config.split_deadline_s > 0 else None
+        )
+        #: Set when the deadline ended a running engine call.
+        self.deadline_cut = False
         #: The budget and prompt share; both None when nothing is cut for size.
         self.budget: int | None = None
         self.t_max: int | None = None
@@ -240,6 +283,8 @@ class _Run:
         translated = join_segments(parts)
         if not self.passed and self.first_failure is not None:
             raise self.first_failure
+        if not self.passed and self.deadline_cut:
+            return q, FALLBACK_LLM_TIMEOUT, len(q)
         if self.filled_units:
             reason = FALLBACK_LLM_ERROR if self.filled_by_engine else FALLBACK_INCOMPLETE
             return translated, reason, self.untranslated_chars
@@ -306,8 +351,11 @@ class _Run:
         return count
 
     async def _unit_count(self, segment: Segment, prompt: Prompt) -> int:
-        """A cut unit's count: ``/tokenize``, else its bytes plus the allowance."""
-        if self.t_max is not None and not self.bytes_mode:
+        """A cut unit's count: ``/tokenize``, else its bytes plus the allowance.
+
+        Once the request made ``max_counts`` counts, units are sized by their bytes.
+        """
+        if self.t_max is not None and not self.bytes_mode and self.tokenize_calls < self.max_counts:
             count = await self._count(prompt)
             if count is not None:
                 return count
@@ -323,7 +371,13 @@ class _Run:
         return parts
 
     async def _cut_unit(self, segment: Segment) -> list[str]:
-        """A unit made by a cut: counted, halved while above ``T_max``, then solved."""
+        """A unit made by a cut: counted, halved while above ``T_max``, then solved.
+
+        A unit reached after a limit stopped new calls is filled without being counted.
+        """
+        stop = self._stop(bounded=True)
+        if stop is not None:
+            return self._fill(segment, by_engine=stop.by_engine)
         prompt = self._prompt(segment)
         count = await self._unit_count(segment, prompt)
         if self.t_max is not None and count > self.t_max:
@@ -356,7 +410,9 @@ class _Run:
         length_retried = engine_retried = resent = False
         while True:
             try:
-                done = await self._call(prompt, cap)
+                done = await self._call(prompt, cap, bounded=not first)
+            except _NoCall as stop:
+                return self._fill(segment, by_engine=stop.by_engine)
             except Exception as exc:
                 if first:
                     if _is_engine_failure(exc):
@@ -372,8 +428,6 @@ class _Run:
                 continue
             finally:
                 first = False
-            if done is None:  # the engine-failure limit was reached
-                return self._fill(segment, by_engine=True)
             failed = check_answer(text, done.text, done.finish_reason, rules)
             if not failed:
                 self.passed = True
@@ -403,13 +457,67 @@ class _Run:
             resent = True
             self.retries += 1
 
-    async def _call(self, prompt: Prompt, cap: int | None) -> Completion | None:
-        """One engine call under the request's parallel limit; None when no call may start."""
-        async with self.semaphore:
-            if self.engine_failures >= MAX_ENGINE_FAILURES:
-                return None
-            self.calls += 1
-            return await self.llm.complete(prompt.system, prompt.user, cap)
+    def _stop(self, *, bounded: bool) -> _NoCall | None:
+        """Why no new call may start (engine failures, call limit, deadline), or None.
+
+        The deadline stops only ``bounded`` calls: the whole first attempt never.
+        """
+        if self.engine_failures >= MAX_ENGINE_FAILURES:
+            return _NoCall(by_engine=True)
+        if self.calls >= self.max_calls:
+            return _NoCall(by_engine=False)
+        if bounded and self.deadline is not None and time.monotonic() >= self.deadline:
+            return _NoCall(by_engine=False)
+        return None
+
+    async def _call(self, prompt: Prompt, cap: int | None, *, bounded: bool) -> Completion:
+        """One engine call under the request's parallel limit and its counters.
+
+        Every call but the whole first attempt is ``bounded``: with a deadline it gets the
+        time left as its timeout, and the wait for a slot and the call are cancelled at the
+        deadline. Raises :class:`_NoCall` when no call may start or the deadline ended it; a
+        timeout of the call's own that lands at the deadline counts as the deadline's.
+        """
+        deadline = self.deadline if bounded else None
+        if deadline is None:
+            async with self.semaphore:
+                self._start(bounded=bounded)
+                return await self.llm.complete(prompt.system, prompt.user, cap)
+        running = False
+        window = asyncio.timeout(self._left(deadline))
+        try:
+            async with window, self.semaphore:
+                self._start(bounded=True)
+                running = True
+                return await self.llm.complete(
+                    prompt.system, prompt.user, cap, timeout_s=self._left(deadline)
+                )
+        except TimeoutError:
+            if not window.expired():
+                raise
+            if running:  # a unit still waiting for a slot is filled without the flag
+                self.deadline_cut = True
+            raise _NoCall(by_engine=False) from None
+        except _NoCall:
+            raise
+        except Exception as exc:
+            at_deadline = self._left(deadline) <= _DEADLINE_TOLERANCE_S
+            if running and at_deadline and fallback_reason(exc) == FALLBACK_LLM_TIMEOUT:
+                self.deadline_cut = True
+                raise _NoCall(by_engine=False) from exc
+            raise
+
+    def _start(self, *, bounded: bool) -> None:
+        """Count one call about to start, or raise :class:`_NoCall` when none may."""
+        stop = self._stop(bounded=bounded)
+        if stop is not None:
+            raise stop
+        self.calls += 1
+
+    @staticmethod
+    def _left(deadline: float) -> float:
+        """Seconds left until ``deadline`` (``time.monotonic()``), never below 0."""
+        return max(0.0, deadline - time.monotonic())
 
     def _engine_failed(self, exc: BaseException) -> None:
         self.engine_failures += 1
@@ -477,11 +585,14 @@ async def run_translation(
     """Translate ``job.q``: whole when it fits, else in counted units; check, repair, join.
 
     Raises the first engine failure when no unit passed (and, unchanged, any failure of the
-    first attempt on a whole text that fits). Calls :func:`~.observer.publish` exactly once
-    when it returns or raises, never when it is cancelled.
+    first attempt on a whole text that fits). When no unit passed, no engine failure occurred
+    and the deadline (``split_deadline_s`` from ``started``) ended a running call, the result
+    is ``q`` itself with the reason ``llm_timeout``. Cancelling it cancels every running
+    engine call. Calls :func:`~.observer.publish` exactly once when it returns or raises,
+    never when it is cancelled.
     """
     started = time.monotonic() if started is None else started
-    run = _Run(job, config, llm, engine)
+    run = _Run(job, config, llm, engine, started)
     try:
         translated, fallback, untranslated = await run.execute()
     except Exception:  # a cancellation is a BaseException: never published
