@@ -5,7 +5,11 @@ from __future__ import annotations
 import logging
 import math
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TypeVar
+
+_N = TypeVar("_N", int, float)
 
 _log = logging.getLogger("ltbridge.config")
 
@@ -20,6 +24,23 @@ def env_flag(name: str, default: bool) -> bool:
     if raw is None:
         return default
     return raw.strip().lower() in ("1", "true", "on", "yes")
+
+
+def split_number(name: str, default: _N, parse: Callable[[str], _N]) -> _N:
+    """Read one of the ``LTBRIDGE_SPLIT_*`` numbers with ``parse`` (``int`` or ``float``).
+
+    Unset or blank gives ``default`` silently (a compose placeholder that renders empty); a
+    value that does not parse gives ``default`` and one WARNING naming the variable, never its
+    value. So no split number can stop the server from starting.
+    """
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return parse(raw)
+    except ValueError:
+        _log.warning("%s is not a number: the default %s is used", name, default)
+        return default
 
 
 def split_flag(name: str = "LTBRIDGE_SPLIT") -> bool:
@@ -114,9 +135,9 @@ class Config:
             verbose=os.environ.get("LTBRIDGE_VERBOSE", "") == "1",
             mark_fallback=os.environ.get("LTBRIDGE_MARK_FALLBACK", "") == "1",
             split_enabled=split_flag("LTBRIDGE_SPLIT"),
-            split_max_tokens=int(os.environ.get("LTBRIDGE_SPLIT_MAX_TOKENS", "0")),
-            split_expansion=float(os.environ.get("LTBRIDGE_SPLIT_EXPANSION", "3.5")),
-            split_parallel=int(os.environ.get("LTBRIDGE_SPLIT_PARALLEL", "4")),
-            split_max_calls=int(os.environ.get("LTBRIDGE_SPLIT_MAX_CALLS", "64")),
-            split_deadline_s=float(os.environ.get("LTBRIDGE_SPLIT_DEADLINE_S", "300")),
+            split_max_tokens=split_number("LTBRIDGE_SPLIT_MAX_TOKENS", 0, int),
+            split_expansion=split_number("LTBRIDGE_SPLIT_EXPANSION", 3.5, float),
+            split_parallel=split_number("LTBRIDGE_SPLIT_PARALLEL", 4, int),
+            split_max_calls=split_number("LTBRIDGE_SPLIT_MAX_CALLS", 64, int),
+            split_deadline_s=split_number("LTBRIDGE_SPLIT_DEADLINE_S", 300.0, float),
         )
