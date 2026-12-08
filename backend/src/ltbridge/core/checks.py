@@ -84,9 +84,14 @@ def check_answer(
     failed: list[str] = []
     if finish_reason is not None and finish_reason != "stop":
         failed.append(CHECK_CUT)
-    letters_text = html_tree.strip_markup(unit) if rules.markup else unit
-    answer_alnum = count_alnum(answer, rules.markup)
-    if answer_alnum == 0 and any(ch.isalpha() for ch in letters_text):
+    unit_text = html_tree.strip_markup(unit) if rules.markup else unit
+    answer_text = html_tree.strip_markup(answer) if rules.markup else answer
+    answer_alnum = sum(1 for ch in answer_text if ch.isalnum())
+    # Empty: no letter or digit came back for a unit that has one, or nothing at all came
+    # back for a unit that holds any text (digits or punctuation only included).
+    if (answer_alnum == 0 and any(ch.isalnum() for ch in unit_text)) or (
+        not answer_text.strip() and unit_text.strip()
+    ):
         failed.append(CHECK_EMPTY)
     if len(unit) >= SHORT_MIN_CHARS:
         percent = SHORT_PERCENT_DENSE if rules.dense else SHORT_PERCENT

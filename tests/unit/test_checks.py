@@ -32,8 +32,24 @@ def test_cut_check() -> None:
 def test_empty_check() -> None:
     assert check_answer("Hello", "  ... ", None, PLAIN) == (CHECK_EMPTY,)
     assert check_answer("Hello", "123", None, PLAIN) == ()
-    assert check_answer("123", "", None, PLAIN) == ()
     assert check_answer("<p>Hi</p>", "<p></p>", None, HTML) == (CHECK_EMPTY,)
+
+
+def test_empty_check_covers_text_without_letters() -> None:
+    # A unit of digits or punctuation only must not come back as nothing.
+    assert check_answer("123", "", None, PLAIN) == (CHECK_EMPTY,)
+    assert check_answer("1.", " ", None, PLAIN) == (CHECK_EMPTY,)
+    assert check_answer("1.", ".", None, PLAIN) == (CHECK_EMPTY,)
+    assert check_answer("***", "", None, PLAIN) == (CHECK_EMPTY,)
+    assert check_answer("<p>2024</p>", "<p></p>", None, HTML) == (CHECK_EMPTY,)
+    assert check_answer("<p>***</p>", "<p></p>", None, HTML) == (CHECK_EMPTY,)
+    # Kept as they are: digits answered by digits or words, punctuation by punctuation.
+    assert check_answer("123", "123", None, PLAIN) == ()
+    assert check_answer("5", "five", None, PLAIN) == ()
+    assert check_answer("***", "***", None, PLAIN) == ()
+    assert check_answer("***", "-", None, PLAIN) == ()
+    assert check_answer("   ", "", None, PLAIN) == ()
+    assert check_answer("<br>", "<br>", None, HTML) == ()
 
 
 def test_short_check_threshold() -> None:
