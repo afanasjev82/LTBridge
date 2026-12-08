@@ -131,7 +131,9 @@ async def test_runner_text_runs_keep_entity_edge_whitespace() -> None:
 # --- R3: no cut inside a character reference for an html request without tags ---------------
 
 
-@pytest.mark.parametrize("repeat", [300, 333, 350])
+# Each repeat count puts a character cut inside a "&amp;" when html= is not passed (checked
+# by removing it in memory); not every count does.
+@pytest.mark.parametrize("repeat", [299, 313, 327])
 async def test_html_without_tags_long_run_never_cut_inside_a_reference(repeat: int) -> None:
     q = "abcd&amp;" * repeat  # about 3,000 characters, no whitespace
     fake = FakeEngine(max_model_len=2048, reply=echo)
@@ -341,3 +343,177 @@ async def test_length_finish_without_output_limit_goes_straight_to_repair() -> N
     assert res.stats.retries == 0
     assert res.translated == fake_translate(q)
     assert res.fallback is None
+
+
+# --- K1: </think> written as character references ---------------------------------------------
+
+
+def unescaping_echo(unit: str, payload: dict[str, Any]) -> Reply:
+    """An engine that answers with the unit's character references decoded."""
+    return Reply(content=html.unescape(unit))
+
+
+_THINK_TEXT = "Alpha beta gamma delta close &lt;/think&gt; and the tail stays here."
+_THINK_HTML = "Alpha beta gamma delta close &lt;/think&gt; and the <b>tail</b> stays here."
+
+
+@pytest.mark.parametrize(
+    "q,fmt",
+    [
+        (_THINK_TEXT, "html"),
+        (_THINK_TEXT.replace("&lt;", "&#60;").replace("&gt;", "&#62;"), "html"),
+        (_THINK_TEXT, "text"),
+    ],
+)
+async def test_think_close_as_references_is_filled_and_marked(q: str, fmt: str) -> None:
+    res, _fake = await run(q, fmt=fmt, engine=FakeEngine(reply=unescaping_echo))
+    assert res.fallback == "incomplete"
+    assert res.translated == q
+    assert res.untranslated_chars == len(q)
+
+
+async def test_think_close_as_references_with_a_tag_after_fills_only_its_run() -> None:
+    res, _fake = await run(_THINK_HTML, fmt="html", engine=FakeEngine(reply=unescaping_echo))
+    assert res.fallback == "incomplete"
+    assert "Alpha beta gamma delta close &lt;/think&gt; and the " in res.translated
+    assert "<b>tail</b>" in res.translated
+    assert 0 < res.untranslated_chars < len(_THINK_HTML)
+
+
+async def test_think_close_as_double_escaped_references_is_marked() -> None:
+    q = "Alpha beta gamma close &amp;lt;/think&amp;gt; and the tail stays here."
+
+    def twice(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content=html.unescape(html.unescape(unit)))
+
+    res, _fake = await run(q, fmt="html", engine=FakeEngine(reply=twice))
+    assert res.fallback == "incomplete"
+    assert res.translated == q
+
+
+@pytest.mark.parametrize("q,fmt", [(_THINK_TEXT, "html"), (_THINK_HTML, "html")])
+async def test_think_close_as_references_with_a_literal_echo_passes(q: str, fmt: str) -> None:
+    res, fake = await run(q, fmt=fmt, engine=FakeEngine(reply=echo))
+    assert len(fake.chats) == 1
+    assert res.fallback is None
+    assert res.translated == q
+
+
+# --- K4: a repair that changes the kind is progress -------------------------------------------
+
+_K4_WORDS = ["north", "stone", "light", "table", "garden", "window", "paper", "cloud"]
+
+
+async def test_tagless_html_unit_is_repaired_down_to_the_failing_sentence() -> None:
+    sentences = [
+        " ".join(_K4_WORDS[(i * 3 + j) % 8] for j in range(9)).capitalize() + f" number {i}."
+        for i in range(300)
+    ]
+    bad = "Qxvork never answered here."
+    sentences[200] = bad
+    q = "<section><h2>Head line.</h2>" + " ".join(sentences) + "<p>End line.</p></section>"
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content="") if "Qxvork" in unit else Reply(content=fake_translate(unit))
+
+    res, _fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert res.fallback == "incomplete"
+    assert res.untranslated_chars == len(bad)
+    assert bad in res.translated
+
+
+# --- K8: a cancelled request ends cancelled ---------------------------------------------------
+
+
+@pytest.mark.parametrize("cancel_too", [False, True])
+async def test_unit_error_and_request_cancel_in_one_tick(
+    monkeypatch: pytest.MonkeyPatch, cancel_too: bool
+) -> None:
+    from ltbridge.llm_client import LLMClient
+    from ltbridge.pipeline.engine import EngineInfo
+
+    holder: dict[str, asyncio.Task[Any]] = {}
+    real = runner.render_answer
+
+    def boom(segment: Segment, answer: str) -> str:
+        if "P3x " in segment.text:
+            if cancel_too:
+                holder["t"].cancel()  # the client leaves in the same tick
+            raise ValueError("synthetic")
+        return real(segment, answer)
+
+    monkeypatch.setattr(runner, "render_answer", boom)
+    published: list[Any] = []
+
+    class Observer:
+        def on_translate(self, stats: Any) -> None:
+            published.append(stats)
+
+    cfg = config()
+    llm = LLMClient(url="http://e", model="m", http_client=FakeEngine(reply=echo))  # type: ignore[arg-type]
+    job = runner.make_job(
+        q=long_text(20000),
+        fmt="text",
+        source_code="en",
+        target_code="ru",
+        detected=None,
+        config=cfg,
+    )
+    task = asyncio.create_task(
+        runner.run_translation(
+            job, config=cfg, llm=llm, engine=EngineInfo(llm), observer=Observer()
+        )
+    )
+    holder["t"] = task
+    if cancel_too:
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert task.cancelled()
+        assert published == []
+    else:
+        with pytest.raises(ValueError, match="synthetic"):
+            await task
+        assert len(published) == 1 and published[0].outcome == "raised"
+
+
+# --- K9: tests the re-review found missing ----------------------------------------------------
+
+
+@pytest.mark.parametrize("repeat", [299, 313, 327])
+async def test_html_without_tags_halved_run_never_cut_inside_a_reference(
+    monkeypatch: pytest.MonkeyPatch, repeat: int
+) -> None:
+    from ltbridge.core import sizing
+
+    real_piece = sizing.piece_chars
+    halves: list[int] = []
+    real_halve = runner._Run._halve
+
+    def counting(self: Any, segment: Segment) -> Any:
+        halves.append(len(segment.text))
+        return real_halve(self, segment)
+
+    # A first cut three times too coarse leaves every unit above T_max: each is halved.
+    monkeypatch.setattr(sizing, "piece_chars", lambda *a: real_piece(*a) * 3)
+    monkeypatch.setattr(runner._Run, "_halve", counting)
+    q = "abcd&amp;" * repeat
+    res, fake = await run(q, fmt="html", engine=FakeEngine(max_model_len=2048, reply=echo))
+    assert halves
+    for u in fake.units:
+        assert u.count("&") == u.count("&amp;") == u.count("amp;"), u[:20] + "..." + u[-20:]
+    assert res.translated == q
+    assert res.fallback is None
+
+
+async def test_unit_ending_cancelled_after_the_deadline_sets_the_deadline_flag() -> None:
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        time.sleep(0.4)  # blocks the loop past the deadline, so no timer ends the call
+        return Reply(exc=asyncio.CancelledError())
+
+    q = long_text(20000)
+    cfg = config(split_deadline_s=0.3, split_parallel=1)
+    res, fake = await run(q, config=cfg, engine=FakeEngine(reply=reply))
+    assert len(fake.chats) == 1
+    assert res.fallback == "llm_timeout"
+    assert res.translated == q
+    assert res.untranslated_chars == len(q)

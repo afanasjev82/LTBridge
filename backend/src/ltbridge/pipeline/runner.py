@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
 import logging
 import time
 from builtins import BaseExceptionGroup  # 3.11+; named so ruff's default target sees it
@@ -79,6 +80,15 @@ _DEADLINE_TOLERANCE_S = 0.05
 #: The tag that closes a reasoning block. The client drops everything before it when the
 #: reply has no opening tag, so a unit whose own text holds it cannot be checked.
 _THINK_CLOSE = "</think>"
+
+
+def _holds_think_close(text: str) -> bool:
+    """True when ``text`` holds :data:`_THINK_CLOSE` (any case) as it is, or written as
+    character references once or twice (``&lt;/think&gt;``, ``&amp;lt;/think&amp;gt;``): an
+    engine that answers with the references decoded writes the tag itself."""
+    once = html.unescape(text)
+    return any(_THINK_CLOSE in t.lower() for t in (text, once, html.unescape(once)))
+
 
 _log = logging.getLogger("ltbridge.split")
 
@@ -212,9 +222,18 @@ def _first_error(grouped: BaseExceptionGroup) -> BaseException:
 
 
 def _shrinks(segment: Segment, parts: list[Segment] | None) -> list[Segment] | None:
-    """``parts`` when every send part is strictly shorter than ``segment``, else None."""
-    if parts is None or any(s.send and len(s.text) >= len(segment.text) for s in parts):
+    """``parts`` when every send part makes progress, else None.
+
+    A send part makes progress when it is strictly shorter than ``segment``, or not longer
+    and of another kind (a tagless :data:`KIND_HTML` unit becoming one :data:`KIND_RUN`; a
+    run never turns back into html, so this cannot loop).
+    """
+    if parts is None:
         return None
+    n = len(segment.text)
+    for s in parts:
+        if s.send and not (len(s.text) < n or (len(s.text) == n and s.kind != segment.kind)):
+            return None
     return parts
 
 
@@ -440,12 +459,20 @@ class _Run:
         """The output parts of ``segments``: copies as they are, send units run concurrently.
 
         A unit whose task ended cancelled while the request itself goes on is filled. An
-        unexpected error of a unit leaves as itself, not wrapped in an exception group.
+        unexpected error of a unit leaves as itself, not wrapped in an exception group,
+        unless the request is being cancelled too: then it ends cancelled.
+
+        The task group runs in a task of its own: a group whose unit fails cancels its parent
+        task, and on Python 3.12 does not take that request back, so only a parent the group
+        never touches tells a cancel of the request from the group's own.
         """
+        current = asyncio.current_task()
+        before = 0 if current is None else current.cancelling()
         try:
-            async with asyncio.TaskGroup() as group:
-                tasks = [group.create_task(self._cut_unit(s)) if s.send else None for s in segments]
+            tasks = await asyncio.create_task(self._unit_tasks(segments))
         except BaseExceptionGroup as grouped:
+            if current is not None and current.cancelling() > before:
+                raise asyncio.CancelledError from None
             raise _first_error(grouped) from None
         parts: list[str] = []
         for segment, task in zip(segments, tasks, strict=True):
@@ -458,6 +485,11 @@ class _Run:
             else:
                 parts.extend(task.result())
         return parts
+
+    async def _unit_tasks(self, segments: list[Segment]) -> list[asyncio.Task[list[str]] | None]:
+        """Run the send units of ``segments`` in one task group; the finished tasks."""
+        async with asyncio.TaskGroup() as group:
+            return [group.create_task(self._cut_unit(s)) if s.send else None for s in segments]
 
     async def _cut_unit(self, segment: Segment) -> list[str]:
         """A unit made by a cut: counted, halved while above ``T_max``, then solved.
@@ -531,9 +563,10 @@ class _Run:
             finally:
                 first = False
             failed = check_answer(text, done.text, done.finish_reason, rules)
-            if done.reasoning_stripped and _THINK_CLOSE in text.lower() and CHECK_CUT not in failed:
-                # The client dropped the answer up to the unit's own </think>: what is
-                # left cannot be checked, so the answer counts as cut off.
+            if done.reasoning_stripped and CHECK_CUT not in failed and _holds_think_close(text):
+                # The client dropped the answer up to the unit's own </think> (or one the
+                # engine decoded from its references): what is left cannot be checked, so
+                # the answer counts as cut off.
                 failed = (*failed, CHECK_CUT)
             if not failed:
                 self.passed = True
