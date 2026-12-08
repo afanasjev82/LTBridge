@@ -44,7 +44,14 @@ from ..core.text_cut import cut_text, halve_text, repair_text
 from ..core.token_budget import output_cap
 from ..llm_client import Completion, LLMClient
 from .engine import EngineInfo
-from .observer import OUTCOME_MARKED, OUTCOME_OK, TranslateObserver, TranslateStats
+from .observer import (
+    OUTCOME_MARKED,
+    OUTCOME_OK,
+    OUTCOME_RAISED,
+    TranslateObserver,
+    TranslateStats,
+    publish,
+)
 
 #: After this many engine failures in one request (retries count), no new call starts.
 MAX_ENGINE_FAILURES = 3
@@ -146,7 +153,7 @@ def join_segments(parts: Sequence[str]) -> str:
     return "".join(parts)
 
 
-def is_engine_failure(exc: BaseException) -> bool:
+def _is_engine_failure(exc: BaseException) -> bool:
     """True when a failed engine call is the engine's fault (retried once), not the request's.
 
     The one place that classifies a failed call: timeouts, transport errors, 5xx, 408, 429 and
@@ -254,13 +261,21 @@ class _Run:
         return translated, FALLBACK_INCOMPLETE, len(q)
 
     async def _set_budget(self) -> None:
-        """``B`` and ``T_max``; left None when ``B`` is unknown or ``T_max`` is too small."""
+        """``B`` and ``T_max``; left None when ``B`` is unknown or ``T_max`` is too small.
+
+        A ``T_max`` at or below the allowance would cut a text into single characters, so the
+        request runs as if ``B`` were unknown (sent whole, no count, caps without a budget);
+        that is logged once per :class:`EngineInfo`.
+        """
         budget = sizing.budget(await self.engine.model_limit(), self.config.split_max_tokens)
         if budget is None:
             return
         t_max = sizing.prompt_share(budget, self.config.split_expansion)
         if t_max <= sizing.ALLOWANCE_TOKENS:
-            raise NotImplementedError("small budget: cycle c")
+            if not self.engine.small_budget_warned:
+                self.engine.small_budget_warned = True
+                _log.warning("split budget too small (t_max=%d); texts are sent whole", t_max)
+            return
         self.budget, self.t_max = budget, t_max
 
     def _first_cut(self, piece: int) -> list[Segment]:
@@ -283,10 +298,11 @@ class _Run:
         return builder.build(job.q if whole else sent_text(segment))
 
     async def _count(self, prompt: Prompt) -> int | None:
+        """The prompt's ``/tokenize`` count; None switches the request to bytes mode."""
         self.tokenize_calls += 1
         count = await self.engine.count(prompt.system, prompt.user)
         if count is None:
-            raise NotImplementedError("bytes mode: cycle c")
+            self.bytes_mode = True
         return count
 
     async def _unit_count(self, segment: Segment, prompt: Prompt) -> int:
@@ -300,9 +316,7 @@ class _Run:
     async def _cut_units(self, segments: list[Segment]) -> list[str]:
         """The output parts of ``segments``: copies as they are, send units run concurrently."""
         async with asyncio.TaskGroup() as group:
-            tasks = [
-                group.create_task(self._cut_unit(s)) if s.send else None for s in segments
-            ]
+            tasks = [group.create_task(self._cut_unit(s)) if s.send else None for s in segments]
         parts: list[str] = []
         for segment, task in zip(segments, tasks, strict=True):
             parts.extend([segment.text] if task is None else task.result())
@@ -345,10 +359,10 @@ class _Run:
                 done = await self._call(prompt, cap)
             except Exception as exc:
                 if first:
-                    if is_engine_failure(exc):
+                    if _is_engine_failure(exc):
                         self._engine_failed(exc)
                     raise
-                if not is_engine_failure(exc):
+                if not _is_engine_failure(exc):
                     return self._fill(segment, by_engine=False)
                 self._engine_failed(exc)
                 if engine_retried:
@@ -463,11 +477,18 @@ async def run_translation(
     """Translate ``job.q``: whole when it fits, else in counted units; check, repair, join.
 
     Raises the first engine failure when no unit passed (and, unchanged, any failure of the
-    first attempt on a whole text that fits).
+    first attempt on a whole text that fits). Calls :func:`~.observer.publish` exactly once
+    when it returns or raises, never when it is cancelled.
     """
     started = time.monotonic() if started is None else started
     run = _Run(job, config, llm, engine)
-    translated, fallback, untranslated = await run.execute()
+    try:
+        translated, fallback, untranslated = await run.execute()
+    except Exception:  # a cancellation is a BaseException: never published
+        seconds = time.monotonic() - started
+        publish(run.stats(OUTCOME_RAISED, None, run.untranslated_chars, seconds), observer)
+        raise
     outcome = OUTCOME_OK if fallback is None else OUTCOME_MARKED
     stats = run.stats(outcome, fallback, untranslated, time.monotonic() - started)
+    publish(stats, observer)
     return RunResult(translated, fallback, untranslated, stats)

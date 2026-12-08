@@ -40,8 +40,6 @@ from tests.unit.fake_engine import (
     unit_text,
 )
 
-CYCLE_C = pytest.mark.xfail(strict=True, reason="helpers, bytes, budget, observer: cycle c")
-
 T_MAX = 1820
 BYTE_LIMIT = T_MAX - 256
 _WORDS = [
@@ -293,7 +291,8 @@ async def test_all_units_failing_raises_first_engine_failure() -> None:
     with pytest.raises(LlmError) as info:
         await run(long_text(20000), engine=fake)
     assert info.value.upstream_status == 502
-    assert len(fake.chats) >= 3
+    # The calls running when the third failure lands finish; no new call starts after it.
+    assert 3 <= len(fake.chats) <= runner.MAX_ENGINE_FAILURES + config().split_parallel - 1
 
 
 async def test_every_cut_unit_400_is_marked_incomplete_not_error() -> None:
@@ -366,7 +365,9 @@ async def test_join_guard_marks_incomplete(
     assert res.fallback == "incomplete"
     assert res.untranslated_chars == len(q)
     assert res.stats.failed_checks.get("join") == 1
-    errors = [r for r in caplog.records if r.name == "ltbridge.split" and r.levelno == logging.ERROR]
+    errors = [
+        r for r in caplog.records if r.name == "ltbridge.split" and r.levelno == logging.ERROR
+    ]
     assert len(errors) == 1
     assert errors[0].getMessage().startswith("translate join check failed (checks=")
 
@@ -376,9 +377,7 @@ async def test_crlf_text_cut_repaired_and_joined_keeps_separators() -> None:
     q = "  " + paragraphs(5, 2, sep="\r\n\r\n") + "\r\n"
     fake = FakeEngine(
         reply=lambda unit, payload: (
-            Reply(content=fake_translate(unit.rsplit("\r\n\r\n", 1)[0]))
-            if unit == q
-            else Reply()
+            Reply(content=fake_translate(unit.rsplit("\r\n\r\n", 1)[0])) if unit == q else Reply()
         )
     )
     res, fake = await run(q, engine=fake)
@@ -606,22 +605,33 @@ async def test_html_comment_only_checked_as_plain_text() -> None:
 
 
 async def test_html_opaque_spans_split_before_text_cut_and_repair() -> None:
-    comment = "<!-- note one\n\nnote two -->"
-    script = "<script>var x = 1;\n\nvar y = 2;</script>"
+    def spans(paras: int, start: int) -> tuple[str, str]:
+        comment = "<!-- " + paragraphs(paras, 1, start=start) + " -->"
+        script = "<script>" + "\n\n".join(f"var v{i} = {i};" for i in range(4)) + "</script>"
+        return comment, script
+
+    def span_text_sent(units: list[str], start: int, paras: int) -> bool:
+        """True when any unit holds text of the comment or of the script."""
+        markers = [f"P{start + i}x " for i in range(paras)] + ["var v"]
+        return any(m in u for u in units for m in markers)
 
     # Fits: the whole holds both spans; its repair sends neither.
-    q = f"{paragraphs(2, 2)}\n\n{comment}\n\n{paragraphs(2, 2, start=10)}\n\n{script}\n\n" + (
-        paragraphs(2, 2, start=20)
+    comment, script = spans(3, 700)
+    q = "\n\n".join(
+        [paragraph(1, 2), comment, paragraph(2, 2), script, paragraph(3, 2), paragraph(4, 2)]
     )
     res, fake = await run(q, fmt="html", engine=FakeEngine(reply=drop_last_paragraph_of(q)))
     assert len(fake.chats) > 1
     assert all("<!--" not in user(c) and "<script" not in user(c) for c in fake.chats[1:])
+    assert not span_text_sent(fake.units[1:], 700, 3)
     assert comment in res.translated and script in res.translated
     assert res.fallback is None
 
-    # Cut: no unit holds either span, and a repaired unit sends neither.
-    q = f"{long_text(9000)}\n\n{comment}\n\n{paragraphs(30, start=100)}\n\n{script}\n\n" + (
-        paragraphs(30, start=200)
+    # Cut: the comment is longer than a piece, yet no unit holds any of it, and a repaired
+    # unit sends neither span.
+    comment, script = spans(40, 800)
+    q = "\n\n".join(
+        [long_text(9000), comment, paragraphs(30, start=100), script, paragraphs(30, start=200)]
     )
     fake = FakeEngine(
         reply=first_time(
@@ -631,6 +641,7 @@ async def test_html_opaque_spans_split_before_text_cut_and_repair() -> None:
     res, fake = await run(q, fmt="html", engine=fake)
     assert res.stats.repairs == 1
     assert all("<!--" not in user(c) and "<script" not in user(c) for c in fake.chats)
+    assert not span_text_sent(fake.units, 800, 40)
     assert comment in res.translated and script in res.translated
 
     def without_spans(text: str) -> str:
@@ -643,7 +654,6 @@ async def test_html_opaque_spans_split_before_text_cut_and_repair() -> None:
 # --- cycle (c): helpers, bytes mode, budget, observer ----------------------------------------
 
 
-@CYCLE_C
 async def test_tokenize_down_sizes_by_bytes() -> None:
     q = long_text(6000)
     res, fake = await run(q, engine=FakeEngine(tokenize="error"))
@@ -656,7 +666,6 @@ async def test_tokenize_down_sizes_by_bytes() -> None:
     assert res.fallback is None
 
 
-@CYCLE_C
 async def test_bytes_mode_cyrillic_and_emoji_units_within_byte_limit() -> None:
     rng = random.Random(5)
     marks = ["\U0001f600", "\U0001f680", "❤️", "\U0001f30d"]
@@ -675,7 +684,6 @@ async def test_bytes_mode_cyrillic_and_emoji_units_within_byte_limit() -> None:
     assert res.fallback is None
 
 
-@CYCLE_C
 async def test_tokenize_404_not_called_again_within_60s() -> None:
     fake = FakeEngine(tokenize="404")
     info = make_info(fake)
@@ -685,7 +693,6 @@ async def test_tokenize_404_not_called_again_within_60s() -> None:
     assert fake.tokenize_calls == 1
 
 
-@CYCLE_C
 async def test_tokenize_hanging_only_one_request_in_5s_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -730,7 +737,6 @@ async def test_output_cap_lowered_near_budget() -> None:
     assert "max_tokens" not in fake.chats[0]
 
 
-@CYCLE_C
 async def test_helper_failures_never_fail_a_request() -> None:
     class NoGet(FakeEngine):
         def __getattribute__(self, name: str) -> Any:
@@ -750,7 +756,6 @@ async def test_helper_failures_never_fail_a_request() -> None:
     assert all(utf8_len(u) <= BYTE_LIMIT for u in fake.units)
 
 
-@CYCLE_C
 async def test_budget_at_or_below_allowance_sends_whole(caplog: pytest.LogCaptureFixture) -> None:
     cfg = config(split_max_tokens=1000)
     q = long_text(10000)
@@ -759,9 +764,7 @@ async def test_budget_at_or_below_allowance_sends_whole(caplog: pytest.LogCaptur
 
     def warnings() -> list[logging.LogRecord]:
         return [
-            r
-            for r in caplog.records
-            if r.name == "ltbridge.split" and r.levelno == logging.WARNING
+            r for r in caplog.records if r.name == "ltbridge.split" and r.levelno == logging.WARNING
         ]
 
     with caplog.at_level(logging.WARNING, logger="ltbridge.split"):
@@ -806,7 +809,6 @@ async def _observed(q: str, fake: FakeEngine) -> list[TranslateStats]:
     return recorder.stats
 
 
-@CYCLE_C
 async def test_observer_receives_stats_once() -> None:
     q = paragraphs(6, 2)
     fake = FakeEngine(reply=drop_last_paragraph_of(q))
@@ -814,7 +816,7 @@ async def test_observer_receives_stats_once() -> None:
     assert stats.calls == len(fake.chats) == 5
     assert stats.repairs == 1
     assert stats.filled_units == 0
-    assert dict(stats.failed_checks) == {"paragraphs": 1}
+    assert dict(stats.failed_checks) == {"paragraphs": 1, "lines": 1}
     assert stats.outcome == "ok" and stats.fallback is None
     assert stats.q_chars == len(q)
 
