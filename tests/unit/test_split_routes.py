@@ -78,6 +78,24 @@ async def test_marked_body_key_order_and_bytes() -> None:
     assert chunks[-1] == expected
 
 
+async def test_deadline_with_no_unit_passed_serves_q_marked_llm_timeout() -> None:
+    """Every cut unit hangs; the deadline (inside the grace) ends them all: the body is ``q``
+    itself, marked ``llm_timeout`` with every character counted."""
+    q = _long_text()
+    assert q == q.strip()
+    engine = _cutting_engine(reply=lambda unit, payload: Reply(delay_s=30.0))
+    status, streamed, chunks = await post_translate(
+        _config(split_deadline_s=0.3), engine, {"q": q, "source": "en", "target": "ru"}
+    )
+    assert status == 200 and not streamed
+    assert len(engine.units) >= 2
+    assert chunks == [
+        b'{"fallback":"llm_timeout","translatedText":'
+        + json.dumps(q).encode()
+        + b',"untranslatedChars":%d}' % len(q)
+    ]
+
+
 async def test_marked_body_with_alternatives_and_detection() -> None:
     q = _long_text()
     payload = {"q": q, "source": "auto", "target": "ru", "alternatives": 2}
@@ -131,9 +149,7 @@ async def test_fallback_hook_raising_serves_marked_body(monkeypatch: pytest.Monk
     monkeypatch.setattr(errors, "fallback_reason", broken)
     status, streamed, chunks = await post_translate(_config(), _slow(status=502), _ORIG)
     assert status == 200 and streamed
-    assert chunks[-1] == (
-        b'{"fallback":"llm_error","translatedText":"orig","untranslatedChars":4}'
-    )
+    assert chunks[-1] == (b'{"fallback":"llm_error","translatedText":"orig","untranslatedChars":4}')
 
 
 @pytest.mark.parametrize(
@@ -197,16 +213,21 @@ async def test_disconnect_after_commit_cancels_every_engine_call(
     """
     monkeypatch.setattr(streaming, "GRACE_PERIOD_S", 0.05)
     monkeypatch.setattr(streaming, "HEARTBEAT_INTERVAL_S", 0.05)
-    engine = _cutting_engine(reply=lambda unit, payload: Reply(delay_s=30.0))
+    config = _config(split_parallel=3)
     payload = {"q": _long_text(), "source": "en", "target": "ru"}
+    # The same text, answered at once, shows how many units it is cut into.
+    probe = _cutting_engine()
+    await post_translate(config, probe, payload)
+    assert len(probe.chats) > config.split_parallel
+    engine = _cutting_engine(reply=lambda unit, payload: Reply(delay_s=30.0))
     status, streamed, chunks = await post_translate(
-        _config(), engine, payload, disconnect_after_first_chunk=True
+        config, engine, payload, disconnect_after_first_chunk=True
     )
     assert status == 200 and streamed
     assert chunks == [b" "]
     await asyncio.sleep(0.2)  # the cancellation reaches every engine call
     started = len(engine.chats)
-    assert started == _config().split_parallel  # more units than slots: the rest waited
+    assert started == config.split_parallel  # more units than slots: the rest waited
     assert engine.cancelled == started
     assert engine.in_flight == 0
     await asyncio.sleep(0.2)

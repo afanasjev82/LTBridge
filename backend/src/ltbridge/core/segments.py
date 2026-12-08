@@ -55,12 +55,36 @@ def edge_split(text: str, kind: str) -> list[Segment]:
     return [p for p in parts if p.text]
 
 
+def _run_edges(segment: Segment) -> tuple[str, str, str]:
+    """A text run decoded and cut into ``(leading whitespace, core, trailing whitespace)``.
+
+    Decoding can put whitespace at the edges that the raw run does not show (``&nbsp;``,
+    ``&#160;``); it is kept out of the sent text and put back around the answer.
+    """
+    decoded = html.unescape(segment.text)
+    core = decoded.strip()
+    if not core:
+        return decoded, "", ""
+    start = len(decoded) - len(decoded.lstrip())
+    return decoded[:start], core, decoded[start + len(core) :]
+
+
 def sent_text(segment: Segment) -> str:
-    """The text the engine receives for this segment."""
-    return html.unescape(segment.text) if segment.kind == KIND_RUN else segment.text
+    """The text the engine receives for this segment.
+
+    A :data:`KIND_RUN` is sent decoded, without the whitespace decoding leaves at its edges.
+    """
+    return _run_edges(segment)[1] if segment.kind == KIND_RUN else segment.text
 
 
 def render_answer(segment: Segment, answer: str) -> str:
-    """The answer as it goes into the joined result."""
+    """The answer as it goes into the joined result.
+
+    A :data:`KIND_RUN` answer gets the run's decoded edge whitespace back around it and is
+    escaped, so a source ``&nbsp;`` at an edge comes back as the character it stands for.
+    """
     out = answer.strip()
-    return html.escape(out, quote=False) if segment.kind == KIND_RUN else out
+    if segment.kind != KIND_RUN:
+        return out
+    lead, _core, trail = _run_edges(segment)
+    return html.escape(lead + out + trail, quote=False)

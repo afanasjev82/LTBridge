@@ -20,6 +20,9 @@ from .core import errors
 _THINK_OPEN = re.compile(r"\s*<think>")
 _THINK_CLOSE = "</think>"
 
+#: The share of a ``/tokenize`` call's own timeout it may wait for a pooled connection.
+HELPER_POOL_SHARE = 0.75
+
 
 def _strip_reasoning(content: str) -> str:
     """Drop a leading reasoning block from ``message.content``.
@@ -42,9 +45,9 @@ def _strip_reasoning(content: str) -> str:
     if _THINK_OPEN.match(content):
         if close == -1:
             raise errors.bad_response("reasoning block not terminated (missing </think>)")
-        return content[close + len(_THINK_CLOSE):].lstrip()
+        return content[close + len(_THINK_CLOSE) :].lstrip()
     if close != -1 and "<think>" not in content[:close]:
-        return content[close + len(_THINK_CLOSE):].lstrip()
+        return content[close + len(_THINK_CLOSE) :].lstrip()
     return content
 
 
@@ -101,13 +104,16 @@ class Completion:
 
     ``finish_reason`` is the first choice's value (None when absent);
     ``prompt_tokens`` / ``completion_tokens`` come from ``usage`` and are None
-    unless the engine reported a non-negative integer.
+    unless the engine reported a non-negative integer. ``reasoning_stripped`` is
+    True when a reasoning block was taken off the reply (``text`` is then shorter
+    than the engine's ``content``).
     """
 
     text: str
     finish_reason: str | None
     prompt_tokens: int | None
     completion_tokens: int | None
+    reasoning_stripped: bool = False
 
 
 @dataclass(frozen=True)
@@ -143,13 +149,19 @@ def _positive(value: object) -> int | None:
     return count if count else None
 
 
-def _bounded_timeout(client_timeout: httpx.Timeout | None, limit_s: float) -> httpx.Timeout:
-    """Cap every phase of ``client_timeout`` at ``limit_s`` (a None phase is unlimited)."""
+def _bounded_timeout(client_timeout: object, limit_s: float) -> httpx.Timeout:
+    """Cap every phase of ``client_timeout`` at ``limit_s`` (a None phase is unlimited).
+
+    ``client_timeout`` is the client's ``timeout`` attribute: an :class:`httpx.Timeout`, or,
+    for a duck-typed client, a number of seconds, None or anything else (read as unlimited).
+    """
 
     def cap(phase: float | None) -> float:
         return limit_s if phase is None else min(phase, limit_s)
 
-    if client_timeout is None:
+    if isinstance(client_timeout, (int, float)) and not isinstance(client_timeout, bool):
+        return httpx.Timeout(cap(float(client_timeout)))
+    if not isinstance(client_timeout, httpx.Timeout):
         return httpx.Timeout(limit_s)
     return httpx.Timeout(
         connect=cap(client_timeout.connect),
@@ -303,20 +315,25 @@ class LLMClient:
         choices = data["choices"]
         if not choices:
             raise errors.empty_choices()
-        text = _strip_reasoning(choices[0]["message"]["content"])
+        content = choices[0]["message"]["content"]
+        text = _strip_reasoning(content)
         usage = data.get("usage") or {}
         return Completion(
             text=text,
             finish_reason=choices[0].get("finish_reason"),
             prompt_tokens=_count(usage.get("prompt_tokens")),
             completion_tokens=_count(usage.get("completion_tokens")),
+            reasoning_stripped=text != content,
         )
 
     async def tokenize(self, system: str, user: str, *, timeout_s: float) -> TokenCount:
         """Count the prompt's tokens with the engine's ``POST /tokenize``.
 
         The messages and chat-template switches match :meth:`complete`, so the
-        count is the prompt the engine would see.
+        count is the prompt the engine would see. The wait for a pooled connection
+        is :data:`HELPER_POOL_SHARE` of ``timeout_s``, so a full pool shows as
+        :class:`httpx.PoolTimeout` (the error's ``__cause__``) before a caller's
+        own ``timeout_s`` bound fires.
 
         Raises:
             HelperCallError: with the HTTP status of a non-2xx answer, or with
@@ -337,7 +354,7 @@ class LLMClient:
                 f"{self.url}/tokenize",
                 json=payload,
                 headers=self._auth_headers(),
-                timeout=httpx.Timeout(timeout_s),
+                timeout=httpx.Timeout(timeout_s, pool=timeout_s * HELPER_POOL_SHARE),
             )
             data = self._helper_json(response)
             count = _count(data.get("count"))

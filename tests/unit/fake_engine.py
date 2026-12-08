@@ -82,6 +82,8 @@ class FakeEngine:
             ``httpx.ReadTimeout`` this many seconds before that timeout elapses.
         tokenize_delay_s: how long a ``/tokenize`` call takes (0: it answers without
             yielding to the event loop; above 0 concurrent counts overlap, as with real I/O).
+        tokenize_hang_after: None, or the number of ``/tokenize`` calls that answer; every
+            later one hangs.
     """
 
     def __init__(
@@ -93,6 +95,7 @@ class FakeEngine:
         models: str = "ok",
         timeout_early_s: float | None = None,
         tokenize_delay_s: float = 0.0,
+        tokenize_hang_after: int | None = None,
     ) -> None:
         self.reply = reply
         self.max_model_len = max_model_len
@@ -100,6 +103,9 @@ class FakeEngine:
         self.models = models
         self.timeout_early_s = timeout_early_s
         self.tokenize_delay_s = tokenize_delay_s
+        self.tokenize_hang_after = tokenize_hang_after
+        self.tokenize_in_flight = 0
+        self.max_tokenize_in_flight = 0
         self.chats: list[dict[str, Any]] = []
         self.units: list[str] = []
         self.tokenize_calls = 0
@@ -135,10 +141,18 @@ class FakeEngine:
 
     async def _tokenize(self, url: str, payload: dict[str, Any]) -> httpx.Response:
         self.tokenize_calls += 1
-        if self.tokenize_delay_s > 0:
-            await asyncio.sleep(self.tokenize_delay_s)
-        if self.tokenize == "hang":
-            await asyncio.sleep(_HANG_S)
+        self.tokenize_in_flight += 1
+        self.max_tokenize_in_flight = max(self.max_tokenize_in_flight, self.tokenize_in_flight)
+        try:
+            if self.tokenize_delay_s > 0:
+                await asyncio.sleep(self.tokenize_delay_s)
+            hang_after = self.tokenize_hang_after
+            if self.tokenize == "hang" or (
+                hang_after is not None and self.tokenize_calls > hang_after
+            ):
+                await asyncio.sleep(_HANG_S)
+        finally:
+            self.tokenize_in_flight -= 1
         if self.tokenize == "404":
             return self._response("POST", url, 404, "not found")
         if self.tokenize == "error":

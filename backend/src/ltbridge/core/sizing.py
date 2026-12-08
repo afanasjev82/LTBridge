@@ -51,11 +51,19 @@ def first_call_cap(cap: int | None, budget: int | None, count: int | None) -> in
     return min(cap, max(budget - count, 1))
 
 
-def unit_cap(count: int, budget: int | None, expansion: float, floor: int) -> int:
-    """Return a cut unit's output limit: expanded count, at least ``floor``, within budget."""
+def unit_cap(
+    count: int, budget: int | None, expansion: float, floor: int, llm_max_tokens: int = 0
+) -> int:
+    """Return a cut unit's output limit: expanded count, at least ``floor``, within budget.
+
+    With ``budget`` unknown, a positive ``llm_max_tokens`` takes its place as the bound (as
+    :func:`length_retry_cap` does), so a unit never asks for more than the operator's ceiling.
+    """
     v = max(math.ceil(expansion * count), floor)
     if budget is not None:
         v = min(v, budget - count)
+    elif llm_max_tokens > 0:
+        v = min(v, llm_max_tokens)
     return max(v, 1)
 
 
