@@ -32,10 +32,14 @@ class LlmError(Exception):
     ``ErrorResponse { error, status }``.
     """
 
-    def __init__(self, http_status: int, message: str) -> None:
+    def __init__(
+        self, http_status: int, message: str, *, upstream_status: int | None = None
+    ) -> None:
         super().__init__(message)
         self.http_status = http_status
         self.message = message
+        #: The engine's own HTTP status; set only by :func:`remote_status`.
+        self.upstream_status = upstream_status
 
 
 def unreachable(detail: str) -> LlmError:
@@ -61,7 +65,9 @@ def remote_status(status: int, body: str) -> LlmError:
     Rust's ``response.text().await.unwrap_or_default()``.
     """
     http_status = 503 if status in TRANSIENT_UPSTREAM else 500
-    return LlmError(http_status, f"LLM API returned status {status}: {body}")
+    return LlmError(
+        http_status, f"LLM API returned status {status}: {body}", upstream_status=status
+    )
 
 
 def bad_response(detail: str) -> LlmError:
@@ -108,6 +114,18 @@ FALLBACK_LLM_TIMEOUT = "llm_timeout"
 #: Any other failure: a non-2xx upstream status, an unreachable server, an
 #: unparseable body, an empty ``choices`` list, or anything unexpected.
 FALLBACK_LLM_ERROR = "llm_error"
+#: The answer failed its checks and could not be repaired.
+FALLBACK_INCOMPLETE = "incomplete"
+
+
+def is_request_fault(exc: BaseException) -> bool:
+    """True iff the engine rejected the request itself (4xx other than 408 and 429).
+
+    Everything else (timeouts, unreachable, 5xx, 408, 429, bad body, empty choices,
+    non-:class:`LlmError` exceptions) is an engine failure.
+    """
+    status = exc.upstream_status if isinstance(exc, LlmError) else None
+    return status is not None and 400 <= status <= 499 and status not in (408, 429)
 
 
 def fallback_reason(exc: BaseException) -> str:
