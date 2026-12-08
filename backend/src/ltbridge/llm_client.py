@@ -7,6 +7,8 @@ Port of LTEngine's llm_api.rs — calls an external OpenAI-compatible server
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from typing import Any
 
 import httpx
 
@@ -93,6 +95,70 @@ def _is_valid_completion_shape(data: object) -> bool:
     return True
 
 
+@dataclass(frozen=True)
+class Completion:
+    """One chat completion: the reply text plus what the engine said about it.
+
+    ``finish_reason`` is the first choice's value (None when absent);
+    ``prompt_tokens`` / ``completion_tokens`` come from ``usage`` and are None
+    unless the engine reported a non-negative integer.
+    """
+
+    text: str
+    finish_reason: str | None
+    prompt_tokens: int | None
+    completion_tokens: int | None
+
+
+@dataclass(frozen=True)
+class TokenCount:
+    """The engine's ``/tokenize`` answer: the prompt's token count and its context limit."""
+
+    count: int
+    max_model_len: int | None
+
+
+class HelperCallError(Exception):
+    """A helper call (``/tokenize``, ``GET /v1/models``) failed.
+
+    ``status`` is the HTTP status of a non-2xx answer, else None (transport
+    error, timeout, unusable body, or a client without the needed method).
+    """
+
+    def __init__(self, status: int | None) -> None:
+        super().__init__(f"helper call failed (status {status})")
+        self.status = status
+
+
+def _count(value: object) -> int | None:
+    """Return ``value`` when it is a non-negative int (bool excluded), else None."""
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def _positive(value: object) -> int | None:
+    """Return ``value`` when it is a positive int (bool excluded), else None."""
+    count = _count(value)
+    return count if count else None
+
+
+def _bounded_timeout(client_timeout: httpx.Timeout | None, limit_s: float) -> httpx.Timeout:
+    """Cap every phase of ``client_timeout`` at ``limit_s`` (a None phase is unlimited)."""
+
+    def cap(phase: float | None) -> float:
+        return limit_s if phase is None else min(phase, limit_s)
+
+    if client_timeout is None:
+        return httpx.Timeout(limit_s)
+    return httpx.Timeout(
+        connect=cap(client_timeout.connect),
+        read=cap(client_timeout.read),
+        write=cap(client_timeout.write),
+        pool=cap(client_timeout.pool),
+    )
+
+
 class LLMClient:
     """Async client for an OpenAI-compatible /v1/chat/completions endpoint."""
 
@@ -143,6 +209,26 @@ class LLMClient:
                 status, unparseable body, or an empty ``choices`` list) — the
                 taxonomy transcribed from ``llm_api.rs::ApiError``.
         """
+        return (await self.complete(system, user, max_tokens)).text
+
+    async def complete(
+        self,
+        system: str,
+        user: str,
+        max_tokens: int | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> Completion:
+        """Run a chat completion; return the reply text, ``finish_reason`` and usage.
+
+        Sends exactly the payload :meth:`translate` always sent. With
+        ``timeout_s`` set, every phase of the client's timeout is capped at it;
+        with None, no ``timeout`` argument reaches ``post`` (the client's own
+        timeout applies, as in v0.1.6).
+
+        Raises:
+            errors.LlmError: as :meth:`translate`.
+        """
         endpoint = f"{self.url}/v1/chat/completions"
         payload: dict[str, object] = {
             "model": self.model,
@@ -161,11 +247,16 @@ class LLMClient:
         if self.reasoning_effort:
             payload["reasoning_effort"] = self.reasoning_effort
 
+        extra: dict[str, Any] = {}
+        if timeout_s is not None:
+            extra["timeout"] = _bounded_timeout(getattr(self._client, "timeout", None), timeout_s)
+
         try:
             response = await self._client.post(
                 endpoint,
                 json=payload,
                 headers=self._auth_headers(),
+                **extra,
             )
         except httpx.InvalidURL as exc:
             # Not an httpx.HTTPError subclass (it's a plain Exception), so it
@@ -212,4 +303,85 @@ class LLMClient:
         choices = data["choices"]
         if not choices:
             raise errors.empty_choices()
-        return _strip_reasoning(choices[0]["message"]["content"])
+        text = _strip_reasoning(choices[0]["message"]["content"])
+        usage = data.get("usage") or {}
+        return Completion(
+            text=text,
+            finish_reason=choices[0].get("finish_reason"),
+            prompt_tokens=_count(usage.get("prompt_tokens")),
+            completion_tokens=_count(usage.get("completion_tokens")),
+        )
+
+    async def tokenize(self, system: str, user: str, *, timeout_s: float) -> TokenCount:
+        """Count the prompt's tokens with the engine's ``POST /tokenize``.
+
+        The messages and chat-template switches match :meth:`complete`, so the
+        count is the prompt the engine would see.
+
+        Raises:
+            HelperCallError: with the HTTP status of a non-2xx answer, or with
+                None for any other failure (transport, timeout, unusable body,
+                a count that is not a non-negative integer).
+        """
+        payload: dict[str, object] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "add_generation_prompt": True,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        try:
+            response = await self._client.post(
+                f"{self.url}/tokenize",
+                json=payload,
+                headers=self._auth_headers(),
+                timeout=httpx.Timeout(timeout_s),
+            )
+            data = self._helper_json(response)
+            count = _count(data.get("count"))
+            max_model_len = _positive(data.get("max_model_len"))
+        except HelperCallError:
+            raise
+        except Exception as exc:
+            raise HelperCallError(None) from exc
+        if count is None:
+            raise HelperCallError(None)
+        return TokenCount(count=count, max_model_len=max_model_len)
+
+    async def read_model_limit(self, *, timeout_s: float) -> int | None:
+        """Read the served model's ``max_model_len`` from ``GET /v1/models``.
+
+        Picks the row whose ``id`` is this client's model, else the first row.
+        Returns None when that row carries no positive integer limit.
+
+        Raises:
+            HelperCallError: as :meth:`tokenize`; also when ``data`` is not a
+                non-empty list of objects.
+        """
+        try:
+            response = await self._client.get(
+                f"{self.url}/v1/models",
+                headers=self._auth_headers(),
+                timeout=httpx.Timeout(timeout_s),
+            )
+            rows = self._helper_json(response)["data"]
+            if not isinstance(rows, list) or not rows:
+                raise HelperCallError(None)
+            row = next((r for r in rows if r.get("id") == self.model), rows[0])
+            return _positive(row.get("max_model_len"))
+        except HelperCallError:
+            raise
+        except Exception as exc:
+            raise HelperCallError(None) from exc
+
+    @staticmethod
+    def _helper_json(response: httpx.Response) -> Any:
+        """Return a helper answer's JSON object; a non-2xx answer raises with its status."""
+        if not response.is_success:
+            raise HelperCallError(response.status_code)
+        data = response.json()
+        if not isinstance(data, dict):
+            raise HelperCallError(None)
+        return data
