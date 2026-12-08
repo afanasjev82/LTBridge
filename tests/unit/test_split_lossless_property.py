@@ -4,6 +4,10 @@ the result is the source itself under an engine that echoes the text it is sent.
 Built from the coordinator's independent fuzz script. Synthetic text only, seeded, about
 300 requests. The engine sometimes answers with finish_reason ``length``, an empty answer
 or a transport error; ``/tokenize`` works, is missing (404) or is flaky.
+
+Every third case runs a clean engine that answers with the unit upper-cased instead, on a
+plain-text or tag-free request: an echo cannot tell a copied unit from a translated one, an
+upper-casing engine can, so those cases assert ``q.upper()`` back with no mark.
 """
 
 from __future__ import annotations
@@ -149,8 +153,10 @@ class _EchoEngine:
         p_len: float,
         p_empty: float,
         p_raise: float,
+        upper: bool = False,
     ) -> None:
         self.rng, self.limit, self.tok = rng, limit, tok
+        self.upper = upper
         self.p_len, self.p_empty, self.p_raise = p_len, p_empty, p_raise
         self.sent: list[str] = []
         self.running = self.peak = 0
@@ -167,6 +173,8 @@ class _EchoEngine:
             if roll < self.p_raise:
                 raise httpx.ConnectError("synthetic")
             text = _unit_text(user)
+            if self.upper:
+                return Completion(text.upper(), "stop", _tokens(text), _tokens(text))
             if roll < self.p_raise + self.p_len:
                 return Completion(text[: len(text) // 2], "length", _tokens(text), cap)
             if roll < self.p_raise + self.p_len + self.p_empty:
@@ -194,9 +202,47 @@ def _has_opaque(text: str) -> bool:
     return "<!--" in text or "<script" in text or "<style" in text
 
 
+async def _upper(rng: random.Random) -> list[str]:
+    """One clean request whose engine upper-cases every unit: the result is ``q.upper()``."""
+    fmt = rng.choice(["text", "html"])
+    q = _plain(rng)
+    if not q.strip():
+        return []
+    limit = rng.choice([None, 600, 1400, 2000, 8192])
+    engine = _EchoEngine(
+        rng,
+        limit=limit,
+        tok=rng.choice(["ok", "missing"]),
+        p_len=0,
+        p_empty=0,
+        p_raise=0,
+        upper=True,
+    )
+    config = Config(
+        llm_url="http://127.0.0.1:1",
+        split_max_tokens=rng.choice([0, 1300, 3000]),
+        split_parallel=rng.choice([1, 4, 8]),
+        split_max_calls=5000,
+        split_deadline_s=0.0,
+    )
+    job = make_job(q=q, fmt=fmt, source_code="en", target_code="ru", detected=None, config=config)
+    result = await asyncio.wait_for(
+        run_translation(job, config=config, llm=engine, engine=EngineInfo(engine)),  # type: ignore[arg-type]
+        30,
+    )
+    broken: list[str] = []
+    if result.translated != q.upper():
+        broken.append(f"not_translated:{fmt}")
+    if result.fallback is not None or result.untranslated_chars != 0:
+        broken.append(f"marked:{result.fallback}")
+    return broken
+
+
 async def _one(case: int) -> list[str]:
     """Run one seeded request; return the names of the properties it broke."""
     rng = random.Random(SEED * 100003 + case)
+    if case % 3 == 2:
+        return await _upper(rng)
     fmt = rng.choice(["text", "text", "html"])
     q = _plain(rng) if fmt == "text" or rng.random() < 0.1 else _markup(rng)
     if not q.strip():

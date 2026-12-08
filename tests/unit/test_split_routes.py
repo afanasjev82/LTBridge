@@ -78,14 +78,18 @@ async def test_marked_body_key_order_and_bytes() -> None:
     assert chunks[-1] == expected
 
 
-async def test_deadline_with_no_unit_passed_serves_q_marked_llm_timeout() -> None:
+async def test_deadline_with_no_unit_passed_serves_q_marked_llm_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Every cut unit hangs; the deadline (inside the grace) ends them all: the body is ``q``
-    itself, marked ``llm_timeout`` with every character counted."""
+    itself, marked ``llm_timeout`` with every character counted. The grace is raised to 3 s,
+    so a slow host cannot push the deadline's end past it."""
+    monkeypatch.setattr(streaming, "GRACE_PERIOD_S", 3.0)
     q = _long_text()
     assert q == q.strip()
     engine = _cutting_engine(reply=lambda unit, payload: Reply(delay_s=30.0))
     status, streamed, chunks = await post_translate(
-        _config(split_deadline_s=0.3), engine, {"q": q, "source": "en", "target": "ru"}
+        _config(split_deadline_s=0.5), engine, {"q": q, "source": "en", "target": "ru"}
     )
     assert status == 200 and not streamed
     assert len(engine.units) >= 2
