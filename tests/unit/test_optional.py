@@ -251,14 +251,18 @@ def test_defer_sends_the_value_that_a_browser_reads_in_an_attribute() -> None:
         "Path C:\\dir here",
         "[[i18n.hint]]",
         "Bell\x07 here",
+        "Tab\there",
+        "Tab&#9;here",
         "a &lt;b&gt; tag",
     ],
 )
 def test_defer_does_not_send_a_value_that_is_not_plain_text(value: str) -> None:
     """LS-05, tags M4 part 3: template code, a format mark, an address, a backslash, a control
-    character or a tag character keeps its source bytes and is not a piece.
+    character (R-3: also a tab, written or as a reference) or a tag character keeps its source
+    bytes and is not a piece.
 
     MUTATION: defer does not call plain_text -> observed red.
+    MUTATION: the tab allowed again in _NOT_PLAIN -> observed red (the two tab rows).
     """
     src = f'<img src="a.png" alt="{value}" title="Side view of the tool">'
     d = defer(src)
@@ -400,6 +404,29 @@ def test_answer_lines_refuse_a_batch_whose_lines_do_not_keep_their_numbers_or_ru
 
     MUTATION: _numbered_lines does not test the number of each line -> observed red.
     MUTATION: value_ok does not test the lower length bound -> observed red (d).
+    """
+    assert answer_lines(RN2_VALUES, answer) is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # all_lines_first: one translation on every line
+        "[1] A rëd äpplë on thë täblë\n[2] A rëd äpplë on thë täblë\n[3] A rëd äpplë on thë täblë",
+        # last_equals_first
+        "[1] A rëd äpplë on thë täblë\n[2] A grëën pëär in thë bowl\n[3] A rëd äpplë on thë täblë",
+        # equal after the strip
+        "[1] A rëd äpplë on thë täblë\n[2] A grëën pëär in thë bowl\n[3]   A rëd äpplë on thë täblë  ",
+    ],
+    ids=["all_lines_first", "last_equals_first", "equal_after_strip"],
+)
+def test_answer_lines_refuse_a_numbered_batch_that_gives_two_values_the_same_text(
+    answer: str,
+) -> None:
+    """R-1 (re-review): the values of a batch are different, so an answer that gives two of them
+    the same text put a text on a line of another value. The whole batch keeps its source.
+
+    MUTATION: answer_lines does not test for equal answer texts -> observed red.
     """
     assert answer_lines(RN2_VALUES, answer) is None
 

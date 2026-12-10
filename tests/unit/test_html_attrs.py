@@ -328,7 +328,9 @@ def test_attr_value_of_a_value_with_no_reference_is_the_value() -> None:
     [
         ("Side view of the blue tool", True),
         ("Price: 5 % off, 3 $ each", True),
-        ("Line one\nline two\ttab", True),
+        ("Line one\nline two", True),
+        ("Line one\r\nline two", True),
+        ("Line one\ttab", False),
         ("{{ user.name }}", False),
         ("[[i18n.hint]]", False),
         ("a < b", False),
@@ -351,9 +353,12 @@ def test_attr_value_of_a_value_with_no_reference_is_the_value() -> None:
 def test_plain_text_refuses_template_code_address_and_control_marks(
     value: str, expected: bool
 ) -> None:
-    """Tags M4, LS-05, CT-19.
+    """Tags M4, LS-05, CT-19. R-3 (re-review): a tab is a control character that the value
+    rules refuse in an answer (``value_ok``), so a value with a tab is not plain text and is
+    not sent; LF and CR stay allowed.
 
-    MUTATION: the ``%`` and ``$`` rule removed -> observed red."""
+    MUTATION: the ``%`` and ``$`` rule removed -> observed red.
+    MUTATION: the tab allowed again in _NOT_PLAIN -> observed red (the tab row)."""
     assert plain_text(value) is expected
 
 

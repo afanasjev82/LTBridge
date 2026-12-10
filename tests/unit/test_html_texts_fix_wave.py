@@ -217,6 +217,58 @@ async def test_each_attribute_gets_its_own_translation_from_an_honest_numbered_a
     assert res.stats.attr_kept == 0
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "[1] A rëd äpplë on thë täblë\n[2] A rëd äpplë on thë täblë\n[3] A rëd äpplë on thë täblë",
+        "[1] A rëd äpplë on thë täblë\n[2] A grëën pëär in thë bowl\n[3] A rëd äpplë on thë täblë",
+    ],
+    ids=["all_lines_first", "last_equals_first"],
+)
+async def test_each_attribute_keeps_its_source_when_a_numbered_answer_repeats_a_text(
+    answer: str,
+) -> None:
+    """R-1 (re-review): an engine that keeps the line numbers but puts the text of one value on
+    the line of another is refused when two values get the same text.
+
+    MUTATION: answer_lines does not test for equal answer texts -> observed red.
+    """
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content=answer) if "[1] A red apple" in unit else Reply()
+
+    off = await run_small(RN2_Q, html_texts=False)
+    res = await run_small(RN2_Q, reply)
+    assert res.translated == off.translated
+    assert res.stats.attr_texts == res.stats.attr_kept == 3
+    assert res.fallback is None
+
+
+async def test_a_value_with_a_tab_is_not_sent_and_the_other_values_of_its_batch_are() -> None:
+    """R-3 (re-review): a value with a tab was sent, its honest answer (with the tab) failed the
+    value rules and the whole batch kept its source. Now the value with the tab keeps its
+    source bytes, is not sent and is not counted; the other values are translated.
+
+    MUTATION: the tab allowed again in _NOT_PLAIN -> observed red.
+    """
+    q = RN2_Q.replace("A green pear in the bowl", "A green pear\tin the bowl")
+    res, fake = await run(
+        q,
+        fmt="html",
+        source="en",
+        target="et",
+        config=Config(llm_url="http://e", llm_model="m"),
+        engine=FakeEngine(max_model_len=2048, tokenize="404"),
+    )
+    assert all("\t" not in u for u in fake.units)
+    assert "[1] A red apple on the table\n[2] Type your name here" in fake.units
+    assert attr("title", RN2_VALUES[0]) in res.translated
+    assert attr("aria-description", RN2_VALUES[2]) in res.translated
+    assert 'aria-label="A green pear\tin the bowl"' in res.translated
+    assert res.stats.attr_texts == 2 and res.stats.attr_kept == 0
+    assert res.fallback is None
+
+
 async def test_a_batch_answer_cut_at_the_output_limit_keeps_its_source() -> None:
     """CT-3: an answer with all its numbered lines but finish_reason "length" fails the check of
     the whole batch.
