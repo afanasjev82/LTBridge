@@ -584,9 +584,13 @@ def test_dropped_br_passes_without_markup_rules() -> None:
     assert check_structure(source, answer, HTML_HTML) == (CHECK_TAGS,)
 
 
-# --- proof C: an html answer keeps the protected attributes of its source -------------------
+# --- proof C: an html answer keeps each start tag of its source with its attributes ---------
 
-#: (source, answer): the answer changes, drops or adds a protected attribute.
+#: A piece of an html request that holds a tag, cut as text (no markup rules).
+TEXT_HTML = CheckRules(structure=False, markup=False, cut=False, dense=False, html=True)
+
+#: (source, answer): the answer changes, drops, adds or moves a protected attribute, or
+#: changes a start tag in another way that a browser reads.
 _ATTR_STOPPED = [
     pytest.param('<a href="/a">Open</a> it.', '<a href="/b">Avä</a> së.', id="changed-href"),
     pytest.param(
@@ -599,8 +603,8 @@ _ATTR_STOPPED = [
         id="added-onclick",
     ),
     pytest.param(
-        '<script src="/a.js"></script> Read this.',
-        '<script src="/b.js"></script> Lugë sëda.',
+        '<p>Read this.</p><script src="/a.js"></script>',
+        '<p>Lugë sëda.</p><script src="/b.js"></script>',
         id="changed-script-src",
     ),
     pytest.param(
@@ -608,17 +612,75 @@ _ATTR_STOPPED = [
         '<span data-title="Vihje">Sõna</span> siin.',
         id="translated-data-title",
     ),
+    # Tags F1: an attribute moves to a sibling tag of the same name.
+    pytest.param(
+        '<a href="1" id="a">x y</a><a href="2" id="b">x y</a>',
+        '<a href="2" id="a">x y</a><a href="1" id="b">x y</a>',
+        id="F1-values-change-places",
+    ),
+    pytest.param(
+        '<li><a href="/shoes" class="nav">Shoes</a></li>'
+        '<li><a href="/delete" class="nav" onclick="return ask()">Delete</a></li>',
+        '<li><a href="/shoes" class="nav" onclick="return ask()">Kingad</a></li>'
+        '<li><a href="/delete" class="nav">Kustuta</a></li>',
+        id="F1-handler-moves-to-a-sibling",
+    ),
+    pytest.param(
+        '<p>A <input type="checkbox" name="news" checked> B <input type="checkbox" name="ads"></p>',
+        '<p>A <input type="checkbox" name="news"> B <input type="checkbox" name="ads" checked></p>',
+        id="F1-checked-moves",
+    ),
+    pytest.param(
+        '<a href="/good" href="/evil">x y</a>',
+        '<a href="/evil" href="/good">x y</a>',
+        id="F1-two-copies-change-order",
+    ),
+    # Tags F2: the answer changes the value that a browser reads.
+    pytest.param(
+        '<a href="?a&amp;b">x</a>', '<a href="?a&ampb">x</a>', id="F2-amp-without-semicolon"
+    ),
+    pytest.param(
+        '<a href="?a&region">x</a>', '<a href="?a®ion">x</a>', id="F2-legacy-name-decoded"
+    ),
+    # Tags F3: a script or style start tag gets another name for a browser.
+    pytest.param(
+        "<p>Read this.</p><script>a()</script>",
+        "<p>Lugë sëda.</p><script_>a()</script>",
+        id="F3-script-renamed",
+    ),
+    pytest.param(
+        "<p>Read this.</p><style>p{}</style>",
+        "<p>Lugë sëda.</p><style >p{}</style>",
+        id="F3-style-renamed",
+    ),
+    # Tags F4: a text attribute is dropped or emptied.
+    pytest.param(
+        '<p><img src="a" alt="Red bike">x</p>', '<p><img src="a">x</p>', id="F4-dropped-alt"
+    ),
+    pytest.param(
+        '<p><img src="a" alt="Red bike">x</p>',
+        '<p><img src="a" alt="">x</p>',
+        id="F4-emptied-alt",
+    ),
 ]
 
 
 @pytest.mark.parametrize(("source", "answer"), _ATTR_STOPPED)
 def test_html_answer_changing_a_protected_attribute_fails_tags(source: str, answer: str) -> None:
-    """Proof C: a changed, dropped or added protected attribute fails the tags check.
+    """Proof C: a changed, dropped, added or moved protected attribute, a renamed script or
+    style start tag and a dropped or emptied text attribute fail the tags check.
 
     MUTATION: proof C off (tags = False in place of the protected_attrs compare) -> observed
-    red (all six rows).
+    red (all rows).
+    MUTATION: protected_attrs counts (tag name, attribute name, value) over all tags together
+    (the rule of 7f785b7) -> observed red (rows F1, F2, F3, F4).
+    MUTATION: attr_value is html.unescape -> observed red (rows F2).
+    MUTATION: a script or style start tag with no attribute gives no entry -> observed red
+    (rows F3).
+    MUTATION: the protected attributes sorted by name and value -> observed red (row
+    F1-two-copies-change-order).
     """
-    for rules in (PLAIN_HTML, HTML_HTML):
+    for rules in (TEXT_HTML, HTML_HTML):
         assert check_structure(source, answer, rules) == (CHECK_TAGS,)
         assert check_structure(source, answer, rules, joined=True) == (CHECK_TAGS,)
         assert check_answer(source, answer, "stop", rules) == (CHECK_TAGS,)
@@ -655,19 +717,66 @@ _ATTR_HONEST = [
         id="two-tags-change-places",
     ),
     pytest.param(
+        '<a href="1" id="a">x y</a><a href="2" id="b">x y</a>',
+        '<a id="b" href="2">x y</a><a href="1" id="a">x y</a>',
+        id="two-whole-tags-of-one-name-change-places",
+    ),
+    pytest.param(
+        '<a href="/a" class="c" id="i">Open</a> it.',
+        '<a id="i" class="c" href="/a">Avä</a> së.',
+        id="attribute-order-inside-a-tag",
+    ),
+    pytest.param(
         '<a href="?a&amp;b">Open</a> it.',
         '<a href="?a&#38;b">Avä</a> së.',
         id="same-value-other-entity",
+    ),
+    # Tags F2, LS-08: a browser reads the same value.
+    pytest.param(
+        '<a href="?a&copy=1">Open</a> it.',
+        '<a href="?a&amp;copy=1">Avä</a> së.',
+        id="F2-legacy-name-before-equals",
+    ),
+    pytest.param(
+        '<a href="?a&amp;region=eu">Open</a> it.',
+        '<a href="?a&region=eu">Avä</a> së.',
+        id="F2-bare-amp-before-a-legacy-name",
+    ),
+    # Tags F2, R1: CRLF in a value answered as LF.
+    pytest.param(
+        '<p style="a:b;\r\nc:d">Read this.</p>',
+        '<p style="a:b;\nc:d">Lugë sëda.</p>',
+        id="F2-crlf-as-lf",
     ),
 ]
 
 
 @pytest.mark.parametrize(("source", "answer"), _ATTR_HONEST)
 def test_html_answer_keeping_its_protected_attributes_passes(source: str, answer: str) -> None:
-    for rules in (PLAIN_HTML, HTML_HTML):
+    """MUTATION: attr_value is html.unescape -> observed red (rows F2).
+    MUTATION: CRLF and CR are not changed to LF -> observed red (row F2-crlf-as-lf).
+    MUTATION: protected_attrs counts over all tags together (the rule of 7f785b7) -> observed
+    red (rows F2).
+    MUTATION: the protected attributes of a tag keep their text order (no sort by name) ->
+    observed red (rows attribute-order-inside-a-tag, two-whole-tags-of-one-name-change-places).
+    """
+    for rules in (TEXT_HTML, HTML_HTML, PLAIN_HTML):
         assert check_structure(source, answer, rules) == ()
         assert check_structure(source, answer, rules, joined=True) == ()
         assert check_answer(source, answer, "stop", rules) == ()
+
+
+def test_proof_c_does_not_run_on_an_html_text_with_scripts_and_no_tag() -> None:
+    """F11, design 10.26: a text with scripts and no tag stays as v0.2.1 (``structure`` is
+    True for such a request); the same answer fails where the request holds a tag.
+
+    MUTATION: proof C runs also when ``structure`` is True -> observed red."""
+    source = '<script src="/a.js"></script> Read this.'
+    answer = '<script src="/b.js"></script> Lugë sëda.'
+    for rules in (PLAIN_HTML, PLAIN_HTML_CUT):
+        assert check_structure(source, answer, rules) == ()
+        assert check_answer(source, answer, "stop", rules) == ()
+    assert check_structure(source, answer, TEXT_HTML) == (CHECK_TAGS,)
 
 
 # --- joined: the marker rule is one-sided at the join --------------------------------------
