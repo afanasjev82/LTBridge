@@ -524,6 +524,42 @@ async def test_cut_html_unit_answer_dropping_a_marker_fails_at_the_unit(
     assert res.translated == fake_translate(q)
 
 
+# --- "</" and a letter with no ">" after it: text, whatever the letter -----------------------
+
+_AND_OR = "and</or"
+_AND_OR_RU = "и</или"
+
+
+def _and_or_reply(unit: str, payload: dict[str, Any]) -> Reply:
+    """Answer ``и</или`` in place of ``and</or``, the rest as :func:`fake_translate` does."""
+    return Reply(content=fake_translate(unit.replace(_AND_OR, _AND_OR_RU)))
+
+
+async def test_whole_tagless_and_or_answered_in_cyrillic_passes() -> None:
+    # F1: "</or" has no ">" after it, so it is text, and so is "</или". The browser shows the
+    # same text for both: no repair, no mark.
+    q = "Choose red and</or blue. Then take the next one."
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=_and_or_reply))
+    assert len(fake.units) == 1  # one engine call
+    assert res.fallback is None
+    assert res.stats.repairs == 0
+    assert res.translated == fake_translate(q.replace(_AND_OR, _AND_OR_RU))
+
+
+async def test_cut_and_or_answered_in_cyrillic_passes() -> None:
+    # F2: a cut html request (no ">" anywhere) whose first unit holds "and</or".
+    q = "P0x Choose red and</or blue. " + long_text(20000)
+    assert ">" not in q
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=_and_or_reply))
+    assert res.stats.units_cut > 2  # cut
+    assert res.stats.failed_checks == {}
+    assert res.stats.repairs == 0
+    assert res.fallback is None
+    assert len(fake.units) == res.stats.units_cut  # one engine call for each unit
+    assert sum(_AND_OR in u for u in fake.units) == 1  # in one unit
+    assert res.translated == fake_translate(q.replace(_AND_OR, _AND_OR_RU))
+
+
 # --- text requests are untouched --------------------------------------------------------------
 
 
