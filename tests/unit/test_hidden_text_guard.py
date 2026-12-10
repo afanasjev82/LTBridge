@@ -605,6 +605,38 @@ async def test_whole_html_answer_whose_scripts_do_not_pair_fails_the_tags_check(
     assert res.stats.failed_checks["tags"] >= 1
 
 
+async def test_whole_html_answer_whose_moved_scripts_share_one_frame_is_cut() -> None:
+    """Core C-1 (re-review) through the runner: the engine moves the two phrases that hold two
+    scripts with the same code and translates the strings of both. No proof tells the two
+    scripts apart, so the whole answer fails the tags check; the text is cut, each script is
+    copied, and each phrase keeps its own script.
+
+    MUTATION: the frame step pairs a frame that is not unique (in order) -> observed red.
+    """
+    q = (
+        '<p>Save: <button onclick="x()">S</button><script>note("The file was saved.")</script>'
+        ' Delete: <script>note("The file was deleted.")</script></p>'
+    )
+    whole = (
+        '<p>Borrar: <button onclick="x()">S</button>'
+        '<script>note("El archivo fue borrado.")</script>'
+        ' Guardar: <script>note("El archivo fue guardado.")</script></p>'
+    )
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content=whole) if unit == q else Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert fake.units[0] == q and len(fake.units) > 1
+    assert all("<script" not in u for u in fake.units[1:])
+    assert res.stats.failed_checks["tags"] >= 1
+    assert res.fallback is None
+    saved = res.translated.index('note("The file was saved.")')
+    deleted = res.translated.index('note("The file was deleted.")')
+    assert res.translated.index("Sävë:") < saved < res.translated.index("Dëlëtë:") < deleted
+    assert "archivo" not in res.translated
+
+
 async def test_an_error_in_the_script_fix_fails_the_tags_check_with_one_warning(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
