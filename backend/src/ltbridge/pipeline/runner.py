@@ -67,6 +67,7 @@ from .observer import (
     TranslateStats,
     publish,
 )
+from .optional import Deferred, as_source, batches, defer, rendered, split_lines
 
 #: After this many engine failures in one request (retries count), no new call starts.
 MAX_ENGINE_FAILURES = 3
@@ -287,6 +288,8 @@ class _Run:
         self.script_texts = 0
         self.script_kept = 0
         self.optional_kept_chars = 0
+        #: Set at the first failed call of the optional phase: no later optional call starts.
+        self.optional_stopped = False
         self.first_failure: BaseException | None = None
         self.filled_by_engine = False
         self.passed = False
@@ -337,11 +340,12 @@ class _Run:
             else:
                 piece = sizing.piece_chars(self.t_max, len(q), counted)
         if piece is None:
-            parts = await self._solve(whole, prompt, count, whole=True)
+            raw = await self._solve(whole, prompt, count, whole=True)
         else:
             segments = self._first_cut(piece)
             self.units_cut += sum(s.send for s in segments)
-            parts = await self._cut_units(segments)
+            raw = await self._cut_units(segments)
+        parts = await self._optional(raw)
         translated = join_segments(parts)
         if not self.passed and self.first_failure is not None:
             raise self.first_failure
@@ -357,10 +361,14 @@ class _Run:
             dense=job.dense,
             html=job.fmt == "html",
         )
-        failed = check_structure(q, improve_formatting(q, translated), rules, joined=True)
-        if job.fmt == "html" and hidden_at_join(parts, translated):
-            # Text visible in the parts became markup once they were joined.
-            failed = (*failed, CHECK_HIDDEN)
+        failed = self._join_failed(parts, translated, rules)
+        if failed and any(isinstance(p, Deferred) and p.values for p in raw):
+            # Safety net (design 10.24): the source text goes back into every optional piece
+            # and the join is checked again; an optional piece never marks a request.
+            parts = as_source(raw)
+            translated = join_segments(parts)
+            self._keep_optional(raw, kept_all=True)
+            failed = self._join_failed(parts, translated, rules)
         if not failed:
             return translated, None, 0
         self.failed_checks[CHECK_JOIN] += 1
@@ -373,6 +381,107 @@ class _Run:
             job.target_code,
         )
         return translated, FALLBACK_INCOMPLETE, len(q)
+
+    def _join_failed(
+        self, parts: Sequence[str], translated: str, rules: CheckRules
+    ) -> tuple[str, ...]:
+        """The join check of the joined ``translated`` and its ``parts``."""
+        q = self.job.q
+        failed = check_structure(q, improve_formatting(q, translated), rules, joined=True)
+        if self.job.fmt == "html" and hidden_at_join(parts, translated):
+            # Text visible in the parts became markup once they were joined.
+            failed = (*failed, CHECK_HIDDEN)
+        return failed
+
+    # --- optional pieces (design part A, 10.23) ---------------------------------------------
+
+    async def _optional(self, parts: list[str | Deferred]) -> list[str]:
+        """The parts as text, after the optional phase: the text attributes of the copied
+        tags, sent in batches once all visible text is done.
+
+        Nothing is sent when a visible unit was filled. The phase never changes the outcome
+        of the request: a failed batch keeps the source text of its values, and the deadline
+        flag is the one of the visible text.
+        """
+        deferred = [p for p in parts if isinstance(p, Deferred)]
+        values = list(dict.fromkeys(s.value for d in deferred for s in d.attrs))
+        self.attr_texts = len(values)
+        if values and not self.filled_units:
+            saved = self.deadline_cut
+            try:
+                answers = await self._optional_batches(values)
+            finally:
+                self.deadline_cut = saved
+            for d in deferred:
+                d.values.update({s.value: answers[s.value] for s in d.attrs if s.value in answers})
+        self._keep_optional(parts, kept_all=False)
+        return rendered(parts)
+
+    async def _optional_batches(self, values: list[str]) -> dict[str, str]:
+        """Send ``values`` in batches, one task each; the accepted answer of each value."""
+        answers: dict[str, str] = {}
+        rules = CheckRules(structure=True, markup=False, cut=True, dense=self.job.dense, html=False)
+
+        async def send(batch: list[str]) -> None:
+            sent = "\n".join(batch)
+            done = await self._optional_call(sent)
+            if done is None:
+                return
+            lines = split_lines(done.text, len(batch))
+            if check_answer(sent, done.text, done.finish_reason, rules) or lines is None:
+                return
+            answers.update(zip(batch, lines, strict=True))
+
+        async with asyncio.TaskGroup() as group:
+            for batch in batches(values):
+                group.create_task(send(batch))
+        return answers
+
+    async def _optional_call(self, text: str) -> Completion | None:
+        """One optional call, or None when the phase has stopped, the text does not fit, or
+        the call failed (which stops the phase: no retry, no engine-failure count).
+
+        The phase is checked again once the call holds a slot of the parallel limit, so a
+        batch that waited for a slot is not sent after the first failure.
+        """
+        if self.optional_stopped:
+            return None
+        if self.t_max is not None and not sizing.fits_by_bytes(text, self.t_max):
+            return None
+        job, config = self.job, self.config
+        builder = PromptBuilder()
+        builder.set_source_language(job.unit_source_name)
+        builder.set_target_language(job.target_name)
+        builder.set_format("text")
+        prompt = builder.build(text)
+        cap = sizing.unit_cap(
+            sizing.byte_count(text),
+            self.budget,
+            config.split_expansion,
+            config.llm_max_tokens_floor,
+            config.llm_max_tokens,
+        )
+        await self.semaphore.acquire()
+        if self.optional_stopped:
+            self.semaphore.release()
+            return None
+        try:
+            return await self._call(prompt, cap, bounded=True, held=True)
+        except Exception:  # noqa: BLE001 - an optional call never fails a request (_NoCall too)
+            self.optional_stopped = True
+            return None
+
+    def _keep_optional(self, parts: Sequence[str | Deferred], *, kept_all: bool) -> None:
+        """Count the unique attribute values whose result is their source text (all of them
+        with ``kept_all``) and their characters."""
+        kept: dict[str, None] = {}
+        for p in parts:
+            if isinstance(p, Deferred):
+                for s in p.attrs:
+                    if kept_all or s.value not in p.values:
+                        kept[s.value] = None
+        self.attr_kept = len(kept)
+        self.optional_kept_chars = sum(len(v) for v in kept)
 
     async def _set_budget(self) -> None:
         """``B`` and ``T_max``; left None when ``B`` is unknown or ``T_max`` is too small.
@@ -477,8 +586,11 @@ class _Run:
         finally:
             self.semaphore.release()
 
-    async def _cut_units(self, segments: list[Segment]) -> list[str]:
+    async def _cut_units(self, segments: list[Segment]) -> list[str | Deferred]:
         """The output parts of ``segments``: copies as they are, send units run concurrently.
+
+        A copy of an ``html`` text that holds tags becomes a :class:`~.optional.Deferred` when
+        ``html_texts`` is on and it has a text attribute (the optional phase translates it).
 
         A unit whose task ended cancelled while the request itself goes on is filled. An
         unexpected error of a unit leaves as itself, not wrapped in an exception group,
@@ -496,10 +608,11 @@ class _Run:
             if current is not None and current.cancelling() > before:
                 raise asyncio.CancelledError from None
             raise _first_error(grouped) from None
-        parts: list[str] = []
+        deferring = self.config.html_texts and self.job.fmt == "html" and not self.structure
+        parts: list[str | Deferred] = []
         for segment, task in zip(segments, tasks, strict=True):
             if task is None:
-                parts.append(segment.text)
+                parts.append((defer(segment.text) or segment.text) if deferring else segment.text)
             elif task.cancelled():
                 if self.deadline is not None and time.monotonic() >= self.deadline:
                     self.deadline_cut = True
@@ -508,12 +621,14 @@ class _Run:
                 parts.extend(task.result())
         return parts
 
-    async def _unit_tasks(self, segments: list[Segment]) -> list[asyncio.Task[list[str]] | None]:
+    async def _unit_tasks(
+        self, segments: list[Segment]
+    ) -> list[asyncio.Task[list[str | Deferred]] | None]:
         """Run the send units of ``segments`` in one task group; the finished tasks."""
         async with asyncio.TaskGroup() as group:
             return [group.create_task(self._cut_unit(s)) if s.send else None for s in segments]
 
-    async def _cut_unit(self, segment: Segment) -> list[str]:
+    async def _cut_unit(self, segment: Segment) -> list[str | Deferred]:
         """A unit made by a cut: counted, halved while above ``T_max``, then solved.
 
         A unit reached after a limit stopped new calls is filled without being counted.
@@ -538,7 +653,7 @@ class _Run:
 
     async def _solve(
         self, segment: Segment, prompt: Prompt, count: int, *, whole: bool, held: bool = False
-    ) -> list[str]:
+    ) -> list[str | Deferred]:
         """Send one unit until it passes, is repaired into smaller units, or is filled.
 
         With ``held`` the caller's slot of the parallel limit is used by the first call.
@@ -705,7 +820,7 @@ class _Run:
         if self.first_failure is None:
             self.first_failure = exc
 
-    def _fill(self, segment: Segment, *, by_engine: bool) -> list[str]:
+    def _fill(self, segment: Segment, *, by_engine: bool) -> list[str | Deferred]:
         """The unit's source span stands in its place."""
         self.filled_units += 1
         self.untranslated_chars += len(segment.text)
