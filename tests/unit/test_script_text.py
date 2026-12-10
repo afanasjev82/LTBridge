@@ -114,6 +114,17 @@ def test_an_unterminated_string_or_comment_gives_the_source() -> None:
     )
 
 
+def test_template_strings_nested_too_deep_for_the_reader_give_the_source() -> None:
+    """The reader recurses once per ``${`` level; too many levels make the frame None.
+
+    MUTATION: ``RecursionError`` not caught in the reader -> observed red."""
+    depth = 5000
+    source = "a(" + "`${" * depth + "1" + "}`" * depth + "); say('Please try again.');"
+    answer = "a(" + "`${" * depth + "1" + "}`" * depth + "); say('Palun proovi uuesti.');"
+    assert frame(source) is None
+    assert merge_script(source, answer, "js") == source
+
+
 def test_a_regular_expression_after_return_or_typeof_is_read_as_a_literal() -> None:
     """``return /"/`` holds no string: the quote is inside the literal."""
     source = 'function f() { return /"/; } say("Please try again.");'
@@ -164,6 +175,18 @@ def test_a_json_answer_whose_keys_are_translated_keeps_the_source_keys() -> None
         "Full name": "Sinine trell.",
         "Short note": "Tugev trell.",
     }
+
+
+def test_a_key_followed_by_a_comment_and_a_colon_is_still_a_key() -> None:
+    """Comments between a key and its ``:`` are skipped.
+
+    MUTATION: comments not skipped after a key -> observed red.
+    MUTATION: no key-position rule -> observed red."""
+    source = 'var o = {a: 1, "First name" /* note */ : "Please try again."};'
+    answer = 'var o = {a: 1, "Eesnimi siin" /* märkus */ : "Palun proovi uuesti."};'
+    assert merge_script(source, answer, "js") == (
+        'var o = {a: 1, "First name" /* note */ : "Palun proovi uuesti."};'
+    )
 
 
 def test_a_json_result_that_does_not_parse_gives_the_source() -> None:
