@@ -392,15 +392,61 @@ def stray_markup_count(text: str) -> int:
     )
 
 
-def opaque_spans(text: str) -> Counter[tuple[str, str]]:
-    """Every opaque token of :func:`tokenize_html` (comments, CDATA sections, ``<!...>``,
-    ``<?...>``, whole ``script``/``style`` elements) as ``(name, exact text)``, counted. ``name``
-    is :func:`_opaque_name`'s (``""`` for a ``<!...>`` or ``<?...>`` that has none)."""
-    return Counter(
-        (_opaque_name(text, t), text[t.start : t.end])
-        for t in tokenize_html(text)
-        if t.kind == "opaque"
-    )
+#: Elements whose content a browser does not show as text: it reads what follows the start tag
+#: as script data, raw text or escapable raw text up to the matching end tag (``script``,
+#: ``style``, ``textarea``, ``title``, ``xmp``, ``iframe``, ``noembed``, ``noframes``,
+#: ``noscript``), to the end of the document (``plaintext``), or keeps it out of the rendered
+#: page (``template``).
+SWALLOW_TAGS: tuple[str, ...] = (
+    "script",
+    "style",
+    "textarea",
+    "title",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "noscript",
+    "plaintext",
+    "template",
+)
+_SWALLOW_NAMES = "|".join(SWALLOW_TAGS)
+#: The markers of :func:`swallow_counts`, as alternatives tried in this order. ``re.ASCII``
+#: keeps ``[A-Za-z]`` to ASCII letters under ``re.IGNORECASE`` (``ſ`` and the Kelvin sign
+#: would match it otherwise), as a browser's tag name test does.
+_SWALLOW = re.compile(
+    r"<!--"
+    r"|-->"
+    r"|<!"
+    r"|<\?"
+    r"|</(?![A-Za-z>])"
+    rf"|<(?:{_SWALLOW_NAMES})(?![A-Za-z0-9])"
+    rf"|</(?:{_SWALLOW_NAMES})(?![A-Za-z0-9])",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def swallow_counts(text: str) -> Counter[str]:
+    """Count, on the raw text, the markers after which a browser takes what follows as
+    something other than visible text. The key is the marker as matched, lower-cased:
+
+    - ``<!--`` opens a comment, which runs to the next ``-->`` (or to the end of the document);
+    - ``-->`` closes a comment;
+    - ``<!`` (any other declaration: a doctype, CDATA, ``<!x ...>``) is a bogus comment up to
+      the next ``>``;
+    - ``<?`` is a bogus comment up to the next ``>``;
+    - ``</`` before a character that is not an ASCII letter and not ``>`` (``</ ``, ``</П``),
+      or at the end of the text, is a bogus comment up to the next ``>``;
+    - ``<script``, ``<style``, ... (:data:`SWALLOW_TAGS`, not followed by an ASCII letter or
+      digit, a ``/>`` ending included: ``<script/>`` opens a script) start an element whose
+      content is not shown, up to its end tag or the end of the document;
+    - ``</script``, ``</style``, ... are those end tags.
+
+    The count is on the raw text, not on :func:`tokenize_html`'s tokens, so it reads the source
+    and the answer the same way, whatever the tokenizer takes for text: an answer that holds
+    other counts than its source added, dropped or moved such a marker. ``<!--`` is tried before
+    ``<!``, so a comment opener counts once, under ``<!--``."""
+    return Counter(m.group().lower() for m in _SWALLOW.finditer(text))
 
 
 def visible_alnum(text: str) -> int:

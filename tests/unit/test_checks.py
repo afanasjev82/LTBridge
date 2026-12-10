@@ -16,7 +16,6 @@ from ltbridge.core.checks import (
     count_paragraphs,
     hidden_at_join,
     is_dense_pair,
-    opaque_kept,
 )
 
 PLAIN = CheckRules(structure=True, markup=False, cut=False, dense=False)
@@ -239,11 +238,13 @@ def test_stray_markup_is_not_checked_without_markup_rules() -> None:
     assert check_structure("a b", "a <!-- b", PLAIN) == ()
 
 
-# --- the hidden-text guard: html rules (G1 opaque spans, G3 a trailing "<", G2 the join) ------
+# --- the hidden-text guard: html rules (R-A swallow markers, G4 visible text, G2 the join) ----
 
-#: A unit of an html request cut as text (no markup rules), and the same with a cut.
+#: A unit of an html request cut as text (no markup rules), the same with a cut, and a unit of
+#: an html request read with markup rules.
 PLAIN_HTML = CheckRules(structure=True, markup=False, cut=False, dense=False, html=True)
 PLAIN_HTML_CUT = CheckRules(structure=True, markup=False, cut=True, dense=False, html=True)
+HTML_HTML = CheckRules(structure=False, markup=True, cut=False, dense=False, html=True)
 HTML_CUT_HTML = CheckRules(structure=False, markup=True, cut=True, dense=False, html=True)
 
 
@@ -252,91 +253,101 @@ def test_check_rules_html_defaults_to_false() -> None:
     assert CheckRules(True, False, False, False) == PLAIN
 
 
-def test_answer_ending_in_a_lone_less_than_fails_tags_with_html() -> None:
-    assert check_answer("a b", "a <", "stop", PLAIN_HTML_CUT) == (CHECK_TAGS,)
-    assert check_answer("a b", "a <\n", "stop", PLAIN_HTML_CUT) == (CHECK_TAGS,)
-    assert check_answer("a b", "a < b", "stop", PLAIN_HTML_CUT) == ()
-    assert check_answer("a <", "x <", "stop", PLAIN_HTML_CUT) == ()
-    assert check_answer("a <", "x <", "stop", PLAIN_HTML) == ()
-    for rules in (PLAIN, HTML_CUT):
-        assert check_answer("a b", "a <", "stop", rules) == ()
-        assert check_answer("a b", "a <\n", "stop", rules) == ()
-        assert check_answer("a b", "a < b", "stop", rules) == ()
-        assert check_answer("a <", "x <", "stop", rules) == ()
+_NOTE_SRC = "Hello world. <!-- note -->"
+_TWO_COMMENTS = "A. <!-- c1 --> B words. <!-- c2 --> C."
+
+#: (source, answer): the answer adds, drops or moves a marker after which a browser hides text.
+_STOPPED = [
+    pytest.param(_NOTE_SRC, "<!-- Tere maailm. <!-- note -->", id="c-comment-swallows-text"),
+    pytest.param(_TWO_COMMENTS, "A. <!-- c1 B words. <!-- c2 --> C.", id="dropped-closer"),
+    pytest.param(_NOTE_SRC, "Tere maailm. <!-- note --> <!-- extra -->", id="added-comment"),
+    pytest.param(_NOTE_SRC, "Tere maailm.", id="dropped-comment"),
+    pytest.param("a <!-- c -->", "a <script>c</script>", id="comment-to-script"),
+    pytest.param("Hello world.", "Tere </ maailm.", id="bogus-comment-space"),
+    pytest.param("Hello world.", "Привет </мир.", id="bogus-comment-cyrillic"),
+    pytest.param("Hello world.", "Tere maailm. </", id="bogus-comment-at-end"),
+    pytest.param("Hello world.", "Tere <script/> maailm.", id="self-closed-script"),
+    pytest.param("Hello world.", "Tere <STYLE/> maailm.", id="self-closed-style"),
+    pytest.param("Hello world.", "Tere <noembed>maailm.", id="noembed"),
+    pytest.param("Hello world.", "Tere <template>maailm.</template>", id="template"),
+    pytest.param("Hello world.", "Tere <textarea>maailm.</textarea>", id="textarea"),
+    pytest.param("Hello world.", "Tere <title>maailm.</title>", id="title"),
+    pytest.param("Hello world.", "<!-- Tere maailm.", id="unterminated-comment-first"),
+    pytest.param("Hello world.", "<script> Tere maailm.", id="unterminated-script-first"),
+    pytest.param("Hi <!x y> there", "Tere <!x y> <!x z> seal", id="added-declaration"),
+    pytest.param("Hi there", "Tere <?x y ?> seal", id="added-processing-instruction"),
+    pytest.param("Hi <script>x()</script>", "Tere <script>x() seal", id="dropped-script-end-tag"),
+]
 
 
-def test_trailing_less_than_is_reported_once_and_before_new_tag() -> None:
-    # The answer adds an <i> (new_tag) and ends in "<" (tags).
-    answer = "<b>a</b><i>x</i> <"
-    assert check_answer("<b>a</b> b", answer, "stop", HTML_CUT_HTML) == (CHECK_TAGS, CHECK_NEW_TAG)
-    # Already failing tags (a dropped <b>): still one entry.
-    assert check_answer("<b>a</b> b", "a <", "stop", HTML_CUT_HTML) == (CHECK_TAGS,)
-
-
-def test_join_guard_does_not_hold_a_trailing_less_than() -> None:
-    assert check_structure("a b ;", "A <", PLAIN_HTML) == ()
-
-
-_SRC = "Hello world. <!-- note -->"
-_SCRIPT = "Hello world <script>x()</script>"
-_DOCTYPE = "<!DOCTYPE html><p>a</p>"
-
-
-@pytest.mark.parametrize(
-    ("source", "answer", "kept"),
-    [
-        # The engine may rewrite the inside of a span: a string in a script, a comment's text.
-        ('Hi <script>var t="Hello";</script>', 'Tere <script>var t="Tere";</script>', True),
-        ("Hi <!-- checked daily -->", "Tere <!-- iga paev -->", True),
-        ("<style>p { color: red }</style> a", "<style>p { color: blue }</style> A", True),
-        ("a <![CDATA[ x ]]>", "A <![CDATA[ X ]]>", True),
-        (
-            "<script>a('x')</script> b <script>c('y')</script>",
-            "<script>a('X')</script> B <script>c('Y')</script>",
-            True,
-        ),
-        # Exact copies, and no opaque span on either side.
-        (_SRC, "Tere maailm. <!-- note -->", True),
-        (_DOCTYPE, "<!DOCTYPE html><p>A</p>", True),
-        ("a <?x y ?>", "A <?x y ?>", True),
-        ("Hello world.", "Tere maailm.", True),
-        # A span that swallows another opener of its kind (shape c).
-        (_SRC, "<!-- Tere maailm. <!-- note -->", False),
-        (_SCRIPT, "<script> Tere maailm <script>x()</script>", False),
-        (_SCRIPT, "<SCRIPT> Tere <Script>x()</script>", False),
-        ("a <style>p{}</style>", "<style> A <style>p{}</style>", False),
-        ("a <![CDATA[ x ]]>", "<![CDATA[ A <![CDATA[ x ]]>", False),
-        # Added, dropped, or replaced by another kind.
-        (_SRC, "Tere maailm. <!-- note --> <!-- extra -->", False),
-        (_SRC, "Tere maailm.", False),
-        ("a <!-- c -->", "a <script>c</script>", False),
-        ("Hello <script>x()</script>", "Tere <script>x()</script><script>y()</script>", False),
-        ("Hello <script>x()</script>", "Tere <script>z()</script><script>y()</script>", False),
-        # Kinds that must be exact copies.
-        (_DOCTYPE, "<!DOCTYPE html5><p>A</p>", False),
-        ("a <?x y ?>", "A <?x z ?>", False),
-        ("a <!x y> b", "A <!x z> B", False),
-    ],
-)
-def test_opaque_kept(source: str, answer: str, kept: bool) -> None:
-    assert opaque_kept(source, answer) is kept
-    assert check_structure(source, answer, PLAIN_HTML) == (() if kept else (CHECK_TAGS,))
+@pytest.mark.parametrize(("source", "answer"), _STOPPED)
+def test_html_answer_moving_a_swallow_marker_fails_tags(source: str, answer: str) -> None:
+    assert check_structure(source, answer, PLAIN_HTML) == (CHECK_TAGS,)
+    assert CHECK_TAGS in check_answer(source, answer, "stop", PLAIN_HTML)
+    assert CHECK_TAGS in check_answer(source, answer, "stop", PLAIN_HTML_CUT)
+    # Not an html request: no marker rule.
     assert check_structure(source, answer, PLAIN) == ()
+    assert CHECK_TAGS not in check_answer(source, answer, "stop", PLAIN)
 
 
-def test_html_rules_in_check_structure() -> None:
-    # Shape (c): opening counts are unchanged and nothing is stray, but the result is one
-    # comment, so the translated text is hidden.
+def test_swallow_markers_decide_where_nothing_else_fires() -> None:
+    # Each of these is text to the tokenizer, or keeps every count the other rules read: only
+    # the marker counts (R-A) tell them apart from the source.
+    for answer in ("Tere </ maailm.", "Tere <script/> maailm.", "Tere <noembed>maailm."):
+        assert check_structure("Hello world.", answer, PLAIN_HTML) == (CHECK_TAGS,)
     swallowed = "<!-- Tere maailm. <!-- note -->"
-    assert check_structure(_SRC, swallowed, PLAIN_HTML) == (CHECK_TAGS,)
-    assert CHECK_TAGS in check_answer(_SRC, swallowed, "stop", PLAIN_HTML)
-    # An unterminated "<!--" the source does not hold is stray markup.
-    assert check_structure("Hello world.", "<!-- Tere maailm.", PLAIN_HTML) == (CHECK_TAGS,)
-    # A translated comment passes.
-    assert check_structure(_SRC, "Tere maailm. <!-- markus -->", PLAIN_HTML) == ()
-    for answer in (swallowed, "Tere maailm. <!-- markus -->"):
-        assert check_structure(_SRC, answer, PLAIN) == ()
-    assert check_structure("Hello world.", "<!-- Tere maailm.", PLAIN) == ()
+    assert check_structure(_NOTE_SRC, swallowed, PLAIN_HTML) == (CHECK_TAGS,)
+
+
+#: (source, answer): honest answers that keep every marker of their source.
+_HONEST = [
+    pytest.param(
+        "Hello world. <!-- checked daily -->", "Tere maailm. <!-- iga paev -->", id="comment"
+    ),
+    pytest.param(
+        'Hi <script>var t="Hello";</script>', 'Tere <script>var t="Tere";</script>', id="script"
+    ),
+    pytest.param(
+        "<style>p { color: red }</style> a", "<style>p { color: blue }</style> A", id="style"
+    ),
+    pytest.param(
+        "Sale today.\n<!--\n<div>Sale</div>\n<!-- end -->",
+        "Myyk tana.\n<!--\n<div>Myyk</div>\n<!-- end -->",
+        id="commented-out-block-with-inner-comment",
+    ),
+    pytest.param(
+        "Hi <script>document.write('<script src=a.js><\\/script>'); var t=\"Hello\";</script>",
+        "Tere <script>document.write('<script src=a.js><\\/script>'); var t=\"Tere\";</script>",
+        id="script-loader",
+    ),
+    pytest.param("<!DOCTYPE html><p>Hello</p>", "<!doctype html><p>Tere</p>", id="doctype-case"),
+    pytest.param("< Back", "Tagasi <", id="back-link-rtl"),
+    pytest.param("a b ;", "A <", id="answer-ends-in-less-than"),
+    pytest.param("5 < 10 and 20 > 15", "5 < 10 ja 20 > 15", id="comparison"),
+    pytest.param("I <3 you", "Ma <3 sind", id="heart"),
+    pytest.param("x<y", "x<y", id="x-less-than-y"),
+    pytest.param("Hello world.", "Tere maailm.", id="no-markup"),
+]
+
+
+@pytest.mark.parametrize(("source", "answer"), _HONEST)
+def test_honest_html_answer_passes(source: str, answer: str) -> None:
+    for rules in (PLAIN_HTML, PLAIN_HTML_CUT, HTML_HTML):
+        assert check_structure(source, answer, rules) == ()
+        assert check_answer(source, answer, "stop", rules) == ()
+
+
+def test_back_to_top_entity_answered_with_a_less_than_the_stray_rule_decides() -> None:
+    # The unit's "&lt;" comes back as a literal "<": no marker on either side (R-A passes),
+    # and a "<" at the very end opens nothing, so the stray rule passes too.
+    unit = "Back to top &lt;"
+    assert check_answer(unit, "BACK TO TOP <", "stop", PLAIN_HTML_CUT) == ()
+    assert check_structure(unit, "BACK TO TOP <", PLAIN_HTML) == ()
+    # A "<" that opens an unterminated tag passes R-A too; the stray rule fails it (a browser
+    # drops a tag the end of the document cuts off, and the text in it).
+    assert check_structure(unit, "BACK TO TOP <b", PLAIN_HTML) == (CHECK_TAGS,)
+    assert check_answer(unit, "BACK TO TOP <b", "stop", PLAIN_HTML_CUT) == (CHECK_TAGS,)
+    assert check_structure(unit, "BACK TO TOP <b", PLAIN) == ()
 
 
 def test_html_rules_report_tags_once_with_markup() -> None:
@@ -344,12 +355,11 @@ def test_html_rules_report_tags_once_with_markup() -> None:
     source = "<p>a</p><p>b</p> <!-- c -->"
     answer = "<p>a <!-- b</p> <!-- c --> <!-- d -->"
     assert check_structure(source, answer, HTML_CUT_HTML) == (CHECK_TAGS,)
-
-
-def test_html_rules_let_a_script_be_rewritten_through_check_answer() -> None:
-    source = 'Hi <script>var t="Hello";</script>'
-    answer = 'Tere <script>var t="Tere";</script>'
-    assert check_answer(source, answer, "stop", PLAIN_HTML) == ()
+    # A marker failure alone is reported before new_tag, once.
+    assert check_answer("<b>a</b> b", "<b>a</b><i>x</i> </ y", "stop", HTML_CUT_HTML) == (
+        CHECK_TAGS,
+        CHECK_NEW_TAG,
+    )
 
 
 def test_html_empty_and_short_count_visible_text_only() -> None:
@@ -358,11 +368,35 @@ def test_html_empty_and_short_count_visible_text_only() -> None:
     unit = words + " <!-- note -->"
     ten_outside = "abcdefghij <!-- " + words + " -->"
     none_outside = "<!-- " + words + " -->"
-    assert opaque_kept(unit, ten_outside) and opaque_kept(unit, none_outside)
+    # Same markers as the unit: only the empty and short checks can fail these.
+    assert check_structure(unit, ten_outside, PLAIN_HTML) == ()
+    assert check_structure(unit, none_outside, PLAIN_HTML) == ()
     assert check_answer(unit, ten_outside, "stop", PLAIN_HTML) == (CHECK_SHORT,)
     assert check_answer(unit, none_outside, "stop", PLAIN_HTML) == (CHECK_EMPTY, CHECK_SHORT)
     for answer in (ten_outside, none_outside):
         assert check_answer(unit, answer, "stop", PLAIN) == ()
+
+
+@pytest.mark.parametrize(
+    ("unit", "answer"),
+    [
+        (
+            "Hello there. <!-- " + "abcdefghij" * 25 + " -->",
+            "Tere seal. <!-- " + "abcdefghij" * 25 + " -->",
+        ),
+        (
+            "Hello there. <script>var s = '" + "abcdefghij" * 25 + "';</script>",
+            "Tere seal. <script>var s = '" + "abcdefghij" * 25 + "';</script>",
+        ),
+    ],
+    ids=["comment", "script"],
+)
+def test_html_short_denominator_counts_visible_text_only(unit: str, answer: str) -> None:
+    # G4 denominator: a long comment or script and a short visible text, fully translated.
+    # Counting the letters in the markup would make the translated text look 25 times short.
+    assert len(unit) >= 250
+    assert check_answer(unit, answer, "stop", PLAIN_HTML) == ()
+    assert check_answer(unit, answer, "stop", PLAIN_HTML_CUT) == ()
 
 
 def test_hidden_at_join() -> None:

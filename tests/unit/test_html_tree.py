@@ -433,27 +433,71 @@ def test_tokenize_with_many_unclosed_raw_openers_is_fast(text: str) -> None:
     assert time.perf_counter() - t0 < 0.1
 
 
-# --- opaque_spans and visible_alnum (the hidden-text guard) ----------------------------------
+# --- swallow_counts and visible_alnum (the hidden-text guard) --------------------------------
 
 
 @pytest.mark.parametrize(
-    ("text", "spans"),
+    ("text", "counts"),
     [
-        ("a <!-- note --> b", {("!--", "<!-- note -->"): 1}),
-        ("a <script>var x = 1;</script> b", {("script", "<script>var x = 1;</script>"): 1}),
-        ("a <SCRIPT>x()</SCRIPT> b", {("script", "<SCRIPT>x()</SCRIPT>"): 1}),
-        ("<style>p { color: red }</style>", {("style", "<style>p { color: red }</style>"): 1}),
-        ("<!DOCTYPE html><p>x</p>", {("!doctype", "<!DOCTYPE html>"): 1}),
-        ("a <![CDATA[ x < y ]]> b", {("![cdata[", "<![CDATA[ x < y ]]>"): 1}),
-        ("a <?x y ?> b", {("", "<?x y ?>"): 1}),
-        ("a <!x y> b", {("", "<!x y>"): 1}),
-        ("<!-- c --> a <!-- c -->", {("!--", "<!-- c -->"): 2}),
-        ("a <!-- x", {}),
+        # Comments: the opener and the closer are counted apart, "<!--" never as "<!".
+        ("a <!-- note --> b", {"<!--": 1, "-->": 1}),
+        ("a <!-- x", {"<!--": 1}),
+        ("a --> b", {"-->": 1}),
+        ("<!-- c --> a <!-- c -->", {"<!--": 2, "-->": 2}),
+        ("<!-->", {"<!--": 1}),
+        # Any other declaration, and a processing instruction.
+        ("<!DOCTYPE html><p>x</p>", {"<!": 1}),
+        ("<!doctype html>", {"<!": 1}),
+        ("a <![CDATA[ x ]]> b", {"<!": 1}),
+        ("a <!x y> b", {"<!": 1}),
+        ("a <?x y ?> b", {"<?": 1}),
+        # "</" before a character that is not an ASCII letter and not ">", or at the end.
+        ("a </ b> c", {"</": 1}),
+        ("a </П b", {"</": 1}),
+        ("a </1>", {"</": 1}),
+        ("a </", {"</": 1}),
+        ("a </ſ b", {"</": 1}),  # not an ASCII letter, though it folds to "s"
+        ("a </> b", {}),
+        ("a </b> c", {}),
+        # Elements whose content is not shown, their end tags, any letter case.
+        ("<script>x()</script>", {"<script": 1, "</script": 1}),
+        ("<SCRIPT>x()</Script >", {"<script": 1, "</script": 1}),
+        ("a <script/> b", {"<script": 1}),
+        ("a <STYLE/> b", {"<style": 1}),
+        ("<style>p{}</style>", {"<style": 1, "</style": 1}),
+        ("<textarea>a</textarea>", {"<textarea": 1, "</textarea": 1}),
+        ("<title>a</title>", {"<title": 1, "</title": 1}),
+        ("<xmp>a</xmp>", {"<xmp": 1, "</xmp": 1}),
+        ("<iframe src=x>a</iframe>", {"<iframe": 1, "</iframe": 1}),
+        ("<noembed>a", {"<noembed": 1}),
+        ("<noframes>a", {"<noframes": 1}),
+        ("<noscript>a", {"<noscript": 1}),
+        ("<plaintext>a", {"<plaintext": 1}),
+        ("<template>a</template>", {"<template": 1, "</template": 1}),
+        # A longer name is another element; a letter or digit must not follow.
+        ("<scripts> <titles> <style1> </scriptx>", {}),
+        ("<ſcript>", {}),
+        # Text that opens nothing, and ordinary tags.
+        ("5 < 10 and 20 > 15", {}),
+        ("I <3 you", {}),
+        ("x<y", {}),
+        ("< Back", {}),
+        ("Back <", {}),
         ("<p>a <b>b</b></p>", {}),
+        ("", {}),
     ],
 )
-def test_opaque_spans(text: str, spans: dict[tuple[str, str], int]) -> None:
-    assert h.opaque_spans(text) == spans
+def test_swallow_counts(text: str, counts: dict[str, int]) -> None:
+    assert h.swallow_counts(text) == counts
+
+
+def test_swallow_counts_reads_raw_text() -> None:
+    # Inside a script or a comment the markers count too: the reading does not depend on how
+    # the tokenizer splits the text.
+    loader = "<script>document.write('<script src=a.js><\\/script>')</script>"
+    assert h.swallow_counts(loader) == {"<script": 2, "</script": 1}
+    block = "<!--\n<div>Sale</div>\n<!-- end -->"
+    assert h.swallow_counts(block) == {"<!--": 2, "-->": 1}
 
 
 @pytest.mark.parametrize(

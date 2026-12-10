@@ -8,6 +8,11 @@ stubbing a check. Three shapes used to return hidden text with no fallback mark:
 - (b) one answer ends in a lone ``<``, the next starts with ``!--``;
 - (c) a whole answer puts ``<!--`` before the comment it copied: one comment swallows the text.
 
+and the shapes a browser reads differently from the tokenizer: ``</`` before a character that
+is not an ASCII letter (a bogus comment to the next ``>``) and a self-closed ``<script/>``
+(script data to the end). "Stopped" means repaired to a result with nothing hidden, or returned
+with a fallback mark.
+
 ``fake_translate`` keeps the number of letters and digits, so with nothing hidden the result
 shows at least as many (:func:`~ltbridge.core.html_tree.visible_alnum`) as ``q`` itself. Texts
 are generated here; none is client text.
@@ -21,6 +26,7 @@ from typing import Any
 
 import pytest
 from ltbridge.core import html_tree
+from ltbridge.pipeline.runner import RunResult
 
 from tests.unit.fake_engine import FakeEngine, Reply, fake_translate, run
 
@@ -54,11 +60,18 @@ def letter_run(chars: int, seed: int = 3) -> str:
 
 def assert_nothing_hidden(q: str, translated: str, fallback: str | None) -> None:
     """Nothing the reader should see is markup: the result shows at least as many letters and
-    digits as ``q``, holds exactly ``q``'s opaque spans and no more stray markup."""
+    digits as ``q``, holds exactly ``q``'s swallow markers and no more stray markup."""
     assert html_tree.visible_alnum(translated) >= html_tree.visible_alnum(q), translated[:200]
-    assert html_tree.opaque_spans(translated) == html_tree.opaque_spans(q)
+    assert html_tree.swallow_counts(translated) == html_tree.swallow_counts(q)
     assert html_tree.stray_markup_count(translated) <= html_tree.stray_markup_count(q)
     assert fallback in (None, "incomplete")
+
+
+def assert_stopped(q: str, res: RunResult) -> None:
+    """Repaired or marked, never unmarked with hidden text."""
+    assert res.fallback in (None, "incomplete")
+    if res.fallback is None:
+        assert_nothing_hidden(q, res.translated, res.fallback)
 
 
 # --- (a): a unit's answer opens a comment ---------------------------------------------------
@@ -104,9 +117,11 @@ async def test_answer_ending_in_less_than_before_one_opening_with_bang_dash_dash
     res, fake = await run(q, fmt="html", engine=FakeEngine(max_model_len=2048, reply=reply))
     assert len(fake.units) > 1  # cut at character boundaries: no whitespace between parts
     assert not any(u.endswith("<") for u in fake.units)
-    assert_nothing_hidden(q, res.translated, res.fallback)
-    assert res.fallback == "incomplete"  # the first unit never comes back without its "<"
-    assert res.stats.failed_checks.get("tags", 0) >= 1
+    # Each answer passes on its own (a "<" at the end opens nothing); the joined "<!--" is a
+    # marker the source does not hold, so the join guard marks the result.
+    assert_stopped(q, res)
+    assert res.fallback == "incomplete"
+    assert res.stats.failed_checks.get("join") == 1
 
 
 # --- (c): a whole answer opens a comment before the comment it copied -----------------------
@@ -223,6 +238,136 @@ async def test_join_that_hides_text_is_marked_incomplete() -> None:
     assert res.stats.failed_checks.get("join") == 1
     assert res.untranslated_chars == len(q)
     assert "<zehn20>" in res.translated
+
+
+# --- the join guard's html arm: every unit passes, only the joined text has a new marker -----
+
+
+@pytest.mark.parametrize("head", ["/ h>", "!--"], ids=["bogus-end-tag", "comment"])
+async def test_join_making_a_new_swallow_marker_is_marked_incomplete(head: str) -> None:
+    # One answer ends in "<" (which opens nothing on its own), every later one starts with
+    # ``head``: joined, "</ h>" is a bogus comment and "<!--" a comment, in a browser.
+    q = letter_run(3000)
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if q.startswith(unit):
+            return Reply(content=fake_translate(unit) + "<")
+        return Reply(content=head + fake_translate(unit))
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(max_model_len=2048, reply=reply))
+    assert len(fake.units) > 1
+    assert res.stats.filled_units == 0
+    assert res.stats.repairs == 0
+    assert res.fallback == "incomplete"
+    assert res.stats.failed_checks == {"join": 1}  # no unit failed
+    assert ("<" + head) in res.translated
+
+
+# --- B1, B2: "</" before a non-letter and "<script/>" at the end of a unit's answer ----------
+
+
+@pytest.mark.parametrize("tail", [" </", " <script/>"], ids=["B1-bogus-end-tag", "B2-script"])
+@pytest.mark.parametrize("always", [True, False], ids=["every-call", "first-call-only"])
+async def test_unit_answer_ending_in_a_swallow_marker_is_stopped(tail: str, always: bool) -> None:
+    # A cut html request without tags: the answer of one unit ends in ``tail``; joined, a
+    # browser would hide every later unit (to the next ">", or to the end).
+    q = long_text(20000)
+    marker = "P0x "
+    bad_calls = 0
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        nonlocal bad_calls
+        if marker in unit and (always or bad_calls == 0):
+            bad_calls += 1
+            return Reply(content=fake_translate(unit) + tail)
+        return Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert len(fake.units) > 2
+    assert not html_tree.has_tags(q)
+    assert bad_calls >= 1
+    assert_stopped(q, res)
+    assert res.stats.failed_checks.get("tags", 0) >= 1
+    assert tail.strip() not in res.translated
+    if always:
+        assert res.fallback == "incomplete"
+    else:
+        assert res.fallback is None
+        assert res.translated == fake_translate(q)
+
+
+# --- honest answers stay one call -----------------------------------------------------------
+
+
+async def test_whole_html_back_link_answered_with_a_trailing_less_than_passes() -> None:
+    q = "< Back"
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content="Tagasi <")
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert fake.units == [q]
+    assert res.fallback is None
+    assert res.translated == "Tagasi <"
+    assert res.stats.failed_checks == {}
+
+
+@pytest.mark.parametrize(
+    "markup",
+    ["<!-- " + "abcdefghij" * 25 + " -->", "<script>var s = '" + "abcdefghij" * 25 + "';</script>"],
+    ids=["comment", "script"],
+)
+async def test_whole_html_text_with_long_markup_and_short_text_is_not_short(markup: str) -> None:
+    # G4 denominator: the short check compares visible text with visible text; the letters in
+    # the comment or script are not counted against the translated "Hello there."
+    q = "Hello there. " + markup
+    assert len(q) >= 250 and not html_tree.has_tags(q)
+    res, fake = await run(q, fmt="html")
+    assert fake.units == [q]
+    assert res.fallback is None
+    assert res.translated == fake_translate(q)
+    assert res.stats.failed_checks == {}
+
+
+# --- KIND_RUN: a text run's answer is escaped, so the marker rules do not apply to it --------
+
+
+@pytest.mark.parametrize(
+    ("q", "answers", "expected"),
+    [
+        pytest.param(
+            "<p>Note: &lt;!-- x --&gt; here</p><p>Back &lt;</p>",
+            {},
+            "<p>Notë: &lt;!-- x --&gt; hërë</p><p>Bäck &lt;</p>",
+            id="decoded-comment-and-trailing-less-than",
+        ),
+        pytest.param(
+            "<p>Use the &lt;title&gt; element.</p>",
+            {"Use the <title> element.": "Kasuta <pealkiri> elementi."},
+            "<p>Kasuta &lt;pealkiri&gt; elementi.</p>",
+            id="escaped-tag-name-translated",
+        ),
+    ],
+)
+async def test_text_run_answers_are_not_held_to_the_marker_rules(
+    q: str, answers: dict[str, str], expected: str
+) -> None:
+    # Every unit that holds a <p> of q answers without one (fails tags), so the request is
+    # repaired down to its text runs.
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if "<p>" in unit:
+            return Reply(content=fake_translate(unit.replace("<p>", "", 1)))
+        return Reply(content=answers.get(unit))
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    runs = [u for u in fake.units if "<p>" not in u]
+    assert runs  # the text runs were sent, decoded
+    assert all("&lt;" not in u and "<" in u for u in runs)
+    assert res.fallback is None
+    assert res.translated == expected
+    # Only the units holding a <p> failed; no run did.
+    tagged = sum(1 for u in fake.units if "<p>" in u)
+    assert res.stats.failed_checks == {"tags": tagged}
 
 
 # --- text requests are untouched --------------------------------------------------------------
