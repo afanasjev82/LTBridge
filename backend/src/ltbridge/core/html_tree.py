@@ -392,6 +392,30 @@ def stray_markup_count(text: str) -> int:
     )
 
 
+def opaque_spans(text: str) -> Counter[tuple[str, str]]:
+    """Every opaque token of :func:`tokenize_html` (comments, CDATA sections, ``<!...>``,
+    ``<?...>``, whole ``script``/``style`` elements) as ``(name, exact text)``, counted. ``name``
+    is :func:`_opaque_name`'s (``""`` for a ``<!...>`` or ``<?...>`` that has none)."""
+    return Counter(
+        (_opaque_name(text, t), text[t.start : t.end])
+        for t in tokenize_html(text)
+        if t.kind == "opaque"
+    )
+
+
+def visible_alnum(text: str) -> int:
+    """The letters and digits (``str.isalnum``) in the text tokens of :func:`tokenize_html`:
+    what a reader of the rendered text sees. Entities are not decoded, so a cut inside
+    ``&amp;`` counts the same on both sides of a comparison."""
+    return sum(
+        1
+        for t in tokenize_html(text)
+        if t.kind == "text"
+        for ch in text[t.start : t.end]
+        if ch.isalnum()
+    )
+
+
 def strip_markup(text: str) -> str:
     """Keep the text tokens (unterminated markup included: it is text), replace every other
     token by one space, then decode entities."""

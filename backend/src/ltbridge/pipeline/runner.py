@@ -25,10 +25,12 @@ from ..config import Config
 from ..core import sizing
 from ..core.checks import (
     CHECK_CUT,
+    CHECK_HIDDEN,
     CHECK_JOIN,
     CheckRules,
     check_answer,
     check_structure,
+    hidden_at_join,
     is_dense_pair,
 )
 from ..core.errors import (
@@ -336,9 +338,16 @@ class _Run:
             reason = FALLBACK_LLM_ERROR if self.filled_by_engine else FALLBACK_INCOMPLETE
             return translated, reason, self.untranslated_chars
         rules = CheckRules(
-            structure=self.structure, markup=not self.structure, cut=False, dense=job.dense
+            structure=self.structure,
+            markup=not self.structure,
+            cut=False,
+            dense=job.dense,
+            html=job.fmt == "html",
         )
         failed = check_structure(q, improve_formatting(q, translated), rules)
+        if job.fmt == "html" and hidden_at_join(parts, translated):
+            # Text visible in the parts became markup once they were joined.
+            failed = (*failed, CHECK_HIDDEN)
         if not failed:
             return translated, None, 0
         self.failed_checks[CHECK_JOIN] += 1
@@ -527,6 +536,7 @@ class _Run:
             markup=not self.structure and segment.kind == KIND_HTML,
             cut=not whole,
             dense=self.job.dense,
+            html=self.job.fmt == "html" and segment.kind != KIND_RUN,
         )
         if whole:
             cap = sizing.first_call_cap(self.job.first_cap, self.budget, count)
