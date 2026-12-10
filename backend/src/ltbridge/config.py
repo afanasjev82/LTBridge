@@ -91,7 +91,7 @@ class Config:
     split_parallel: int = 4
     split_max_calls: int = 64
     split_deadline_s: float = 300.0  # 0 = no limit in LTBridge
-    # v0.3.0: translate the text attributes and the script strings of a long HTML text.
+    # v0.3.0: translate the text attributes and the script strings of HTML that is cut.
     # Off = the copied tags and scripts stay as v0.2.1 sends them. Appended last.
     html_texts: bool = True
 
