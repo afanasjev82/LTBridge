@@ -45,7 +45,7 @@ from ..core.html_cut import cut_html, halve_html, html_text_runs, repair_html, s
 from ..core.html_tree import has_tags
 from ..core.languages import DetectionResult, Language, get_language_by_code
 from ..core.prompt import Prompt, PromptBuilder
-from ..core.script_text import fix_scripts
+from ..core.script_text import fix_scripts, merge_script
 from ..core.segments import (
     KIND_HTML,
     KIND_RUN,
@@ -67,7 +67,15 @@ from .observer import (
     TranslateStats,
     publish,
 )
-from .optional import Deferred, answer_lines, as_source, batches, defer, rendered
+from .optional import (
+    Deferred,
+    ScriptSlot,
+    answer_lines,
+    as_source,
+    batches,
+    defer,
+    rendered,
+)
 
 #: After this many engine failures in one request (retries count), no new call starts.
 MAX_ENGINE_FAILURES = 3
@@ -362,7 +370,9 @@ class _Run:
             html=job.fmt == "html",
         )
         failed = self._join_failed(parts, translated, rules)
-        if failed and any(isinstance(p, Deferred) and p.values for p in raw):
+        if failed and any(
+            isinstance(p, Deferred) and (p.values or p.body is not None) for p in raw
+        ):
             # Safety net (design 10.24): the source text goes back into every optional piece
             # and the join is checked again; an optional piece never marks a request.
             parts = as_source(raw)
@@ -393,23 +403,26 @@ class _Run:
             failed = (*failed, CHECK_HIDDEN)
         return failed
 
-    # --- optional pieces (design part A, 10.23) ---------------------------------------------
+    # --- optional pieces (design parts A and B, 10.23) --------------------------------------
 
     async def _optional(self, parts: list[str | Deferred]) -> list[str]:
         """The parts as text, after the optional phase: the text attributes of the copied
-        tags, sent in batches once all visible text is done.
+        tags, sent in batches, and the bodies of the copied scripts, once all visible text is
+        done.
 
         Nothing is sent when a visible unit was filled. The phase never changes the outcome
-        of the request: a failed batch keeps the source text of its values, and the deadline
-        flag is the one of the visible text.
+        of the request: a failed batch keeps the source text of its values, a failed script
+        piece keeps its source body, and the deadline flag is the one of the visible text.
         """
         deferred = [p for p in parts if isinstance(p, Deferred)]
         values = list(dict.fromkeys(s.value for d in deferred for s in d.attrs))
+        scripts = [d for d in deferred if d.script is not None]
         self.attr_texts = len(values)
-        if values and not self.filled_units:
+        self.script_texts = len(scripts)
+        if (values or scripts) and not self.filled_units:
             saved = self.deadline_cut
             try:
-                answers = await self._optional_batches(values)
+                answers = await self._optional_pieces(values, scripts)
             finally:
                 self.deadline_cut = saved
             for d in deferred:
@@ -417,8 +430,12 @@ class _Run:
         self._keep_optional(parts, kept_all=False)
         return rendered(parts)
 
-    async def _optional_batches(self, values: list[str]) -> dict[str, str]:
-        """Send ``values`` in batches, one task each; the accepted answer of each value."""
+    async def _optional_pieces(self, values: list[str], scripts: list[Deferred]) -> dict[str, str]:
+        """Send ``values`` in batches, then the body of each of ``scripts``, one task each.
+
+        Returns the accepted answer of each value; the merged body of a script whose answer
+        ended normally goes to its :attr:`Deferred.body`.
+        """
         answers: dict[str, str] = {}
         rules = CheckRules(structure=True, markup=False, cut=True, dense=self.job.dense, html=False)
 
@@ -432,9 +449,19 @@ class _Run:
                 return
             answers.update(zip(batch, lines, strict=True))
 
+        async def send_script(d: Deferred, slot: ScriptSlot) -> None:
+            body = d.source[slot.start : slot.end]
+            done = await self._optional_call(body.strip())
+            if done is None or done.finish_reason not in (None, "stop"):
+                return
+            d.body = merge_script(body, done.text, slot.kind)
+
         async with asyncio.TaskGroup() as group:
             for batch in batches(values):
                 group.create_task(send(batch))
+            for d in scripts:
+                if d.script is not None:
+                    group.create_task(send_script(d, d.script))
         return answers
 
     async def _optional_call(self, text: str) -> Completion | None:
@@ -472,16 +499,22 @@ class _Run:
             return None
 
     def _keep_optional(self, parts: Sequence[str | Deferred], *, kept_all: bool) -> None:
-        """Count the unique attribute values whose result is their source text (all of them
-        with ``kept_all``) and their characters."""
+        """Count the unique attribute values and the scripts whose result is their source
+        text (all of them with ``kept_all``) and their characters (a script: its body)."""
         kept: dict[str, None] = {}
+        kept_bodies: list[str] = []
         for p in parts:
             if isinstance(p, Deferred):
                 for s in p.attrs:
                     if kept_all or s.value not in p.values:
                         kept[s.value] = None
+                if p.script is not None:
+                    body = p.source[p.script.start : p.script.end]
+                    if kept_all or p.body is None or p.body == body:
+                        kept_bodies.append(body)
         self.attr_kept = len(kept)
-        self.optional_kept_chars = sum(len(v) for v in kept)
+        self.script_kept = len(kept_bodies)
+        self.optional_kept_chars = sum(len(v) for v in kept) + sum(len(b) for b in kept_bodies)
 
     async def _set_budget(self) -> None:
         """``B`` and ``T_max``; left None when ``B`` is unknown or ``T_max`` is too small.

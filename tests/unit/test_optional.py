@@ -1,7 +1,8 @@
-"""The optional pieces of an HTML request: attribute slots, batches, lines and rendering.
+"""The optional pieces of an HTML request: attribute and script slots, batches, lines and
+rendering.
 
-:mod:`ltbridge.pipeline.optional` is pure: it reads the text attributes of a copied segment
-(:func:`defer`), groups the values into requests (:func:`batches`), splits an answer into its
+:mod:`ltbridge.pipeline.optional` is pure: it reads the text attributes of a copied segment and
+the body of a copied script (:func:`defer`), groups the values into requests (:func:`batches`), splits an answer into its
 lines (:func:`split_lines`, :func:`answer_lines`) and writes the accepted answers back (:meth:`Deferred.render`,
 :func:`rendered`, :func:`as_source`). Every text is synthetic.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 from ltbridge.pipeline.optional import (
     AttrSlot,
     Deferred,
+    ScriptSlot,
     answer_lines,
     as_source,
     batches,
@@ -159,3 +161,47 @@ def test_as_source_gives_every_deferred_part_as_its_source() -> None:
 
 def test_a_deferred_without_values_renders_as_its_source() -> None:
     assert Deferred("<p>").render() == "<p>"
+
+
+# --- script slots ---------------------------------------------------------------------------------
+
+
+def test_defer_gives_the_body_of_a_javascript_copy_as_its_script_slot() -> None:
+    src = '<script>\n  alert("Item removed.");\n</script>'
+    d = defer(src)
+    assert d is not None and d.attrs == ()
+    assert d.script == ScriptSlot(start=len("<script>"), end=src.index("</script>"), kind="js")
+
+
+def test_defer_gives_a_json_slot_for_a_json_ld_script_and_reads_its_type_decoded() -> None:
+    d = defer('<script type="application/ld&plus;json">{"name": "Blue drill"}</script>')
+    assert d is not None and d.script is not None and d.script.kind == "json"
+    d = defer("<script TYPE=' Module '>alert('Saved.');</script>")
+    assert d is not None and d.script is not None and d.script.kind == "js"
+
+
+def test_defer_gives_no_slot_for_a_script_of_another_type() -> None:
+    """MUTATION: _script_slot takes a script of any type as "js" -> observed red."""
+    assert defer('<script type="text/template"><p>Hello there</p></script>') is None
+    assert defer('<script type="importmap">{"imports": {"app": "/app.js"}}</script>') is None
+
+
+def test_defer_gives_no_slot_for_a_script_body_without_a_letter() -> None:
+    assert defer("<script>1 + 2;</script>") is None
+    assert defer("<script></script>") is None
+
+
+def test_defer_gives_no_slot_unless_the_copy_is_exactly_one_script() -> None:
+    assert defer("<script>alert('Saved.');</script>\n") is None
+    assert defer("<script>alert('A.');</script><script>alert('B.');</script>") is None
+    assert defer("<style>p { color: red; }</style>") is None
+    assert defer("<!-- alert('Saved.') -->") is None
+
+
+def test_render_puts_the_merged_body_of_a_script_in_place() -> None:
+    src = '<script>\n  alert("Item removed.");\n</script>'
+    d = defer(src)
+    assert d is not None and d.script is not None
+    assert d.render() == src
+    d.body = '\n  alert("Element eemaldati.");\n'
+    assert d.render() == '<script>\n  alert("Element eemaldati.");\n</script>'
