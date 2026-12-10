@@ -4,8 +4,9 @@
 Every test runs :func:`ltbridge.pipeline.runner.run_translation` against the per-unit
 :class:`~tests.unit.fake_engine.FakeEngine` (``max_model_len`` 8192) with ``format=html`` on
 texts long enough to be cut, so that tags are copied. An optional request is told by its unit:
-a batch is the attribute values of the page, one value on each line; a script piece is the
-body of a script without its edge whitespace. Every text is synthetic.
+a batch is the attribute values of the page, one value on each line as ``[k] value`` (a batch of
+one value: the value alone); a script piece is the body of a script without its edge
+whitespace (sent only with ``html_script_texts``). Every text is synthetic.
 """
 
 from __future__ import annotations
@@ -91,10 +92,21 @@ def gallery_page() -> str:
     )
 
 
+_NUMBER = re.compile(r"\[\d+\] ")
+
+
+def batch_values(unit: str) -> list[str]:
+    """The values of a batch unit: each line without its ``[k] `` number (ruling 18)."""
+    lines = unit.split("\n")
+    if len(lines) == 1:
+        return lines
+    return [_NUMBER.sub("", line, count=1) for line in lines]
+
+
 def batch_of(values: Iterable[str]) -> Callable[[str], bool]:
     """True for a unit that is a batch of ``values`` (every line is one of them)."""
     known = set(values)
-    return lambda unit: all(line in known for line in unit.split("\n"))
+    return lambda unit: all(v in known for v in batch_values(unit))
 
 
 def batch_indexes(fake: FakeEngine, is_batch: Callable[[str], bool]) -> list[int]:
@@ -122,7 +134,7 @@ async def test_wrapper_title_and_lone_image_alt_of_a_cut_page_are_translated() -
     assert res.stats.attr_texts == 2 and res.stats.attr_kept == 0
     assert res.stats.optional_kept_chars == 0
     assert all("<div" not in u for u in fake.units)
-    assert fake.units[-1] == f"{TITLE}\n{ALT}"
+    assert fake.units[-1] == f"[1] {TITLE}\n[2] {ALT}"
 
 
 async def test_attribute_value_with_a_line_break_is_sent_alone_and_translated() -> None:
@@ -166,21 +178,47 @@ async def test_equal_alt_texts_are_sent_once_in_batches() -> None:
     assert res.fallback is None
 
 
-async def test_attribute_answer_with_markup_is_escaped_and_the_result_is_valid() -> None:
-    """MUTATION: quote=True -> quote=False in Deferred.render -> observed red."""
+async def test_attribute_answer_with_quotes_is_escaped_and_the_result_is_valid() -> None:
+    """An answer with quotes and an ampersand is written escaped (a tag character in an answer
+    keeps the source of the batch, ruling 18: see the next test).
+
+    MUTATION: quote=True -> quote=False in Deferred.render -> observed red.
+    """
     q = wrapper_page()
     is_batch = batch_of([TITLE, ALT])
 
     def reply(unit: str, payload: dict[str, Any]) -> Reply:
         if is_batch(unit):
-            return Reply(content='Klõpsa "<b>siin</b>" & vaata\n<img src=x onerror=y>')
+            return Reply(content="[1] Klõpsa \"siin\" & vaata\n[2] Sinise tööriista 'külgvaade'")
         return Reply()
 
     res, _ = await run_html(q, reply=reply)
-    assert 'title="Klõpsa &quot;&lt;b&gt;siin&lt;/b&gt;&quot; &amp; vaata"' in res.translated
-    assert 'alt="&lt;img src=x onerror=y&gt;"' in res.translated
+    assert 'title="Klõpsa &quot;siin&quot; &amp; vaata"' in res.translated
+    assert 'alt="Sinise tööriista &#x27;külgvaade&#x27;"' in res.translated
     assert res.fallback is None
     assert res.stats.attr_kept == 0
+
+
+async def test_attribute_answer_with_markup_keeps_the_source_of_the_batch() -> None:
+    """RN-7, B3: an answer line with ``<`` or ``>`` or a control character fails the value
+    rules, and the whole batch keeps its source.
+
+    MUTATION: value_ok does not test the characters of _BAD_CHARS (tag and control
+    characters) -> observed red.
+    """
+    q = wrapper_page()
+    is_batch = batch_of([TITLE, ALT])
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if is_batch(unit):
+            return Reply(content="[1] Klõpsa siin ja vaata\n[2] <img src=x onerror=y>")
+        return Reply()
+
+    off, _ = await run_html(q, html_texts=False)
+    res, _ = await run_html(q, reply=reply)
+    assert res.translated == off.translated
+    assert res.fallback is None
+    assert res.stats.attr_texts == res.stats.attr_kept == 2
 
 
 # --- kept as source, no mark -------------------------------------------------------------------
@@ -254,7 +292,7 @@ async def test_batch_answer_with_a_lost_line_keeps_the_source_of_that_batch() ->
         return Reply()
 
     res, _ = await run_html(q, reply=reply, split_parallel=1)
-    lost = first[0].split("\n")
+    lost = batch_values(first[0])
     assert len(lost) == 20
     for alt in gallery_alts():
         if alt in lost:
@@ -350,7 +388,9 @@ def script_reply(answer: str, finish_reason: str | None = "stop") -> Replier:
 
 async def test_script_sentences_of_a_cut_page_are_translated_and_its_code_is_kept() -> None:
     """MUTATION: d.body = done.text.strip() in place of merge_script -> observed red."""
-    res, fake = await run_html(script_page(SCRIPT), reply=script_reply(SCRIPT_ANSWER))
+    res, fake = await run_html(
+        script_page(SCRIPT), reply=script_reply(SCRIPT_ANSWER), html_script_texts=True
+    )
     assert res.stats.units_cut > 1
     assert fake.units[-1] == SCRIPT_BODY.strip()
     assert fake.chats[-1]["messages"][0]["content"] == _TEXT_SYSTEM
@@ -365,7 +405,9 @@ async def test_script_sentences_of_a_cut_page_are_translated_and_its_code_is_kep
 async def test_script_answer_with_changed_code_keeps_the_source_script() -> None:
     """MUTATION: d.body = done.text.strip() in place of merge_script -> observed red."""
     changed = SCRIPT_ANSWER.replace("function f()", "function g()")
-    res, fake = await run_html(script_page(SCRIPT), reply=script_reply(changed))
+    res, fake = await run_html(
+        script_page(SCRIPT), reply=script_reply(changed), html_script_texts=True
+    )
     assert SCRIPT_BODY.strip() in fake.units
     assert SCRIPT in res.translated
     assert res.fallback is None and res.untranslated_chars == 0
@@ -375,7 +417,9 @@ async def test_script_answer_with_changed_code_keeps_the_source_script() -> None
 
 async def test_script_answer_cut_at_the_output_limit_keeps_the_source_script() -> None:
     """MUTATION: the finish_reason test of the script answer off -> observed red."""
-    res, fake = await run_html(script_page(SCRIPT), reply=script_reply(SCRIPT_ANSWER, "length"))
+    res, fake = await run_html(
+        script_page(SCRIPT), reply=script_reply(SCRIPT_ANSWER, "length"), html_script_texts=True
+    )
     assert SCRIPT_BODY.strip() in fake.units
     assert SCRIPT in res.translated
     assert res.fallback is None and res.untranslated_chars == 0
@@ -385,7 +429,7 @@ async def test_script_answer_cut_at_the_output_limit_keeps_the_source_script() -
 async def test_json_ld_description_is_translated_and_its_type_and_url_are_kept() -> None:
     """MUTATION: d.body = done.text.strip() in place of merge_script -> observed red."""
     script = f'<script type="application/ld+json">\n{JSON_LD}\n</script>'
-    res, fake = await run_html(script_page(script))
+    res, fake = await run_html(script_page(script), html_script_texts=True)
     assert JSON_LD in fake.units
     description = "A strong drill for wood and metal."
     translated = JSON_LD.replace(description, fake_translate(description))
@@ -399,7 +443,7 @@ async def test_template_and_importmap_scripts_are_never_sent() -> None:
     """MUTATION: _script_slot takes a script of any type as "js" -> observed red."""
     template = '<script type="text/template"><p>Hello there, dear friend.</p></script>'
     importmap = '<script type="importmap">{"imports": {"app": "/app.js"}}</script>'
-    res, fake = await run_html(script_page(template, importmap))
+    res, fake = await run_html(script_page(template, importmap), html_script_texts=True)
     assert all("Hello there" not in u and "imports" not in u for u in fake.units)
     assert template in res.translated and importmap in res.translated
     assert res.stats.script_texts == 0 and res.stats.script_kept == 0
@@ -410,7 +454,7 @@ async def test_a_script_larger_than_the_prompt_share_is_never_sent() -> None:
     """MUTATION: the fits_by_bytes test of _optional_call off -> observed red."""
     body = "\n".join(f'alert("Item number {i} was removed from the list.");' for i in range(800))
     script = f"<script>{body}</script>"
-    res, fake = await run_html(script_page(script))
+    res, fake = await run_html(script_page(script), html_script_texts=True)
     assert len(body.encode()) > 8192
     assert all("alert(" not in u for u in fake.units)
     assert script in res.translated
@@ -420,11 +464,14 @@ async def test_a_script_larger_than_the_prompt_share_is_never_sent() -> None:
 
 
 async def test_no_request_holds_a_script_tag() -> None:
+    """MUTATION: _script_slot does not call takeable -> observed red."""
     json_ld = f'<script type="application/ld+json">{JSON_LD}</script>'
     writes = "<script>document.write('<p>Hello there.</p>');</script>"
-    res, fake = await run_html(script_page(SCRIPT, json_ld, writes))
-    assert res.stats.script_texts == 3
-    assert len(fake.units) > 3
+    res, fake = await run_html(script_page(SCRIPT, json_ld, writes), html_script_texts=True)
+    # The document.write script has no string that can be taken: it is not sent (CT-7).
+    assert res.stats.script_texts == 2
+    assert all("document.write" not in u for u in fake.units)
+    assert len(fake.units) > 2
     assert all("<script" not in u and "</script" not in u for u in fake.units)
     assert res.fallback is None
 
@@ -443,7 +490,7 @@ async def test_script_answer_that_breaks_the_join_is_taken_back(
 
     off, _ = await run_html(q, html_texts=False)
     monkeypatch.setattr(optional.Deferred, "render", broken)
-    res, fake = await run_html(q, reply=script_reply(SCRIPT_ANSWER))
+    res, fake = await run_html(q, reply=script_reply(SCRIPT_ANSWER), html_script_texts=True)
     assert SCRIPT_BODY.strip() in fake.units
     assert res.translated == off.translated
     assert res.fallback is None
