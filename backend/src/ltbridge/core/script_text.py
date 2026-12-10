@@ -13,8 +13,8 @@ The reader never guesses. A ``/`` that is not a comment starts a regular express
 punctuation character other than ``)``, ``]`` and ``}``, after ``=>`` and after the words of
 :data:`_REGEX_WORDS`; it is a division after another word, a number, ``]`` and the end of a
 string, a template string or a regular expression. After ``)``, ``}``, ``++`` and ``--`` the
-reader cannot know: such a script, and a script that holds ``<!--``, is *not read* (its frame
-is None).
+reader cannot know: such a script, and a script that holds ``<!--`` or ``-->``, is *not read*
+(its frame is None).
 
 :func:`merge_script` builds the result from the source script and takes from the answer only
 what is proven safe: the frames must be equal (else the source comes back), the source string
@@ -87,7 +87,7 @@ _LINE_ENDS = "\n\r\u2028\u2029"
 _REGEX_WORDS: frozenset[str] = frozenset(
     {
         *("return", "typeof", "else", "case", "throw", "in", "of", "void", "delete", "new"),
-        *("yield", "await", "do", "instanceof"),
+        *("yield", "await", "do", "instanceof", "default"),
     }
 )
 #: Tokens after which a ``/`` can be a division or a regular expression: the script is not read.
@@ -354,9 +354,10 @@ def _read(text: str, pos: int, slots: list[_Slot], nested: bool = False) -> int:
 
 def _slots(text: str) -> list[_Slot] | None:
     """The slots of ``text`` in text order; None when the script is not read: a part is
-    unterminated, a ``/`` cannot be read (:func:`_starts_regex`), the text holds ``<!--``, or
+    unterminated, a ``/`` cannot be read (:func:`_starts_regex`), the text holds ``<!--`` or
+    ``-->`` (core I-1: a line that starts with ``-->`` is a comment in a classic script), or
     template strings nest deeper than the reader can recurse (one level per ``${``)."""
-    if "<!--" in text:
+    if "<!--" in text or "-->" in text:
         return None
     slots: list[_Slot] = []
     try:
