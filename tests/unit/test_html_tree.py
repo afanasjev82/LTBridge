@@ -451,9 +451,10 @@ def test_tokenize_with_many_unclosed_raw_openers_is_fast(text: str) -> None:
         ("a <![CDATA[ x ]]> b", {"<!": 1}),
         ("a <!x y> b", {"<!": 1}),
         ("a <?x y ?> b", {"<?": 1}),
-        # The bogus-comment opener: a "</" followed by a character that is not an ASCII letter
-        # and not ">", at the end included. A real end tag ("</" and an ASCII letter) is rule
-        # T's (tag_counts), not counted here unless its name is listed.
+        # "</" counts in text tokens only: a bogus-comment opener ("</" and a character that is
+        # not an ASCII letter and not ">", at the end included) or an end-tag opener with no
+        # ">" after it. A real end tag ("</" and an ASCII letter, ended by ">") is an end token,
+        # rule T's (tag_counts), not counted here unless its name is listed.
         ("a </ b> c", {"</": 1}),
         ("a </П b", {"</": 1}),
         ("a </П> c", {"</": 1}),
@@ -465,8 +466,11 @@ def test_tokenize_with_many_unclosed_raw_openers_is_fast(text: str) -> None:
         ("a </> c", {}),
         ("a </b> c", {}),
         ("a </B> c", {}),
-        ("Choose red and</or blue.", {}),
+        ("Choose red and</or blue.", {"</": 1}),
         ("Выберите красный и</или синий.", {"</": 1}),
+        ("a </б> c", {"</": 1}),  # a Cyrillic letter, ended by ">": a bogus comment
+        # A "</" inside an opaque token (a script) is not in a text token.
+        ('<script>var a = "</ x>";</script>', {"<script": 1, "</script": 1}),
         # A listed end tag needs what ends a tag name in a browser after its name; "</title_>"
         # and "</noscript->" are end tags of other names, so not counted here.
         ("</title_>", {}),
@@ -474,7 +478,8 @@ def test_tokenize_with_many_unclosed_raw_openers_is_fast(text: str) -> None:
         ("</title>", {"</title": 1}),
         ("</title\t>", {"</title": 1}),
         ("</title/>", {"</title": 1}),
-        ("a </script", {"</script": 1}),
+        # No ">" after it: also an end-tag opener in a text token.
+        ("a </script", {"</script": 1, "</": 1}),
         # Elements whose content is not shown, their end tags, any letter case.
         ("<script>x()</script>", {"<script": 1, "</script": 1}),
         ("<SCRIPT>x()</Script >", {"<script": 1, "</script": 1}),
@@ -535,9 +540,12 @@ def test_swallow_counts_reads_raw_text() -> None:
 def test_swallow_counts_listed_closer_lookahead(after: str, closer: bool) -> None:
     # "</title" is the listed closer only when what follows ends a tag name in a browser.
     # Otherwise it is the end tag of another name: an ASCII letter follows "</", so it is not
-    # counted at all (rule T counts it, under its browser name).
+    # counted under a listed key (rule T counts it, under its browser name). With no ">" after
+    # it, the tokenizer reads the "</" as text, so the key "</" counts it too.
     expected = {"</title": 1} if closer else {}
-    assert h.swallow_counts("a </title" + after) == expected
+    opener = {} if after == ">" else {"</": 1}
+    assert h.swallow_counts("a </title" + after) == {**expected, **opener}
+    assert h.swallow_counts("a </title" + after + ">") == expected
 
 
 @pytest.mark.parametrize(
