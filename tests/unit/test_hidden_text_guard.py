@@ -155,8 +155,13 @@ async def test_whole_answer_swallowing_the_text_in_a_comment_is_repaired() -> No
 
 
 async def test_whole_html_answer_translating_a_comment_and_a_script_string_is_kept() -> None:
-    # Measured on the production model: sent whole, an html text comes back with its comment
-    # text and the strings in its scripts translated, tags and code kept. That stays accepted.
+    """Measured on the production model: sent whole, an html text comes back with its comment
+    text and the strings in its scripts translated, tags and code kept. That stays accepted.
+    Proof D gives the script its source body: the one-word string "Hello" is not a sentence,
+    so it stays "Hello". The translated comment stays as the engine wrote it.
+
+    MUTATION: proof D off (return [done.text] in place of fix_scripts) -> observed red.
+    """
     q = (
         "<p>Hello world.</p> <!-- checked daily --> "
         '<script>var t = "Hello";</script> <p>The weather is fine.</p>'
@@ -173,7 +178,8 @@ async def test_whole_html_answer_translating_a_comment_and_a_script_string_is_ke
     assert fake.units == [q]  # one engine call
     assert res.stats.repairs == 0
     assert res.fallback is None
-    assert res.translated == answer
+    assert res.translated == answer.replace('"Tere"', '"Hello"')
+    assert "<!-- iga paev kontrollitud -->" in res.translated
     assert res.stats.failed_checks == {}
 
 
@@ -495,6 +501,56 @@ async def test_whole_html_answer_changing_the_lang_attribute_passes_in_one_call(
     assert res.fallback is None
     assert res.stats.failed_checks == {}
     assert res.translated == answer
+
+
+# --- proof D: a short html answer keeps the code of its scripts -----------------------------
+
+
+async def test_whole_html_answer_keeps_script_code_and_takes_script_sentences() -> None:
+    """Proof D: the one-word string stays the source string; the sentence is taken.
+
+    MUTATION: proof D off (return [done.text] in place of fix_scripts) -> observed red.
+    """
+    q = (
+        '<p>Choose a tool.</p><script>var n = "Remove"; '
+        'function f() { alert("Item removed from the list."); }</script>'
+    )
+    answer = (
+        '<p>Vali tööriist.</p><script>var n = "Eemalda"; '
+        'function f() { alert("Kirje eemaldati loendist."); }</script>'
+    )
+    res, fake = await run(
+        q, fmt="html", engine=FakeEngine(reply=lambda u, p: Reply(content=answer))
+    )
+    assert res.translated == (
+        '<p>Vali tööriist.</p><script>var n = "Remove"; '
+        'function f() { alert("Kirje eemaldati loendist."); }</script>'
+    )
+    assert len(fake.units) == 1 and res.fallback is None and res.stats.failed_checks == {}
+
+
+async def test_whole_html_answer_with_changed_script_code_gets_the_source_script() -> None:
+    """The answer renames the function f to g: the code is not the code of the source, so the
+    script of the result is the script of q. The text outside the script stays translated.
+
+    MUTATION: proof D off (return [done.text] in place of fix_scripts) -> observed red.
+    """
+    q = (
+        '<p>Choose a tool.</p><script>var n = "Remove"; '
+        'function f() { alert("Item removed from the list."); }</script>'
+    )
+    answer = (
+        '<p>Vali tööriist.</p><script>var n = "Eemalda"; '
+        'function g() { alert("Kirje eemaldati loendist."); }</script>'
+    )
+    res, fake = await run(
+        q, fmt="html", engine=FakeEngine(reply=lambda u, p: Reply(content=answer))
+    )
+    assert res.translated == (
+        '<p>Vali tööriist.</p><script>var n = "Remove"; '
+        'function f() { alert("Item removed from the list."); }</script>'
+    )
+    assert len(fake.units) == 1 and res.fallback is None and res.stats.failed_checks == {}
 
 
 def _add_closers(text: str) -> str:

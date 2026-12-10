@@ -70,3 +70,21 @@ async def test_on_with_passing_answer_equals_off(
     assert off_engine.tokenize_calls == 0
     assert off_engine.models_calls == 0
     assert on == off  # status, streamed flag and body bytes
+
+
+async def test_short_html_with_a_script_sends_the_request_of_the_split_off_path() -> None:
+    # Proof D runs on the answer only: a short html text with a script is still sent whole,
+    # in the same one chat request as with the split off.
+    payload = {
+        "q": '<p title="Hint here">Hi <b>there</b></p><script>var s = "Please wait.";</script>',
+        "source": "en",
+        "target": "de",
+        "format": "html",
+    }
+    on, off = FakeEngine(max_model_len=32768), FakeEngine(max_model_len=32768)
+    await post_translate(Config(llm_url="http://e", llm_model="m"), on, payload)
+    await post_translate(
+        Config(llm_url="http://e", llm_model="m", split_enabled=False), off, payload
+    )
+    assert [json.dumps(c) for c in on.chats] == [json.dumps(c) for c in off.chats]
+    assert len(on.chats) == 1

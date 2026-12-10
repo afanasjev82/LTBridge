@@ -45,6 +45,7 @@ from ..core.html_cut import cut_html, halve_html, html_text_runs, repair_html, s
 from ..core.html_tree import has_tags
 from ..core.languages import DetectionResult, Language, get_language_by_code
 from ..core.prompt import Prompt, PromptBuilder
+from ..core.script_text import fix_scripts
 from ..core.segments import (
     KIND_HTML,
     KIND_RUN,
@@ -580,7 +581,13 @@ class _Run:
                 failed = (*failed, CHECK_CUT)
             if not failed:
                 self.passed = True
-                return [done.text if whole else render_answer(segment, done.text)]
+                if not whole:
+                    return [render_answer(segment, done.text)]
+                if self.job.fmt == "html" and not self.structure:
+                    # Proof D: each script keeps the code of its source; only the proven
+                    # strings of the answer are taken.
+                    return [fix_scripts(self.job.q, done.text)]
+                return [done.text]
             self.failed_checks.update(failed)
             if (
                 CHECK_CUT in failed
