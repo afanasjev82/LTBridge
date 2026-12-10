@@ -24,6 +24,7 @@ SPLIT_FIELDS = [
 
 
 def test_split_fields_defaults_and_order() -> None:
+    """MUTATION: Config.html_texts default True -> False -> observed red."""
     c = Config(llm_url="u")
     assert (
         c.split_enabled,
@@ -41,6 +42,8 @@ def test_split_fields_defaults_and_order() -> None:
 def test_the_html_texts_variable_set_to_zero_turns_the_setting_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """MUTATION: from_env reads html_texts from LTBRIDGE_SPLIT -> observed red.
+    MUTATION: the --html-texts default is True, not split_flag(...) -> observed red."""
     monkeypatch.setenv("LTBRIDGE_LLM_URL", "u")
     monkeypatch.setenv("LTBRIDGE_HTML_TEXTS", "0")
     assert Config.from_env().html_texts is False
@@ -57,6 +60,8 @@ def test_an_unset_html_texts_variable_gives_on(monkeypatch: pytest.MonkeyPatch) 
 def test_an_unknown_html_texts_value_gives_on_with_one_warning(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """MUTATION: from_env reads html_texts from LTBRIDGE_SPLIT -> observed red.
+    MUTATION: the --html-texts default is True, not split_flag(...) -> observed red."""
     monkeypatch.setenv("LTBRIDGE_LLM_URL", "u")
     monkeypatch.setenv("LTBRIDGE_HTML_TEXTS", "maybe")
     for read in (
@@ -72,6 +77,7 @@ def test_an_unknown_html_texts_value_gives_on_with_one_warning(
 
 
 def test_the_html_texts_flags_override_the_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MUTATION: --html-texts uses action="store_true" (no --no-html-texts) -> observed red."""
     monkeypatch.delenv("LTBRIDGE_HTML_TEXTS", raising=False)
     args = _build_parser().parse_args(["--llm-url", "u", "--no-html-texts"])
     assert args.html_texts is False
@@ -273,6 +279,7 @@ def clean_ltbridge_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.mark.usefixtures("clean_ltbridge_env")
 def test_export_env_round_trips_through_from_env() -> None:
+    """MUTATION: _export_env does not write LTBRIDGE_HTML_TEXTS -> observed red."""
     c = Config(
         llm_url="u",
         llm_model="m",
@@ -292,6 +299,8 @@ def test_export_env_round_trips_through_from_env() -> None:
 
 @pytest.mark.usefixtures("clean_ltbridge_env")
 def test_export_env_resolved_model_fills_empty_model() -> None:
+    """MUTATION: _export_env does not write LTBRIDGE_HTML_TEXTS -> observed red.
+    MUTATION: Config.html_texts default True -> False -> observed red."""
     _export_env(Config(llm_url="u"), "resolved")
     assert Config.from_env().llm_model == "resolved"
     assert os.environ["LTBRIDGE_SPLIT"] == "1"

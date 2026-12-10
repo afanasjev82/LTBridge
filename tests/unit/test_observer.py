@@ -82,6 +82,7 @@ def test_publish_logs_one_info_line_with_counts_only(caplog: pytest.LogCaptureFi
 def test_the_log_line_shows_kept_over_all_optional_pieces_before_q_chars(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """MUTATION: publish passes attr_texts before attr_kept (all/kept) -> observed red."""
     caplog.set_level(logging.INFO, logger="ltbridge.split")
     stats = _stats(
         calls=4,
@@ -114,6 +115,8 @@ def test_the_optional_piece_counts_default_to_zero() -> None:
 
 
 def test_the_prometheus_observer_adds_the_optional_piece_counts() -> None:
+    """MUTATION: on_translate does not add script_kept -> observed red.
+    MUTATION: optional_kept_chars counter adds attr_texts -> observed red."""
     registry = CollectorRegistry()
     observer = PrometheusTranslateObserver(registry)
     observer.on_translate(

@@ -202,8 +202,9 @@ def _build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=split_flag("LTBRIDGE_HTML_TEXTS"),
         help=(
-            "On long HTML, also translate the text attributes (alt, title, placeholder, ...) "
-            "and the sentence-like strings of scripts; a piece that fails keeps its source "
+            "On HTML that is cut (a long text, or the repair of a failed short answer), also "
+            "translate the text attributes (alt, title, placeholder, ...) and the "
+            "sentence-like strings of scripts; a piece that fails keeps its source "
             "text and is not marked. --no-html-texts = copy them as v0.2.1 does. Also "
             "LTBRIDGE_HTML_TEXTS: off only for 0/false/off/no, anything else is on "
             "(default: on)"

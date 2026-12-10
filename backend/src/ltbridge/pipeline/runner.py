@@ -281,7 +281,7 @@ class _Run:
         self.engine_failures = 0
         self.failed_checks: Counter[str] = Counter()
         #: Optional pieces (v0.3.0): qualifying attribute values and scripts, the kept ones
-        #: (result = source text) and their characters. Never part of ``passed``.
+        #: (result = source text) and their characters. They never change ``passed``.
         self.attr_texts = 0
         self.attr_kept = 0
         self.script_texts = 0
