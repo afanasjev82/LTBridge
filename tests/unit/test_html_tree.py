@@ -309,6 +309,45 @@ def test_raw_element_closes_only_on_its_exact_name() -> None:
     ]
 
 
+def test_raw_bounds_give_the_body_of_a_script_whose_attribute_holds_a_closer() -> None:
+    text = '<script a="</script>">x</script>'
+    (tok,) = h.tokenize_html(text)
+    bounds = h.raw_bounds(text, tok)
+    assert bounds is not None
+    assert text[bounds[0] : bounds[1]] == "x"
+    assert text[tok.start : bounds[0]] == '<script a="</script>">'
+
+
+def test_raw_bounds_skip_a_closer_that_does_not_close_and_read_an_empty_body() -> None:
+    text = "<STYLE>a</style-x>b</style >c<style></style>"
+    tokens = h.tokenize_html(text)
+    assert [h.raw_bounds(text, t) for t in tokens] == [(7, 19), None, (36, 36)]
+
+
+def test_raw_bounds_pass_a_closer_whose_tag_meets_a_lt_before_its_gt() -> None:
+    """MUTATION: raw_bounds takes the first closer without the _tag_end test -> observed red."""
+    text = "<style>a</style <b>c</style>"
+    (tok,) = h.tokenize_html(text)
+    bounds = h.raw_bounds(text, tok)
+    assert bounds is not None
+    assert text[bounds[0] : bounds[1]] == "a</style <b>c"
+
+
+def test_raw_bounds_are_none_for_every_token_that_is_not_a_raw_element() -> None:
+    """MUTATION: raw_bounds gives a body for every token that is not text -> observed red."""
+    text = "<p a=1>x</p><!-- c --><br/><!DOCTYPE html>"
+    assert [h.raw_bounds(text, t) for t in h.tokenize_html(text)] == [None] * 6
+
+
+def test_browser_name_is_public_and_reads_up_to_whitespace_slash_or_gt() -> None:
+    text = "<Details_ a=1></P ><br/>"
+    assert [h.browser_name(text, t) for t in h.tokenize_html(text)] == [
+        "details_",
+        "p ",
+        "br",
+    ]
+
+
 @pytest.mark.parametrize(
     ("tag", "self_closing"),
     [

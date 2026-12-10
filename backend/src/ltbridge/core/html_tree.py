@@ -385,19 +385,43 @@ _ASCII_LOWER = str.maketrans(
 )
 
 
-def _browser_name(text: str, tok: Token) -> str:
+def browser_name(text: str, tok: Token) -> str:
     """The tag name a browser reads for the start or end tag ``tok``: the characters after
     ``<`` or ``</`` up to the first tab, line feed, form feed, carriage return, space, ``/`` or
-    ``>``, with ASCII letters lower-cased (other letters keep their case)."""
+    ``>``, with ASCII letters lower-cased (other letters keep their case). For an opaque
+    ``script``/``style`` token it reads the name of its start tag."""
     pos = tok.start + (2 if tok.kind == "end" else 1)
     m = _BROWSER_NAME_END.search(text, pos, tok.end)
     end = m.start() if m else tok.end
     return text[pos:end].translate(_ASCII_LOWER)
 
 
+def raw_bounds(text: str, tok: Token) -> tuple[int, int] | None:
+    """``(index after the > of the start tag, index of the < of the closer)`` of the opaque
+    ``script``/``style`` token ``tok``: the bounds of its body. None for every other token.
+
+    The closer is the first match of the element's closing tag after the start tag whose
+    :func:`_tag_end` is not -1, the test of :meth:`_Finder.raw_close` that ended the token.
+    """
+    if tok.kind != "opaque" or tok.name not in RAW_TAGS:
+        return None
+    m = _TAG_NAME.match(text, tok.start + 1)
+    if m is None:  # pragma: no cover - the tokenizer read a tag name here
+        return None
+    gt, _ = _tag_end(text, m.end())
+    body = gt + 1
+    pattern = _RAW_CLOSE[tok.name]
+    at = body
+    while (close := pattern.search(text, at, tok.end)) is not None:
+        if _tag_end(text, close.end())[0] != -1:
+            return body, close.start()
+        at = close.start() + 1
+    return None  # pragma: no cover - the tokenizer found this closer
+
+
 def tag_counts(text: str) -> tuple[Counter[str], Counter[str]]:
     """``(start tags, end tags)`` of ``text``: the tokens of :func:`tokenize_html` of ``kind``
-    ``"start"`` and ``"end"``, each counted under its browser name (:func:`_browser_name`).
+    ``"start"`` and ``"end"``, each counted under its browser name (:func:`browser_name`).
     Opaque tokens are not counted, and unterminated markup is text.
 
     The browser name, not the tokenizer's ``name``: the tokenizer ends a name at the first
@@ -416,7 +440,7 @@ def tag_counts(text: str) -> tuple[Counter[str], Counter[str]]:
     for tok in tokenize_html(text):
         if tok.kind not in ("start", "end"):
             continue
-        name = _browser_name(text, tok)
+        name = browser_name(text, tok)
         if name in VOID_TAGS:
             continue
         if tok.kind == "start":
