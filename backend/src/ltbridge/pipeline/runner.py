@@ -27,6 +27,7 @@ from ..core.checks import (
     CHECK_CUT,
     CHECK_HIDDEN,
     CHECK_JOIN,
+    CHECK_TAGS,
     CheckRules,
     check_answer,
     check_structure,
@@ -739,14 +740,30 @@ class _Run:
                 # engine decoded from its references): what is left cannot be checked, so
                 # the answer counts as cut off.
                 failed = (*failed, CHECK_CUT)
+            if not failed and whole and self.job.fmt == "html" and not self.structure:
+                # Proof D: each script pairs with a source script by its start tag and keeps
+                # the code of its source; only the proven strings of the answer are taken
+                # (with script texts on). Scripts that do not pair, a fixed answer that fails
+                # the checks, or an error here count as a failed tags check (ruling 11, 20).
+                fixed: str | None
+                try:
+                    fixed = fix_scripts(
+                        self.job.q,
+                        done.text,
+                        texts=config.html_script_texts and config.html_texts,
+                    )
+                except Exception as exc:  # noqa: BLE001 - a script fix fails the answer, not the request
+                    _log.warning("script fix failed: %s", type(exc).__name__)
+                    fixed = None
+                if fixed is None or check_answer(text, fixed, done.finish_reason, rules):
+                    failed = (CHECK_TAGS,)
+                else:
+                    self.passed = True
+                    return [fixed]
             if not failed:
                 self.passed = True
                 if not whole:
                     return [render_answer(segment, done.text)]
-                if self.job.fmt == "html" and not self.structure:
-                    # Proof D: each script keeps the code of its source; only the proven
-                    # strings of the answer are taken.
-                    return [fix_scripts(self.job.q, done.text)]
                 return [done.text]
             self.failed_checks.update(failed)
             if (

@@ -23,13 +23,16 @@ are generated here; none is client text.
 
 from __future__ import annotations
 
+import logging
 import random
 import re
 import string
 from typing import Any
 
 import pytest
+from ltbridge.config import Config
 from ltbridge.core import html_tree
+from ltbridge.pipeline import runner
 from ltbridge.pipeline.runner import RunResult
 
 from tests.unit.fake_engine import FakeEngine, Reply, fake_translate, run
@@ -507,9 +510,12 @@ async def test_whole_html_answer_changing_the_lang_attribute_passes_in_one_call(
 
 
 async def test_whole_html_answer_keeps_script_code_and_takes_script_sentences() -> None:
-    """Proof D: the one-word string stays the source string; the sentence is taken.
+    """Proof D with script texts on: the one-word string stays the source string; the
+    sentence is taken. With the default (script texts off) the script keeps its source body.
 
     MUTATION: proof D off (return [done.text] in place of fix_scripts) -> observed red.
+    MUTATION: fix_scripts gets texts=config.html_texts (the script switch not read) ->
+    observed red.
     """
     q = (
         '<p>Choose a tool.</p><script>var n = "Remove"; '
@@ -519,14 +525,106 @@ async def test_whole_html_answer_keeps_script_code_and_takes_script_sentences() 
         '<p>Vali tööriist.</p><script>var n = "Eemalda"; '
         'function f() { alert("Kirje eemaldati loendist."); }</script>'
     )
+    on = Config(llm_url="http://e", llm_model="m", html_script_texts=True)
     res, fake = await run(
-        q, fmt="html", engine=FakeEngine(reply=lambda u, p: Reply(content=answer))
+        q, fmt="html", config=on, engine=FakeEngine(reply=lambda u, p: Reply(content=answer))
     )
     assert res.translated == (
         '<p>Vali tööriist.</p><script>var n = "Remove"; '
         'function f() { alert("Kirje eemaldati loendist."); }</script>'
     )
     assert len(fake.units) == 1 and res.fallback is None and res.stats.failed_checks == {}
+    res, fake = await run(
+        q, fmt="html", engine=FakeEngine(reply=lambda u, p: Reply(content=answer))
+    )
+    assert res.translated == (
+        '<p>Vali tööriist.</p><script>var n = "Remove"; '
+        'function f() { alert("Item removed from the list."); }</script>'
+    )
+    assert len(fake.units) == 1 and res.fallback is None and res.stats.failed_checks == {}
+
+
+async def test_script_texts_need_the_html_texts_switch_too() -> None:
+    """MUTATION: fix_scripts gets texts=config.html_script_texts (html_texts not read) ->
+    observed red."""
+    q = '<p>Choose a tool.</p><script>alert("Item removed from the list.");</script>'
+    answer = '<p>Vali tööriist.</p><script>alert("Kirje eemaldati loendist.");</script>'
+    off = Config(llm_url="http://e", llm_model="m", html_texts=False, html_script_texts=True)
+    res, _ = await run(
+        q, fmt="html", config=off, engine=FakeEngine(reply=lambda u, p: Reply(content=answer))
+    )
+    assert res.translated == (
+        '<p>Vali tööriist.</p><script>alert("Item removed from the list.");</script>'
+    )
+
+
+async def test_whole_html_answer_that_swaps_two_scripts_keeps_each_script_in_place() -> None:
+    """Scripts F1 reproducer 1 through the runner: two scripts with equal start tags change
+    places with the words around them. Each answer script pairs with the source script of
+    equal body, so each keeps its own code.
+
+    MUTATION: fix_scripts pairs by position -> observed red.
+    """
+    q = "<p>Write to <script>mail('sales')</script> or call <script>phone('office')</script> today.</p>"
+    answer = (
+        "<p>Llame hoy al <script>phone('office')</script> o escriba a "
+        "<script>mail('sales')</script>.</p>"
+    )
+    res, fake = await run(
+        q, fmt="html", engine=FakeEngine(reply=lambda u, p: Reply(content=answer))
+    )
+    assert res.translated == answer
+    assert len(fake.units) == 1 and res.fallback is None and res.stats.failed_checks == {}
+
+
+async def test_whole_html_answer_whose_scripts_do_not_pair_fails_the_tags_check() -> None:
+    """Ruling 11: two scripts of one start tag whose answer code both changed do not pair;
+    the answer fails the tags check and the runner repairs, as for a failed proof C. The
+    result never holds the changed code.
+
+    MUTATION: fix_scripts pairs the leftovers of a group by position -> observed red.
+    MUTATION: a None from fix_scripts serves done.text -> observed red.
+    """
+    q = (
+        "<p>Write to us today.</p><script>mail('sales');</script>"
+        "<p>Or call us now.</p><script>phone('office');</script>"
+    )
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if unit == q:
+            return Reply(
+                content="<p>Kirjuta meile.</p><script>post('müük');</script>"
+                "<p>Või helista.</p><script>call('kontor');</script>"
+            )
+        return Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert fake.units[0] == q and len(fake.units) > 1
+    assert "mail('sales');" in res.translated and "phone('office');" in res.translated
+    assert "post(" not in res.translated and "call(" not in res.translated
+    assert res.stats.failed_checks["tags"] >= 1
+
+
+async def test_an_error_in_the_script_fix_fails_the_tags_check_with_one_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Ruling 20: an exception in fix_scripts counts as a failed tags check; the WARNING names
+    the exception type only.
+
+    MUTATION: the exception of fix_scripts is not caught -> observed red.
+    MUTATION: a None from fix_scripts serves done.text -> observed red.
+    """
+    q = '<p>Choose a tool.</p><script>alert("Item removed from the list.");</script>'
+
+    def broken(source: str, answer: str, *, texts: bool) -> str | None:
+        raise ValueError("secret text of the page")
+
+    monkeypatch.setattr(runner, "fix_scripts", broken)
+    with caplog.at_level(logging.WARNING, logger="ltbridge.split"):
+        res, fake = await run(q, fmt="html")
+    assert res.stats.failed_checks["tags"] >= 1 and len(fake.units) > 1
+    lines = [r.getMessage() for r in caplog.records if "script fix" in r.getMessage()]
+    assert lines and all("ValueError" in m and "secret" not in m for m in lines)
 
 
 async def test_whole_html_answer_with_changed_script_code_gets_the_source_script() -> None:
