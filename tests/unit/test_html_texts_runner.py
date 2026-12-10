@@ -1,9 +1,11 @@
-"""The optional phase of the split runner: text attributes of copied tags (``html_texts``).
+"""The optional phase of the split runner: text attributes of copied tags and script bodies
+(``html_texts``).
 
 Every test runs :func:`ltbridge.pipeline.runner.run_translation` against the per-unit
 :class:`~tests.unit.fake_engine.FakeEngine` (``max_model_len`` 8192) with ``format=html`` on
 texts long enough to be cut, so that tags are copied. An optional request is told by its unit:
-a batch is the attribute values of the page, one value on each line. Every text is synthetic.
+a batch is the attribute values of the page, one value on each line; a script piece is the
+body of a script without its edge whitespace. Every text is synthetic.
 """
 
 from __future__ import annotations
@@ -316,4 +318,135 @@ async def test_attribute_answer_that_breaks_the_join_is_taken_back(
     assert res.stats.attr_texts == 2
     assert res.stats.attr_kept == res.stats.attr_texts
     assert res.stats.optional_kept_chars == len(TITLE) + len(ALT)
+    assert "join" not in res.stats.failed_checks
+
+
+# --- script pieces --------------------------------------------------------------------------------
+
+SCRIPT_BODY = '\n  var n = "Remove";\n  function f() { alert("Item removed from the list."); }\n'
+SCRIPT = f"<script>{SCRIPT_BODY}</script>"
+SCRIPT_ANSWER = 'var n = "Eemalda";\n  function f() { alert("Element eemaldati nimekirjast."); }'
+JSON_LD = (
+    '{"@type": "Product", "url": "https://example.com/drill", '
+    '"description": "A strong drill for wood and metal."}'
+)
+
+
+def script_page(*scripts: str) -> str:
+    """Visible text that is cut, with ``scripts`` between two runs of paragraphs."""
+    return f"{paragraphs(20, 18)}\n{chr(10).join(scripts)}\n{paragraphs(21, 18)}"
+
+
+def script_reply(answer: str, finish_reason: str | None = "stop") -> Replier:
+    """``answer`` for the script piece of :data:`SCRIPT`, the fake translation for the rest."""
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if unit == SCRIPT_BODY.strip():
+            return Reply(content=answer, finish_reason=finish_reason)
+        return Reply()
+
+    return reply
+
+
+async def test_script_sentences_of_a_cut_page_are_translated_and_its_code_is_kept() -> None:
+    """MUTATION: d.body = done.text.strip() in place of merge_script -> observed red."""
+    res, fake = await run_html(script_page(SCRIPT), reply=script_reply(SCRIPT_ANSWER))
+    assert res.stats.units_cut > 1
+    assert fake.units[-1] == SCRIPT_BODY.strip()
+    assert fake.chats[-1]["messages"][0]["content"] == _TEXT_SYSTEM
+    expected = SCRIPT.replace("Item removed from the list.", "Element eemaldati nimekirjast.")
+    assert '"Remove"' in expected
+    assert expected in res.translated
+    assert res.fallback is None and res.untranslated_chars == 0
+    assert res.stats.script_texts == 1 and res.stats.script_kept == 0
+    assert res.stats.optional_kept_chars == 0
+
+
+async def test_script_answer_with_changed_code_keeps_the_source_script() -> None:
+    """MUTATION: d.body = done.text.strip() in place of merge_script -> observed red."""
+    changed = SCRIPT_ANSWER.replace("function f()", "function g()")
+    res, fake = await run_html(script_page(SCRIPT), reply=script_reply(changed))
+    assert SCRIPT_BODY.strip() in fake.units
+    assert SCRIPT in res.translated
+    assert res.fallback is None and res.untranslated_chars == 0
+    assert res.stats.script_texts == 1 and res.stats.script_kept == 1
+    assert res.stats.optional_kept_chars == len(SCRIPT_BODY)
+
+
+async def test_script_answer_cut_at_the_output_limit_keeps_the_source_script() -> None:
+    """MUTATION: the finish_reason test of the script answer off -> observed red."""
+    res, fake = await run_html(script_page(SCRIPT), reply=script_reply(SCRIPT_ANSWER, "length"))
+    assert SCRIPT_BODY.strip() in fake.units
+    assert SCRIPT in res.translated
+    assert res.fallback is None and res.untranslated_chars == 0
+    assert res.stats.script_texts == 1 and res.stats.script_kept == 1
+
+
+async def test_json_ld_description_is_translated_and_its_type_and_url_are_kept() -> None:
+    """MUTATION: d.body = done.text.strip() in place of merge_script -> observed red."""
+    script = f'<script type="application/ld+json">\n{JSON_LD}\n</script>'
+    res, fake = await run_html(script_page(script))
+    assert JSON_LD in fake.units
+    description = "A strong drill for wood and metal."
+    translated = JSON_LD.replace(description, fake_translate(description))
+    assert translated != JSON_LD
+    assert f'<script type="application/ld+json">\n{translated}\n</script>' in res.translated
+    assert res.fallback is None
+    assert res.stats.script_texts == 1 and res.stats.script_kept == 0
+
+
+async def test_template_and_importmap_scripts_are_never_sent() -> None:
+    """MUTATION: _script_slot takes a script of any type as "js" -> observed red."""
+    template = '<script type="text/template"><p>Hello there, dear friend.</p></script>'
+    importmap = '<script type="importmap">{"imports": {"app": "/app.js"}}</script>'
+    res, fake = await run_html(script_page(template, importmap))
+    assert all("Hello there" not in u and "imports" not in u for u in fake.units)
+    assert template in res.translated and importmap in res.translated
+    assert res.stats.script_texts == 0 and res.stats.script_kept == 0
+    assert res.fallback is None
+
+
+async def test_a_script_larger_than_the_prompt_share_is_never_sent() -> None:
+    """MUTATION: the fits_by_bytes test of _optional_call off -> observed red."""
+    body = "\n".join(f'alert("Item number {i} was removed from the list.");' for i in range(800))
+    script = f"<script>{body}</script>"
+    res, fake = await run_html(script_page(script))
+    assert len(body.encode()) > 8192
+    assert all("alert(" not in u for u in fake.units)
+    assert script in res.translated
+    assert res.fallback is None and res.untranslated_chars == 0
+    assert res.stats.script_texts == 1 and res.stats.script_kept == 1
+    assert res.stats.optional_kept_chars == len(body)
+
+
+async def test_no_request_holds_a_script_tag() -> None:
+    json_ld = f'<script type="application/ld+json">{JSON_LD}</script>'
+    writes = "<script>document.write('<p>Hello there.</p>');</script>"
+    res, fake = await run_html(script_page(SCRIPT, json_ld, writes))
+    assert res.stats.script_texts == 3
+    assert len(fake.units) > 3
+    assert all("<script" not in u and "</script" not in u for u in fake.units)
+    assert res.fallback is None
+
+
+async def test_script_answer_that_breaks_the_join_is_taken_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page whose only optional piece is a script: the safety net of the join applies to it.
+
+    MUTATION: the take-back test of execute looks at the attribute values only -> observed red.
+    """
+    q = script_page(SCRIPT)
+
+    def broken(self: optional.Deferred) -> str:
+        return _START_TAG.sub("", self.source, count=1)
+
+    off, _ = await run_html(q, html_texts=False)
+    monkeypatch.setattr(optional.Deferred, "render", broken)
+    res, fake = await run_html(q, reply=script_reply(SCRIPT_ANSWER))
+    assert SCRIPT_BODY.strip() in fake.units
+    assert res.translated == off.translated
+    assert res.fallback is None
+    assert res.stats.script_texts == res.stats.script_kept == 1
+    assert res.stats.optional_kept_chars == len(SCRIPT_BODY)
     assert "join" not in res.stats.failed_checks
