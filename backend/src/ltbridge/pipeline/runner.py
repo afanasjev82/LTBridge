@@ -5,6 +5,16 @@ whole or cut into units (5.3), checks every answer (5.4), repairs or fills a fai
 joins the parts in the order of ``q`` (5.6), within the request's limits (5.5: parallel
 calls, call limit, engine-failure stop, deadline). It never imports Litestar:
 ``ltbridge.server`` calls it from the ``/translate`` handler.
+
+The optional phase (``html_texts``, design 10.23) runs for an ``html`` request that is cut. It
+starts after all visible text, only when no visible unit was filled and the join of the
+visible text passes. It sends the text attributes of the copied tags (and, with
+``html_script_texts``, the copied scripts that hold a string that can be taken) as plain-text
+requests, for at most :data:`OPTIONAL_PHASE_S` seconds and never past the request deadline.
+An optional piece never fails the request and never writes a failure counter: after a refused
+answer, an engine failure, the call limit, the time limit or an exception, it keeps its source
+text. When the join check fails with the optional answers in place, the source text goes back
+into each optional piece (the take-back, design 10.24).
 """
 
 from __future__ import annotations
@@ -561,7 +571,10 @@ class _Run:
 
     def _keep_optional(self, parts: Sequence[str | Deferred], *, kept_all: bool) -> None:
         """Count the unique attribute values and the scripts whose result is their source
-        text (all of them with ``kept_all``) and their characters (a script: its body)."""
+        text (all of them with ``kept_all``) and their characters (a script: its body).
+
+        It changes no part, in spite of its name: it only sets ``attr_kept``, ``script_kept``
+        and ``optional_kept_chars`` (CT-20)."""
         kept: dict[str, None] = {}
         kept_bodies: list[str] = []
         for p in parts:

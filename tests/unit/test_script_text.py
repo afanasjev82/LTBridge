@@ -3,8 +3,10 @@
 ``merge_script`` builds a script from its source and takes from the answer only the strings
 that are proven safe: the two frames (the text with the content of each string and comment
 replaced by a marker) must be equal, and each taken string must be sentence-like in the source,
-free of markup in the answer, and not a key. ``fix_scripts`` applies the merge to each
-JavaScript or JSON script of an HTML answer, paired by position with the source.
+free of markup in the answer, and not a key. ``fix_scripts`` pairs the scripts of an HTML
+answer with the source scripts by the proof C key of their start tags, then by equal body and
+equal frame (ruling 11, not by position), and applies the merge to each JavaScript or JSON
+script when script texts are on.
 All texts are synthetic.
 """
 
@@ -14,6 +16,7 @@ import re
 
 import pytest
 from ltbridge.core.script_text import (
+    _LINE_ENDS,
     fix_scripts,
     frame,
     merge_script,
@@ -656,8 +659,8 @@ _F1_ROWS = [
 def test_fix_scripts_pairs_moved_scripts_by_proof_and_not_by_position(
     source: str, answer: str, texts: bool
 ) -> None:
-    """Scripts F1, LS-01, CT-1: an answer that moves its scripts keeps each script with its
-    own body; a JSON block is never written under a JavaScript start tag.
+    """Scripts F1, LS-01, CT-1, design F1: an answer that moves its scripts keeps each script
+    with its own body; a JSON block is never written under a JavaScript start tag.
 
     MUTATION: fix_scripts pairs by position -> observed red."""
     assert fix_scripts(source, answer, texts=texts) == answer
@@ -884,3 +887,30 @@ def test_the_frame_replaces_string_and_comment_contents_by_one_marker() -> None:
     assert got is not None
     assert re.fullmatch(r"a\('(.)'\); //(.)\nb\(\"(.)\"\); /\*(.)\*/ c\(`(.)`\);", got)
     assert len(set(got) - set("a('); //\nb(\"); /**/ c(`);")) == 1
+
+
+@pytest.mark.parametrize(
+    "line_end", ["\n", "\r", "\u2028", "\u2029"], ids=["LF", "CR", "U+2028", "U+2029"]
+)
+def test_a_line_comment_and_a_regular_expression_end_at_u2028_and_u2029(line_end: str) -> None:
+    """CT-15: JavaScript ends a line at LF, CR, U+2028 (LINE SEPARATOR) and U+2029 (PARAGRAPH
+    SEPARATOR). The source file writes the two code points as escapes, so an editor cannot drop
+    them with no visible change; this test fails when one of them is missing.
+
+    MUTATION: U+2028 removed from _LINE_ENDS -> observed red (the U+2028 row).
+    """
+    src = f'// a note{line_end}alert("Please try again now.");'
+    ans = f'// a note{line_end}alert("Palun proovi uuesti kohe.");'
+    assert frame(src) == f'//\x00{line_end}alert("\x00");'
+    assert merge_script(src, ans, "js") == ans
+    assert frame(f'x = /a/{line_end}alert("Please try again now.");') == (
+        f'x = /a/{line_end}alert("\x00");'
+    )
+
+
+def test_the_line_ends_of_the_reader_are_lf_cr_u2028_and_u2029() -> None:
+    """CT-15: the value of ``_LINE_ENDS`` holds U+2028 and U+2029, named by their code points.
+
+    MUTATION: U+2028 removed from _LINE_ENDS -> observed red.
+    """
+    assert [hex(ord(ch)) for ch in _LINE_ENDS] == ["0xa", "0xd", "0x2028", "0x2029"]

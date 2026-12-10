@@ -44,8 +44,8 @@ from dataclasses import dataclass
 
 from ltbridge.core.html_attrs import TagEntry, attr_value, tag_attrs, tag_entry
 from ltbridge.core.html_tree import (
-    _ASCII_LOWER,
-    _HTML_SPACE,
+    _ASCII_LOWER,  # private names of html_tree, as in html_attrs (CT-20): the ASCII
+    _HTML_SPACE,  # lower-case table and the HTML whitespace of the tokenizer
     Token,
     browser_name,
     raw_bounds,
@@ -83,7 +83,7 @@ _END_MARKS = ".!?…"
 #: The marker that replaces the content of a string or comment in a frame.
 _MARK = "\x00"
 #: Characters that end a line comment and a regular-expression literal.
-_LINE_ENDS = "\n\r  "
+_LINE_ENDS = "\n\r\u2028\u2029"
 #: Words after which a ``/`` starts a regular-expression literal.
 _REGEX_WORDS: frozenset[str] = frozenset(
     {
@@ -379,7 +379,9 @@ def _frame(text: str, slots: list[_Slot]) -> str:
 
 
 def frame(text: str) -> str | None:
-    """The frame of the script ``text``; None when it is not read (see :func:`_slots`)."""
+    """The frame of the script ``text``; None when it is not read (see :func:`_slots`).
+
+    :func:`fix_scripts` pairs scripts by their frames; the tests read frames directly."""
     slots = _slots(text)
     return None if slots is None else _frame(text, slots)
 
