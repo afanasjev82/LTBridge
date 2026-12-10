@@ -40,6 +40,10 @@ class Reply:
     delay_s: float = 0.0
     exc: Exception | None = None
     prompt_tokens: int | None = None
+    #: Sent as ``usage.completion_tokens`` only when set.
+    completion_tokens: int | None = None
+    #: False: the answer has no ``usage`` object.
+    usage: bool = True
 
 
 def unit_text(payload: dict[str, Any]) -> str:
@@ -194,10 +198,14 @@ class FakeEngine:
         prompt_tokens = reply.prompt_tokens
         if prompt_tokens is None:
             prompt_tokens = token_count(_prompt_text(payload))
-        body = {
+        body: dict[str, Any] = {
             "choices": [{"message": {"content": content}, "finish_reason": reply.finish_reason}],
-            "usage": {"prompt_tokens": prompt_tokens},
         }
+        if reply.usage:
+            usage: dict[str, Any] = {"prompt_tokens": prompt_tokens}
+            if reply.completion_tokens is not None:
+                usage["completion_tokens"] = reply.completion_tokens
+            body["usage"] = usage
         return self._response("POST", url, 200, body)
 
 

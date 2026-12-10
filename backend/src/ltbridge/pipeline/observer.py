@@ -56,6 +56,10 @@ class TranslateStats:
         script_texts: scripts that qualify for a call.
         script_kept: of ``script_texts``, those whose result is their source text.
         optional_kept_chars: characters of the kept attribute values and scripts.
+        prompt_tokens: sum of the engine's prompt counts over every answer of the request
+            (refused answers included); None when no call gave an answer or one answer had
+            no prompt count or no output count.
+        completion_tokens: the same sum of the output counts; None in the same cases.
     """
 
     fmt: str
@@ -79,6 +83,8 @@ class TranslateStats:
     script_texts: int = 0
     script_kept: int = 0
     optional_kept_chars: int = 0
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
 
 
 class TranslateObserver(Protocol):
