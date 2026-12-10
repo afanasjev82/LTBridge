@@ -433,7 +433,7 @@ def test_tokenize_with_many_unclosed_raw_openers_is_fast(text: str) -> None:
     assert time.perf_counter() - t0 < 0.1
 
 
-# --- swallow_counts and visible_alnum (the hidden-text guard) --------------------------------
+# --- swallow_counts, tag_counts and visible_alnum (the hidden-text guard) --------------------
 
 
 @pytest.mark.parametrize(
@@ -446,19 +446,29 @@ def test_tokenize_with_many_unclosed_raw_openers_is_fast(text: str) -> None:
         ("<!-- c --> a <!-- c -->", {"<!--": 2, "-->": 2}),
         ("<!-->", {"<!--": 1}),
         # Any other declaration, and a processing instruction.
-        ("<!DOCTYPE html><p>x</p>", {"<!": 1}),
+        ("<!DOCTYPE html><p>x</p>", {"<!": 1, "</": 1}),
         ("<!doctype html>", {"<!": 1}),
         ("a <![CDATA[ x ]]> b", {"<!": 1}),
         ("a <!x y> b", {"<!": 1}),
         ("a <?x y ?> b", {"<?": 1}),
-        # "</" before a character that is not an ASCII letter and not ">", or at the end.
+        # Every "</" not followed by ">" and not a listed end tag, at the end included: a bogus
+        # comment and the end tag of any other element share one key.
         ("a </ b> c", {"</": 1}),
         ("a </П b", {"</": 1}),
         ("a </1>", {"</": 1}),
         ("a </", {"</": 1}),
         ("a </ſ b", {"</": 1}),  # not an ASCII letter, though it folds to "s"
         ("a </> b", {}),
-        ("a </b> c", {}),
+        ("a </b> c", {"</": 1}),
+        ("Choose red and</or blue.", {"</": 1}),
+        ("Выберите красный и</или синий.", {"</": 1}),
+        # A listed end tag needs what ends a tag name in a browser after its name.
+        ("</title_>", {"</": 1}),
+        ("</noscript->", {"</": 1}),
+        ("</title>", {"</title": 1}),
+        ("</title\t>", {"</title": 1}),
+        ("</title/>", {"</title": 1}),
+        ("a </script", {"</script": 1}),
         # Elements whose content is not shown, their end tags, any letter case.
         ("<script>x()</script>", {"<script": 1, "</script": 1}),
         ("<SCRIPT>x()</Script >", {"<script": 1, "</script": 1}),
@@ -475,7 +485,7 @@ def test_tokenize_with_many_unclosed_raw_openers_is_fast(text: str) -> None:
         ("<plaintext>a", {"<plaintext": 1}),
         ("<template>a</template>", {"<template": 1, "</template": 1}),
         # A longer name is another element; a letter or digit must not follow.
-        ("<scripts> <titles> <style1> </scriptx>", {}),
+        ("<scripts> <titles> <style1> </scriptx>", {"</": 1}),
         ("<ſcript>", {}),
         # Text that opens nothing, and ordinary tags.
         ("5 < 10 and 20 > 15", {}),
@@ -483,7 +493,8 @@ def test_tokenize_with_many_unclosed_raw_openers_is_fast(text: str) -> None:
         ("x<y", {}),
         ("< Back", {}),
         ("Back <", {}),
-        ("<p>a <b>b</b></p>", {}),
+        ("<p>a <b>b</b></p>", {"</": 2}),
+        ("<p>a <br> b</p>", {"</": 1}),
         ("", {}),
     ],
 )
@@ -497,7 +508,32 @@ def test_swallow_counts_reads_raw_text() -> None:
     loader = "<script>document.write('<script src=a.js><\\/script>')</script>"
     assert h.swallow_counts(loader) == {"<script": 2, "</script": 1}
     block = "<!--\n<div>Sale</div>\n<!-- end -->"
-    assert h.swallow_counts(block) == {"<!--": 2, "-->": 1}
+    assert h.swallow_counts(block) == {"<!--": 2, "-->": 1, "</": 1}
+
+
+@pytest.mark.parametrize(
+    ("text", "starts", "ends"),
+    [
+        ("<p>a <b>b</b></p>", {"p": 1, "b": 1}, {"p": 1, "b": 1}),
+        ("<details><summary>x</summary>", {"details": 1, "summary": 1}, {"summary": 1}),
+        ("a </svg> b", {}, {"svg": 1}),
+        ("<P>a</P>", {"p": 1}, {"p": 1}),
+        # The name as the tokenizer gives it: "-" is a name character, "_" is not.
+        ("</noscript->", {}, {"noscript-": 1}),
+        ("</title_>", {}, {"title": 1}),
+        # Void elements are not counted: they hold no content, so they cannot hide text.
+        ("a<br>b<br/><img src=x><hr></br>", {}, {}),
+        ("<p>a<br>b</p>", {"p": 1}, {"p": 1}),
+        # Opaque tokens and unterminated markup are not tags.
+        ("<!-- <p> --><script>x()</script><style>p{}</style>", {}, {}),
+        ("5 < 10 and 20 > 15", {}, {}),
+        ("a <b", {}, {}),
+        ("5 <zehn und 20> 15", {"zehn": 1}, {}),
+        ("", {}, {}),
+    ],
+)
+def test_tag_counts(text: str, starts: dict[str, int], ends: dict[str, int]) -> None:
+    assert h.tag_counts(text) == (starts, ends)
 
 
 @pytest.mark.parametrize(
