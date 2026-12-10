@@ -453,15 +453,17 @@ def test_an_escaped_quote_of_the_string_itself_is_taken() -> None:
 @pytest.mark.parametrize(
     "reply",
     [" ", ".", "\u00a0", "x", "x.", "Ok ja", "Palun\tproovi.", "Palun\x7fproovi.",
-     "Palun\u2028proovi."],
+     "Palun\u2028proovi.", "Palun\u2029proovi."],
 )  # fmt: skip
 def test_a_blank_short_or_control_answer_string_is_not_taken(reply: str) -> None:
     """Scripts F6, LS-12, ruling 15: two letters or more, one fifth of the source length or
-    more, no control character.
+    more, no control character. R-2, R-7 (re-review): one row for U+2028 and one for U+2029,
+    so that the loss of one code point from the set of _answer_ok makes a row red.
 
     MUTATION: the one-fifth rule removed -> observed red (row "Ok ja").
     MUTATION: the control character rule (below U+0020) removed -> observed red (row with a
-    tab)."""
+    tab).
+    MUTATION: U+2029 removed from the set of _answer_ok -> observed red (the U+2029 row)."""
     source = "alert('Are you sure you want to delete all items?');"
     assert merge_script(source, f"alert('{reply}');", "js") == source
 
