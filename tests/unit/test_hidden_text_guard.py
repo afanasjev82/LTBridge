@@ -10,8 +10,9 @@ stubbing a check. Three shapes used to return hidden text with no fallback mark:
 
 and the shapes a browser reads differently from the tokenizer: ``</`` before a character that
 is not an ASCII letter (a bogus comment to the next ``>``) and a self-closed ``<script/>``
-(script data to the end), and an answer that adds or drops a start tag or an end tag (rule T: a
-dropped ``</details>`` or an added ``<details>`` hides the rest of the page). "Stopped" means
+(script data to the end), and an answer that adds or drops a start tag, or drops or renames an
+end tag (rule T: a dropped ``</details>`` or an added ``<details>`` hides the rest of the page;
+an added end tag is allowed). "Stopped" means
 repaired to a result with nothing hidden, or returned with a fallback mark.
 
 ``fake_translate`` keeps the number of letters and digits, so with nothing hidden the result
@@ -22,6 +23,7 @@ are generated here; none is client text.
 from __future__ import annotations
 
 import random
+import re
 import string
 from typing import Any
 
@@ -434,6 +436,92 @@ async def test_whole_tagless_answer_adding_a_details_tag_is_repaired() -> None:
     assert "<details>" not in res.translated
     assert html_tree.tag_counts(res.translated) == html_tree.tag_counts(q)
     assert_nothing_hidden(q, res.translated, res.fallback)
+
+
+async def test_whole_html_answer_renaming_an_end_tag_is_stopped() -> None:
+    # E1: the answer keeps every "</" but renames one end tag; a browser keeps the <details>
+    # open and folds the rest of the page into it. Only rule T sees it.
+    q = "<details><summary>More</summary>Hidden part.</details> Rest of the page."
+    bad = fake_translate(q).replace("</details>", "</section>")
+    assert bad.count("</") == q.count("</")
+    assert html_tree.swallow_counts(bad) == html_tree.swallow_counts(q)
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if unit == q:
+            return Reply(content=bad)
+        return Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert fake.units[0] == q  # sent whole first
+    assert res.stats.failed_checks.get("tags", 0) >= 1
+    assert_stopped(q, res)
+    if res.fallback is None:
+        assert "</section>" not in res.translated
+        assert html_tree.tag_counts(res.translated) == html_tree.tag_counts(q)
+
+
+def _add_closers(text: str) -> str:
+    """Close every ``<li>`` and ``<p>`` after its text run, as an engine that writes the
+    optional end tags does."""
+    return re.sub(r"<(li|p)>([^<]*)", lambda m: f"<{m[1]}>{m[2]}</{m[1]}>", text)
+
+
+async def test_cut_html_answers_adding_optional_end_tags_pass() -> None:
+    # E2: the source leaves out </li> and </p>; every answer adds them. An added end tag can
+    # only close an element early, so each unit passes at its first call.
+    blocks: list[str] = []
+    while sum(len(b) for b in blocks) < 20000:
+        i = len(blocks)
+        blocks.append(
+            f"<p>{paragraph(i)}\n<ul><li>{paragraph(i + 500, 1)}<li>{paragraph(i + 900, 1)}</ul>\n"
+        )
+    q = "".join(blocks)
+    assert "</li>" not in q and "</p>" not in q
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content=_add_closers(fake_translate(unit)))
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert res.stats.units_cut > 2  # cut
+    assert len(fake.units) == res.stats.units_cut  # one engine call for each unit
+    assert res.stats.repairs == 0
+    assert res.stats.failed_checks == {}
+    assert res.fallback is None
+    assert "</li>" in res.translated and "</p>" in res.translated
+
+
+@pytest.mark.parametrize(
+    ("extra", "dropped"),
+    [
+        (" Next --> page.", "-->"),
+        (" <title>Name</title> end.", "</title>"),
+    ],
+    ids=["comment-closer", "title-end-tag"],
+)
+async def test_cut_html_unit_answer_dropping_a_marker_fails_at_the_unit(
+    extra: str, dropped: str
+) -> None:
+    # E3: the unit holds a "-->" or a "</title>"; its first answer drops it. The unit check is
+    # two-sided, so that unit fails there and is repaired. The join's marker rule is one-sided
+    # and would not see a dropped marker.
+    q = "\n".join(f"<p>{paragraph(i)}{extra if i == 0 else ''}</p>" for i in range(70))
+    marker = "P0x "
+    bad_calls = 0
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        nonlocal bad_calls
+        if marker in unit and dropped in unit and bad_calls == 0:
+            bad_calls += 1
+            return Reply(content=fake_translate(unit).replace(dropped, "", 1))
+        return Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert len(fake.units) > 2  # cut
+    assert bad_calls == 1
+    assert res.stats.failed_checks.get("tags", 0) >= 1
+    assert res.stats.repairs >= 1
+    assert res.fallback is None
+    assert res.translated == fake_translate(q)
 
 
 # --- text requests are untouched --------------------------------------------------------------
