@@ -561,7 +561,7 @@ async def test_script_texts_need_the_html_texts_switch_too() -> None:
 async def test_whole_html_answer_that_swaps_two_scripts_keeps_each_script_in_place() -> None:
     """Scripts F1 reproducer 1 through the runner: two scripts with equal start tags change
     places with the words around them. Each answer script pairs with the source script of
-    equal body, so each keeps its own code.
+    the same unique frame (fix E1), so each keeps its own code.
 
     MUTATION: fix_scripts pairs by position -> observed red.
     """
@@ -635,6 +635,34 @@ async def test_whole_html_answer_whose_moved_scripts_share_one_frame_is_cut() ->
     deleted = res.translated.index('note("The file was deleted.")')
     assert res.translated.index("Sävë:") < saved < res.translated.index("Dëlëtë:") < deleted
     assert "archivo" not in res.translated
+
+
+@pytest.mark.parametrize("script_texts", [False, True])
+async def test_whole_html_answer_whose_translation_equals_another_script_body_is_cut(
+    script_texts: bool,
+) -> None:
+    """Check D, B1 (Critical) through the runner: the translation of the first script is equal
+    to the source body of the second script (a mixed-language page). Equal body is no proof,
+    so the whole answer fails the tags check and the text is cut; each script of the served
+    document keeps its own body, in its own place. (Before fix E1 the two scripts were served
+    exchanged, with one engine call and no mark.)
+
+    MUTATION: step 4 of _pair pairs by equal body with no Counter test -> observed red.
+    """
+    q = '<p>Language: <script>label("Spanish")</script> or <script>label("Español")</script></p>'
+    whole = '<p>Idioma: <script>label("Español")</script> o <script>label("Español")</script></p>'
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content=whole) if unit == q else Reply()
+
+    config = Config(llm_url="http://e", llm_model="m", html_script_texts=script_texts)
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply), config=config)
+    assert fake.units[0] == q and len(fake.units) > 1
+    assert res.stats.failed_checks["tags"] >= 1
+    first = res.translated.index('<script>label("Spanish")</script>')
+    second = res.translated.index('<script>label("Español")</script>')
+    assert first < second
+    assert res.translated.count("<script>") == 2
 
 
 async def test_an_error_in_the_script_fix_fails_the_tags_check_with_one_warning(

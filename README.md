@@ -312,9 +312,11 @@ requests come last.
   engine.
 - A text that the engine moves into an attribute or a comment and that keeps all
   counts is not seen (a known limit of the guard).
-- Two or more scripts with the same start tag whose bodies the engine changed and
-  that cannot be told apart make the answer fail the `tags` check; the text is
-  then cut, which costs more engine calls.
+- Scripts with the same start tag pair only on a proof: code that only one script
+  on each side has, the one script that is left, or the same set of bodies on the
+  two sides. When the engine changed scripts that no proof tells apart (also when
+  the translation of one script is equal to the body of another), the answer fails
+  the `tags` check; the text is then cut, which costs more engine calls.
 - Texts of the same attribute that change places between two equal tags, or
   between two numbered lines of one request, are not seen.
 - With `--html-script-texts` on, these strings can still change: a method name in
