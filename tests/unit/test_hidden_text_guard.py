@@ -1,0 +1,277 @@
+"""The hidden-text guard: an ``html`` answer may not hide translated text in markup it made.
+
+Every test runs :func:`ltbridge.pipeline.runner.run_translation` against the per-unit
+:class:`~tests.unit.fake_engine.FakeEngine`; the engine's answers come from the fake, never from
+stubbing a check. Three shapes used to return hidden text with no fallback mark:
+
+- (a) a unit's answer starts with ``<!--`` and pairs with a comment copied later;
+- (b) one answer ends in a lone ``<``, the next starts with ``!--``;
+- (c) a whole answer puts ``<!--`` before the comment it copied: one comment swallows the text.
+
+``fake_translate`` keeps the number of letters and digits, so with nothing hidden the result
+shows at least as many (:func:`~ltbridge.core.html_tree.visible_alnum`) as ``q`` itself. Texts
+are generated here; none is client text.
+"""
+
+from __future__ import annotations
+
+import random
+import string
+from typing import Any
+
+import pytest
+from ltbridge.core import html_tree
+
+from tests.unit.fake_engine import FakeEngine, Reply, fake_translate, run
+
+_WORDS = [
+    *("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "theta", "kappa", "lambda"),
+    *("sigma", "omega", "tempus", "lorem", "ipsum", "dolor", "amet", "harbor", "river"),
+]
+_NOTE = "<!-- note -->"
+
+
+def paragraph(seed: int, sentences: int = 4) -> str:
+    rng = random.Random(seed)
+    text = " ".join(
+        " ".join(rng.choice(_WORDS) for _ in range(12)).capitalize() + "." for _ in range(sentences)
+    )
+    return f"P{seed}x {text}"
+
+
+def long_text(chars: int) -> str:
+    paras: list[str] = []
+    while sum(len(p) + 2 for p in paras) < chars:
+        paras.append(paragraph(len(paras)))
+    return "\n\n".join(paras)
+
+
+def letter_run(chars: int, seed: int = 3) -> str:
+    """Letters without whitespace: cut at character boundaries only."""
+    rng = random.Random(seed)
+    return "".join(rng.choice(string.ascii_lowercase) for _ in range(chars))
+
+
+def assert_nothing_hidden(q: str, translated: str, fallback: str | None) -> None:
+    """Nothing the reader should see is markup: the result shows at least as many letters and
+    digits as ``q``, holds exactly ``q``'s opaque spans and no more stray markup."""
+    assert html_tree.visible_alnum(translated) >= html_tree.visible_alnum(q), translated[:200]
+    assert html_tree.opaque_spans(translated) == html_tree.opaque_spans(q)
+    assert html_tree.stray_markup_count(translated) <= html_tree.stray_markup_count(q)
+    assert fallback in (None, "incomplete")
+
+
+# --- (a): a unit's answer opens a comment ---------------------------------------------------
+
+
+@pytest.mark.parametrize("always", [True, False], ids=["every-call", "first-call-only"])
+async def test_unit_answer_opening_a_comment_is_never_joined_unmarked(always: bool) -> None:
+    q = long_text(20000) + "\n\n" + _NOTE
+    marker = "P0x "
+    bad_calls = 0
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        nonlocal bad_calls
+        if marker in unit and (always or bad_calls == 0):
+            bad_calls += 1
+            return Reply(content="<!--" + fake_translate(unit))
+        return Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert len(fake.units) > 2  # cut into text units
+    assert _NOTE not in "".join(fake.units)  # the comment is copied, never sent
+    assert bad_calls >= 1
+    assert_nothing_hidden(q, res.translated, res.fallback)
+    assert res.stats.failed_checks.get("tags", 0) >= 1
+    if always:
+        assert res.fallback == "incomplete"
+    else:
+        assert res.fallback is None
+        assert res.translated == fake_translate(q)
+
+
+# --- (b): a lone "<" at the end of one answer, "!--" at the start of the next ------------------
+
+
+async def test_answer_ending_in_less_than_before_one_opening_with_bang_dash_dash() -> None:
+    q = letter_run(3000) + " " + _NOTE
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if q.startswith(unit):
+            return Reply(content=fake_translate(unit) + "<")
+        return Reply(content="!--" + fake_translate(unit))
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(max_model_len=2048, reply=reply))
+    assert len(fake.units) > 1  # cut at character boundaries: no whitespace between parts
+    assert not any(u.endswith("<") for u in fake.units)
+    assert_nothing_hidden(q, res.translated, res.fallback)
+    assert res.fallback == "incomplete"  # the first unit never comes back without its "<"
+    assert res.stats.failed_checks.get("tags", 0) >= 1
+
+
+# --- (c): a whole answer opens a comment before the comment it copied -----------------------
+
+
+async def test_whole_answer_swallowing_the_text_in_a_comment_is_repaired() -> None:
+    text = "Hello world. The weather is fine today."
+    q = text + " " + _NOTE
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if _NOTE in unit:
+            return Reply(content="<!-- " + fake_translate(text) + " " + _NOTE)
+        return Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert fake.units[0] == q  # sent whole first
+    assert len(fake.units) > 1  # then repaired
+    assert res.fallback is None
+    assert res.translated.count(_NOTE) == 1
+    visible = [
+        res.translated[t.start : t.end]
+        for t in html_tree.tokenize_html(res.translated)
+        if t.kind == "text"
+    ]
+    assert any(fake_translate(text) in v for v in visible)
+    assert_nothing_hidden(q, res.translated, res.fallback)
+
+
+async def test_whole_html_answer_translating_a_comment_and_a_script_string_is_kept() -> None:
+    # Measured on the production model: sent whole, an html text comes back with its comment
+    # text and the strings in its scripts translated, tags and code kept. That stays accepted.
+    q = (
+        "<p>Hello world.</p> <!-- checked daily --> "
+        '<script>var t = "Hello";</script> <p>The weather is fine.</p>'
+    )
+    answer = (
+        "<p>Tere maailm.</p> <!-- iga paev kontrollitud --> "
+        '<script>var t = "Tere";</script> <p>Ilm on ilus.</p>'
+    )
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content=answer)
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert fake.units == [q]  # one engine call
+    assert res.stats.repairs == 0
+    assert res.fallback is None
+    assert res.translated == answer
+    assert res.stats.failed_checks == {}
+
+
+async def test_whole_html_answer_hiding_text_in_a_script_is_repaired() -> None:
+    q = "Hello world. The weather is fine today. <script>x()</script>"
+    text = "Hello world. The weather is fine today."
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if unit == q:
+            return Reply(content="<script> " + fake_translate(text) + " <script>x()</script>")
+        return Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert len(fake.units) > 1  # repaired
+    assert res.stats.failed_checks.get("tags", 0) >= 1
+    assert res.fallback is None
+    assert res.translated.count("<script>x()</script>") == 1
+    assert_nothing_hidden(q, res.translated, res.fallback)
+
+
+@pytest.mark.parametrize("where", ["before", "after"])
+async def test_whole_answer_adding_a_script_is_repaired(where: str) -> None:
+    # The copied script stays and a second one is added: no script is rewritten in place.
+    text = "Hello world. The weather is fine today."
+    q = text + " <script>x()</script>"
+    extra = '<script>var t = "x";</script>'
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if unit == q:
+            answer = fake_translate(q)
+            return Reply(content=extra + " " + answer if where == "before" else answer + extra)
+        return Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert len(fake.units) > 1  # repaired
+    assert res.stats.failed_checks.get("tags", 0) >= 1
+    assert res.fallback is None
+    assert extra not in res.translated
+    assert_nothing_hidden(q, res.translated, res.fallback)
+
+
+# --- G2: every unit passes, but the join makes a tag -----------------------------------------
+
+
+async def test_join_that_hides_text_is_marked_incomplete() -> None:
+    # Find where the first character cut falls in a run without whitespace, then put "<" just
+    # before it and "3" just after it: same length, so the same cuts, and "<3" opens nothing.
+    probe = letter_run(3000)
+    _res, seen = await run(probe, fmt="html", engine=FakeEngine(max_model_len=2048))
+    first = next(u for u in seen.units if probe.startswith(u))
+    p = len(first)
+    q = probe[: p - 1] + "<3" + probe[p + 1 :]
+    assert html_tree.visible_alnum(q) > 0 and not html_tree.has_tags(q)
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if unit.startswith("3"):
+            # Passes on its own; after the "<" that ends the part before, "<zehn20>" is a tag.
+            return Reply(content="zehn20>" + fake_translate(unit))
+        return Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(max_model_len=2048, reply=reply))
+    assert fake.units[0].endswith("<") or any(u.endswith("<") for u in fake.units)
+    assert any(u.startswith("3") for u in fake.units)
+    assert res.stats.filled_units == 0
+    assert res.fallback == "incomplete"
+    assert res.stats.failed_checks.get("join") == 1
+    assert res.untranslated_chars == len(q)
+    assert "<zehn20>" in res.translated
+
+
+# --- text requests are untouched --------------------------------------------------------------
+
+
+async def test_text_request_answer_starting_with_a_comment_opener_is_unaffected() -> None:
+    q = "Hello world. The weather is fine today."
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content="<!-- " + fake_translate(unit))
+
+    res, fake = await run(q, fmt="text", engine=FakeEngine(reply=reply))
+    assert len(fake.units) == 1
+    assert res.fallback is None
+    assert res.translated == "<!-- " + fake_translate(q)
+
+
+# --- a comment at the start or end of q, copied by the engine -------------------------------
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        _NOTE + " Hello world. The weather is fine.",
+        "Hello world. The weather is fine. " + _NOTE,
+        _NOTE + " hello world. the weather is fine.",
+        "hello world. the weather is fine. " + _NOTE,
+        "<!-- NOTE --> HELLO WORLD. THE WEATHER IS FINE.",
+        "HELLO WORLD. THE WEATHER IS FINE. <!-- NOTE -->",
+        _NOTE + "<p>Hello world.</p>",
+        "<p>Hello world.</p>" + _NOTE,
+        "Hello world.\n" + _NOTE + "\n",
+    ],
+)
+async def test_edge_comment_copied_by_the_engine_passes(q: str) -> None:
+    res, fake = await run(q, fmt="html")
+    assert len(fake.units) == 1
+    assert res.fallback is None
+    assert res.translated == fake_translate(q)
+
+
+@pytest.mark.parametrize("where", ["start", "end"])
+@pytest.mark.parametrize("lower", [False, True])
+async def test_edge_comment_of_a_cut_text_copied_passes(where: str, lower: bool) -> None:
+    body = long_text(20000)
+    if lower:
+        body = body.lower()
+    q = _NOTE + "\n\n" + body if where == "start" else body + "\n\n" + _NOTE
+    res, fake = await run(q, fmt="html")
+    assert len(fake.units) > 2
+    assert res.fallback is None
+    assert res.translated == fake_translate(q)
