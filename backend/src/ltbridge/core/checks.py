@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from ltbridge.core import html_tree
+from ltbridge.core import html_attrs, html_tree
 from ltbridge.core.segments import PARAGRAPH_BREAK
 
 CHECK_CUT = "cut"
@@ -46,10 +46,11 @@ class CheckRules:
     make markup): the answer may not add or drop a start tag, drop an end tag
     (:func:`~ltbridge.core.html_tree.tag_counts`; an added end tag is allowed) or add or drop
     a marker that hides text in a browser (:func:`~ltbridge.core.html_tree.swallow_counts`),
-    no stray markup may be added even where ``markup`` is False, and the empty and short
+    or change a protected attribute (:func:`~ltbridge.core.html_attrs.protected_attrs`), no
+    stray markup may be added even where ``markup`` is False, and the empty and short
     checks count visible text only. Known limit:
-    an answer that moves text into a comment, a script or an attribute and keeps every count is
-    not seen by these rules; only the empty and short checks on visible text apply to it.
+    an answer that moves text into a comment, a script or a text attribute and keeps every count
+    is not seen by these rules; only the empty and short checks on visible text apply to it.
     """
 
     structure: bool
@@ -146,8 +147,14 @@ def check_structure(
     the rest of the page), and a dropped end tag can leave one open (a dropped ``</details>``);
     an added end tag can only close an element early, so it is allowed (optional closers such
     as ``</li>`` and ``</p>``, ``<path/>`` written as ``<path></path>``). Inline tags may change
-    their order. The rule is the same for a unit, a whole first attempt and the join. It also
-    fails when the answer's
+    their order. The rule is the same for a unit, a whole first attempt and the join.
+
+    With ``html`` it also fails when the protected attributes of the answer are not those of
+    the source (proof C, :func:`~ltbridge.core.html_attrs.protected_attrs`): the same
+    ``(tag name, attribute name, decoded value)`` with the same counts, over the start tags of
+    all elements together (``<script>`` and ``<style>`` included), so tags may change places.
+    Text attributes (``title``, ``alt``) may be translated, and free attributes (``lang``) may
+    change. The rule is the same with ``joined``. It also fails when the answer's
     :func:`~ltbridge.core.html_tree.swallow_counts` differ from the source's: the engine may
     rewrite the inside of a comment or a script (translate its text or a string), but may not
     add or drop a marker after which a browser hides what follows (``<!-- translation <!--
@@ -158,8 +165,8 @@ def check_structure(
     the answer holds more of some marker than the source. Every sent unit was already compared
     both ways; at the join only a marker that the concatenation formed can hide text, and a
     marker that a text-run repair escaped (``-->`` back as ``--&gt;``) is no risk. Known limit:
-    an answer that moves text into a comment, a script or an attribute and keeps every count is
-    not seen by these rules; only the empty and short checks on visible text apply to it.
+    an answer that moves text into a comment, a script or a text attribute and keeps every count
+    is not seen by these rules; only the empty and short checks on visible text apply to it.
     """
     failed: list[str] = []
     if rules.structure:
@@ -182,6 +189,8 @@ def check_structure(
         tags = answer_starts != source_starts or any(
             answer_ends[name] < n for name, n in source_ends.items()
         )
+    if rules.html and not tags:
+        tags = html_attrs.protected_attrs(answer) != html_attrs.protected_attrs(source)
     if rules.html and not tags:
         answer_markers = html_tree.swallow_counts(answer)
         source_markers = html_tree.swallow_counts(source)

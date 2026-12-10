@@ -118,11 +118,15 @@ def test_lines_check() -> None:
 
 
 def test_tags_check() -> None:
+    """MUTATION: proof C off (tags = False in place of the protected_attrs compare) ->
+    observed red."""
     assert check_answer("<p>a</p><p>b</p>", "<p>a b</p>", None, HTML) == (CHECK_TAGS,)
     assert check_answer("<p>a</p>", "<p><b>a</b></p>", None, HTML) == ()
     assert check_answer("<P>a</P>", "<p>a</p>", None, HTML) == ()
     assert check_answer("a<br/>b", "a b", None, HTML) == (CHECK_TAGS,)
     assert check_answer("a<br/>b", "a<br>b", None, HTML) == ()
+    # A dropped class is a changed protected attribute (proof C): html rules only.
+    assert check_answer('<p class="x">a</p>', "<p>a</p>", None, HTML_HTML) == (CHECK_TAGS,)
     assert check_answer('<p class="x">a</p>', "<p>a</p>", None, HTML) == ()
 
 
@@ -578,6 +582,92 @@ def test_dropped_br_passes_without_markup_rules() -> None:
         assert check_structure(source, answer, rules) == ()
         assert check_answer(source, answer, "stop", rules) == ()
     assert check_structure(source, answer, HTML_HTML) == (CHECK_TAGS,)
+
+
+# --- proof C: an html answer keeps the protected attributes of its source -------------------
+
+#: (source, answer): the answer changes, drops or adds a protected attribute.
+_ATTR_STOPPED = [
+    pytest.param('<a href="/a">Open</a> it.', '<a href="/b">Avä</a> së.', id="changed-href"),
+    pytest.param(
+        '<p class="note">Read this.</p>', '<p class="märkus">Lugë sëda.</p>', id="changed-class"
+    ),
+    pytest.param('<p id="top">Read this.</p>', "<p>Lugë sëda.</p>", id="dropped-id"),
+    pytest.param(
+        '<a href="/a">Open</a> it.',
+        '<a href="/a" onclick="go()">Avä</a> së.',
+        id="added-onclick",
+    ),
+    pytest.param(
+        '<script src="/a.js"></script> Read this.',
+        '<script src="/b.js"></script> Lugë sëda.',
+        id="changed-script-src",
+    ),
+    pytest.param(
+        '<span data-title="Hint">Word</span> here.',
+        '<span data-title="Vihje">Sõna</span> siin.',
+        id="translated-data-title",
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "answer"), _ATTR_STOPPED)
+def test_html_answer_changing_a_protected_attribute_fails_tags(source: str, answer: str) -> None:
+    """Proof C: a changed, dropped or added protected attribute fails the tags check.
+
+    MUTATION: proof C off (tags = False in place of the protected_attrs compare) -> observed
+    red (all six rows).
+    """
+    for rules in (PLAIN_HTML, HTML_HTML):
+        assert check_structure(source, answer, rules) == (CHECK_TAGS,)
+        assert check_structure(source, answer, rules, joined=True) == (CHECK_TAGS,)
+        assert check_answer(source, answer, "stop", rules) == (CHECK_TAGS,)
+    # Not an html request: no attribute rule.
+    for rules in (PLAIN, HTML):
+        assert check_structure(source, answer, rules) == ()
+
+
+#: (source, answer): honest answers that keep every protected attribute of their source.
+_ATTR_HONEST = [
+    pytest.param(
+        '<a href="/a" title="Help">Open</a> it.',
+        '<a href="/a" title="Abi">Avä</a> së.',
+        id="translated-title",
+    ),
+    pytest.param(
+        '<img src="/i.png" alt="Logo"> Read this.',
+        '<img src="/i.png" alt="Logotüüp"> Lugë sëda.',
+        id="translated-alt",
+    ),
+    pytest.param(
+        '<input name="q" placeholder="Search"> Find it.',
+        '<input name="q" placeholder="Otsi"> Leia së.',
+        id="translated-placeholder",
+    ),
+    pytest.param(
+        '<html lang="en"><body><p>Read this.</p></body></html>',
+        '<html lang="et"><body><p>Lugë sëda.</p></body></html>',
+        id="changed-lang",
+    ),
+    pytest.param(
+        '<b class="x">Red</b> <i id="y">car</i>',
+        '<i id="y">auto</i> <b class="x">punane</b>',
+        id="two-tags-change-places",
+    ),
+    pytest.param(
+        '<a href="?a&amp;b">Open</a> it.',
+        '<a href="?a&#38;b">Avä</a> së.',
+        id="same-value-other-entity",
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "answer"), _ATTR_HONEST)
+def test_html_answer_keeping_its_protected_attributes_passes(source: str, answer: str) -> None:
+    for rules in (PLAIN_HTML, HTML_HTML):
+        assert check_structure(source, answer, rules) == ()
+        assert check_structure(source, answer, rules, joined=True) == ()
+        assert check_answer(source, answer, "stop", rules) == ()
 
 
 # --- joined: the marker rule is one-sided at the join --------------------------------------
