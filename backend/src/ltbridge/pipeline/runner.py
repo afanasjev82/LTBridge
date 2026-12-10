@@ -494,12 +494,14 @@ class _Run:
         def fits(text: str) -> bool:
             return t_max is None or sizing.fits_by_bytes(text, t_max)
 
+        # Each task catches its own exception (not a cancellation): an exception that left a
+        # task would make the task group cancel the other tasks and the request task (R-5).
         async def send(batch: list[str]) -> None:
-            sent = batch_text(batch)
-            done = await self._optional_call(sent, self.config.split_expansion)
-            if done is None:
-                return
             try:
+                sent = batch_text(batch)
+                done = await self._optional_call(sent, self.config.split_expansion)
+                if done is None:
+                    return
                 lines = answer_lines(batch, done.text)
                 if check_answer(sent, done.text, done.finish_reason, rules) or lines is None:
                     return
@@ -508,11 +510,11 @@ class _Run:
                 self._optional_error("batch", exc)
 
         async def send_script(d: Deferred, slot: ScriptSlot) -> None:
-            body = d.source[slot.start : slot.end]
-            done = await self._optional_call(body.strip(), SCRIPT_EXPANSION)
-            if done is None or done.finish_reason not in (None, "stop"):
-                return
             try:
+                body = d.source[slot.start : slot.end]
+                done = await self._optional_call(body.strip(), SCRIPT_EXPANSION)
+                if done is None or done.finish_reason not in (None, "stop"):
+                    return
                 d.body = merge_script(body, done.text, slot.kind)
             except Exception as exc:  # noqa: BLE001 - the script keeps its source body
                 self._optional_error("script", exc)
