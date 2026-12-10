@@ -119,6 +119,9 @@ class Config:
     # v0.3.0: also translate the proven strings of scripts (only with html_texts on). Off =
     # each script keeps its source body. Appended last.
     html_script_texts: bool = False
+    # v0.4.0: a client that sends `X-Translate-Stats: 1` gets the numbers of its request as
+    # response headers. Off = the header is ignored. Appended last.
+    stats_headers: bool = True
 
     def __post_init__(self) -> None:
         """Normalise the loss-proof settings (no other field is touched; nothing raises).
@@ -170,4 +173,5 @@ class Config:
             split_deadline_s=split_number("LTBRIDGE_SPLIT_DEADLINE_S", 300.0, float),
             html_texts=html_flag("LTBRIDGE_HTML_TEXTS", True),
             html_script_texts=html_flag("LTBRIDGE_HTML_SCRIPT_TEXTS", False),
+            stats_headers=split_flag("LTBRIDGE_STATS_HEADERS"),
         )

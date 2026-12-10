@@ -21,6 +21,7 @@ SPLIT_FIELDS = [
     "split_deadline_s",
     "html_texts",
     "html_script_texts",
+    "stats_headers",
 ]
 
 

@@ -221,6 +221,16 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--stats-headers",
+        action=argparse.BooleanOptionalAction,
+        default=split_flag("LTBRIDGE_STATS_HEADERS"),
+        help=(
+            "A client that sends `X-Translate-Stats: 1` gets the numbers of its request as "
+            "response headers. Also LTBRIDGE_STATS_HEADERS: off only for 0/false/off/no, "
+            "anything else (unset, empty, a typo) is on (default: on)"
+        ),
+    )
+    p.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -329,6 +339,7 @@ def _export_env(config: Config, resolved_model: str | None) -> None:
     os.environ["LTBRIDGE_SPLIT_DEADLINE_S"] = str(config.split_deadline_s)
     os.environ["LTBRIDGE_HTML_TEXTS"] = "1" if config.html_texts else "0"
     os.environ["LTBRIDGE_HTML_SCRIPT_TEXTS"] = "1" if config.html_script_texts else "0"
+    os.environ["LTBRIDGE_STATS_HEADERS"] = "1" if config.stats_headers else "0"
 
 
 def main() -> None:
@@ -361,6 +372,7 @@ def main() -> None:
         split_deadline_s=args.split_deadline_s,
         html_texts=args.html_texts,
         html_script_texts=args.html_script_texts,
+        stats_headers=args.stats_headers,
     )
 
     # Fail fast, before Granian spawns anything — matches the Rust reference's
