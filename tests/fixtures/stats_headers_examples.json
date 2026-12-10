@@ -1,0 +1,86 @@
+{
+  "protocol": 1,
+  "pass": [
+    {"name": "X-Translate-Stats", "value": "1"},
+    {"name": "X-Translate-Time-Ms", "value": "0"},
+    {"name": "X-Translate-Time-Ms", "value": "1234"},
+    {"name": "X-Translate-Time-Ms", "value": "999999999"},
+    {"name": "X-Translate-Model", "value": "hy-mt3-7b"},
+    {"name": "X-Translate-Model", "value": "google/gemma-4-26b-it@nvfp4:v1.2+a_b"},
+    {"name": "X-Translate-Model", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"name": "X-Translate-Calls", "value": "0"},
+    {"name": "X-Translate-Calls", "value": "17"},
+    {"name": "X-Translate-Units", "value": "0"},
+    {"name": "X-Translate-Units", "value": "12"},
+    {"name": "X-Translate-Repairs", "value": "2"},
+    {"name": "X-Translate-Tokens-In", "value": "5120"},
+    {"name": "X-Translate-Tokens-Out", "value": "4096"},
+    {"name": "X-Translate-Cache", "value": "hit"},
+    {"name": "X-Translate-Cache", "value": "miss"},
+    {"name": "X-Translate-Cache", "value": "bypass"},
+    {"name": "x-translate-time-ms", "value": "7"}
+  ],
+  "fail": [
+    {"name": "X-Translate-Stats", "value": "2"},
+    {"name": "X-Translate-Stats", "value": "true"},
+    {"name": "X-Translate-Time-Ms", "value": ""},
+    {"name": "X-Translate-Time-Ms", "value": "1234567890"},
+    {"name": "X-Translate-Time-Ms", "value": "-1"},
+    {"name": "X-Translate-Time-Ms", "value": "12.5"},
+    {"name": "X-Translate-Time-Ms", "value": "1e3"},
+    {"name": "X-Translate-Time-Ms", "value": " 12"},
+    {"name": "X-Translate-Time-Ms", "value": "12, 13"},
+    {"name": "X-Translate-Calls", "value": "one"},
+    {"name": "X-Translate-Calls", "value": "12\n"},
+    {"name": "X-Translate-Units", "value": "0x10"},
+    {"name": "X-Translate-Repairs", "value": "+2"},
+    {"name": "X-Translate-Tokens-In", "value": "١٢"},
+    {"name": "X-Translate-Tokens-Out", "value": "4 096"},
+    {"name": "X-Translate-Model", "value": ""},
+    {"name": "X-Translate-Model", "value": "a b"},
+    {"name": "X-Translate-Model", "value": "модель"},
+    {"name": "X-Translate-Model", "value": "m\r\nX-Evil: 1"},
+    {"name": "X-Translate-Model", "value": "name;drop"},
+    {"name": "X-Translate-Model", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"name": "X-Translate-Cache", "value": "HIT"},
+    {"name": "X-Translate-Cache", "value": "stale"},
+    {"name": "X-Translate-Cache", "value": ""},
+    {"name": "X-Translate-Worker", "value": "spark"},
+    {"name": "X-Translate-Fallback", "value": "llm_error"},
+    {"name": "X-Translate-", "value": "1"},
+    {"name": "X-Proxy-Cache", "value": "MISS"},
+    {"name": "Set-Cookie", "value": "a=b"}
+  ],
+  "sets": [
+    {
+      "about": "no version header: nothing is kept",
+      "headers": {"X-Translate-Time-Ms": "12", "X-Translate-Calls": "1"},
+      "kept": {}
+    },
+    {
+      "about": "a version that is not 1: nothing is kept",
+      "headers": {"X-Translate-Stats": "2", "X-Translate-Time-Ms": "12"},
+      "kept": {}
+    },
+    {
+      "about": "names in lower case come back in the standard case",
+      "headers": {"x-translate-stats": "1", "x-translate-time-ms": "12", "x-translate-cache": "miss"},
+      "kept": {"X-Translate-Stats": "1", "X-Translate-Time-Ms": "12", "X-Translate-Cache": "miss"}
+    },
+    {
+      "about": "one bad value is dropped, the others stay",
+      "headers": {"X-Translate-Stats": "1", "X-Translate-Time-Ms": "12", "X-Translate-Calls": "x"},
+      "kept": {"X-Translate-Stats": "1", "X-Translate-Time-Ms": "12"}
+    },
+    {
+      "about": "names that are not in the list never pass",
+      "headers": {"X-Translate-Stats": "1", "X-Translate-Worker": "w", "Set-Cookie": "a=b", "X-Proxy-Cache": "MISS", "Content-Type": "application/json"},
+      "kept": {"X-Translate-Stats": "1"}
+    },
+    {
+      "about": "a full worker set passes unchanged",
+      "headers": {"X-Translate-Stats": "1", "X-Translate-Time-Ms": "2310", "X-Translate-Model": "hy-mt3-7b", "X-Translate-Calls": "5", "X-Translate-Units": "4", "X-Translate-Repairs": "1", "X-Translate-Tokens-In": "5120", "X-Translate-Tokens-Out": "4096", "X-Translate-Cache": "miss"},
+      "kept": {"X-Translate-Stats": "1", "X-Translate-Time-Ms": "2310", "X-Translate-Model": "hy-mt3-7b", "X-Translate-Calls": "5", "X-Translate-Units": "4", "X-Translate-Repairs": "1", "X-Translate-Tokens-In": "5120", "X-Translate-Tokens-Out": "4096", "X-Translate-Cache": "miss"}
+    }
+  ]
+}
