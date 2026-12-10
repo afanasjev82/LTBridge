@@ -25,7 +25,9 @@ value assigned to a listed property; in JSON-LD only the direct value of a key o
 a backslash only before its own quote, no ``<``, ``>`` or control character, two letters or
 more, one fifth of the source length or more). A comment always keeps its source text.
 :func:`takeable` tells whether a script holds a string that can be taken. :func:`fix_scripts`
-applies this to each JavaScript or JSON script of an HTML answer.
+pairs the scripts of an HTML answer with the scripts of its source by the proof C key of their
+start tags and gives each answer script its source body, or (with script texts on) the merge of
+the two; it gives None when the scripts do not pair.
 
 Limit: if the reader takes a part of the code for the content of a string, the frame does not
 hold that code. The rules above close most of this: code is almost never two plain words with
@@ -36,10 +38,19 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from ltbridge.core.html_attrs import attr_value, tag_attrs
-from ltbridge.core.html_tree import _ASCII_LOWER, _HTML_SPACE, Token, raw_bounds, tokenize_html
+from ltbridge.core.html_attrs import TagEntry, attr_value, tag_attrs, tag_entry
+from ltbridge.core.html_tree import (
+    _ASCII_LOWER,
+    _HTML_SPACE,
+    Token,
+    browser_name,
+    raw_bounds,
+    tokenize_html,
+)
 
 #: ``type`` values (the part before ``;``) of a JavaScript script: the JavaScript MIME type
 #: essences of the HTML standard, ``module`` and the empty value.
@@ -517,30 +528,101 @@ def _type_value(text: str, start: int, end: int) -> str | None:
     return None
 
 
-def fix_scripts(source: str, answer: str) -> str:
-    """``answer`` with the body of each JavaScript or JSON script merged with its source.
+@dataclass(frozen=True)
+class _Script:
+    """One ``script`` element: the proof C key of its start tag, its kind and its body."""
 
-    The ``script`` elements of the two HTML texts pair by position; when their numbers differ,
-    ``answer`` is returned. For each pair whose source start tag has a :func:`script_kind`, the
-    answer body is replaced by :func:`merge_script` of the two bodies. The start and end tags of
+    key: TagEntry | None
+    kind: str | None
+    start: int
+    end: int
+    body: str
+
+
+def _script_list(text: str) -> list[_Script] | None:
+    """The ``script`` elements of ``text``; None when one has no body bounds."""
+    out: list[_Script] = []
+    for tok in _scripts(text):
+        bounds = raw_bounds(text, tok)
+        if bounds is None:  # pragma: no cover - a script token has a body
+            return None
+        key = tag_entry(text, browser_name(text, tok), tok.start, bounds[0])
+        kind = script_kind(_type_value(text, tok.start, bounds[0]))
+        out.append(_Script(key, kind, bounds[0], bounds[1], text[bounds[0] : bounds[1]]))
+    return out
+
+
+def _pair(src: list[_Script], ans: list[_Script]) -> dict[int, _Script] | None:
+    """Pair the answer scripts of one key group with its source scripts (ruling 11).
+
+    First by equal body, then (for a JavaScript or JSON kind) by equal frame of the stripped
+    bodies, each in order; then a single leftover pair. Returns ``{answer index: source
+    script}``, or None when more than one script of the group is left without a pair.
+    """
+    pairs: dict[int, _Script] = {}
+    left = list(src)
+
+    def match(same: Callable[[_Script, _Script], bool]) -> None:
+        for i, a in enumerate(ans):
+            if i in pairs:
+                continue
+            for s in left:
+                if same(s, a):
+                    pairs[i] = s
+                    left.remove(s)
+                    break
+
+    match(lambda s, a: s.body == a.body)
+
+    def same_frame(s: _Script, a: _Script) -> bool:
+        if s.kind not in ("js", "json"):
+            return False
+        f = frame(s.body.strip())
+        return f is not None and f == frame(a.body.strip())
+
+    match(same_frame)
+    rest = [i for i in range(len(ans)) if i not in pairs]
+    if len(rest) == 1 and len(left) == 1:
+        pairs[rest[0]] = left[0]
+    elif rest or left:
+        return None
+    return pairs
+
+
+def fix_scripts(source: str, answer: str, *, texts: bool) -> str | None:
+    """``answer`` with the body of each script rebuilt from its paired source script, or None.
+
+    Each script has a key: the proof C entry (:func:`~ltbridge.core.html_attrs.tag_entry`) of
+    its start tag. When the counts of the keys of the two texts differ, the result is None.
+    Inside each group of equal keys the scripts pair as :func:`_pair` says; when a group does
+    not pair, the result is None. The body of each answer script becomes
+    :func:`merge_script` of the source and answer bodies when ``texts`` is on and the kind is
+    ``"js"`` or ``"json"``, and the source body in each other case. The start and end tags of
     the answer are kept.
     """
-    src_scripts = _scripts(source)
-    ans_scripts = _scripts(answer)
-    if len(src_scripts) != len(ans_scripts):
-        return answer
+    src = _script_list(source)
+    ans = _script_list(answer)
+    if src is None or ans is None:  # pragma: no cover - a script token has a body
+        return None
+    if Counter(s.key for s in src) != Counter(a.key for a in ans):
+        return None
+    chosen: dict[int, _Script] = {}
+    for key in {s.key for s in src}:
+        idx = [i for i, a in enumerate(ans) if a.key == key]
+        pairs = _pair([s for s in src if s.key == key], [ans[i] for i in idx])
+        if pairs is None:
+            return None
+        chosen.update({idx[j]: s for j, s in pairs.items()})
     out: list[str] = []
     pos = 0
-    for s, a in zip(src_scripts, ans_scripts, strict=True):
-        s_body = raw_bounds(source, s)
-        a_body = raw_bounds(answer, a)
-        if s_body is None or a_body is None:  # pragma: no cover - a script token has a body
-            continue
-        kind = script_kind(_type_value(source, s.start, s_body[0]))
-        if kind is None:
-            continue
-        out.append(answer[pos : a_body[0]])
-        out.append(merge_script(source[s_body[0] : s_body[1]], answer[a_body[0] : a_body[1]], kind))
-        pos = a_body[1]
+    for i, a in enumerate(ans):
+        s = chosen[i]
+        if texts and s.kind in ("js", "json"):
+            body = merge_script(s.body, a.body, s.kind)
+        else:
+            body = s.body
+        out.append(answer[pos : a.start])
+        out.append(body)
+        pos = a.end
     out.append(answer[pos:])
     return "".join(out)

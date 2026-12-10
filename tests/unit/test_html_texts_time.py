@@ -63,7 +63,7 @@ def test_the_generated_document_has_the_size_and_the_tags_of_check_6() -> None:
 def test_two_protected_attribute_counts_and_one_script_fix_take_at_most_a_tenth_of_a_second() -> (
     None
 ):
-    """Best of 15: ``protected_attrs`` twice plus ``fix_scripts(text, text)`` <= 0.1 s.
+    """Best of 15: ``protected_attrs`` twice plus ``fix_scripts(text, text, texts=True)`` <= 0.1 s.
 
     Each run starts after ``gc.collect()`` and runs with the garbage collector disabled.
 
@@ -79,7 +79,7 @@ def test_two_protected_attribute_counts_and_one_script_fix_take_at_most_a_tenth_
             start = time.perf_counter()
             protected_attrs(text)
             protected_attrs(text)
-            fixed = fix_scripts(text, text)
+            fixed = fix_scripts(text, text, texts=True)
             best = min(best, time.perf_counter() - start)
             if was_enabled:
                 gc.enable()

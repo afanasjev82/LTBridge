@@ -559,38 +559,188 @@ PAGE_ANSWER = (
 
 
 def test_fix_scripts_merges_the_javascript_body_and_keeps_the_template_body() -> None:
-    """MUTATION: every script is merged as JavaScript (no kind check) -> observed red."""
-    assert fix_scripts(PAGE_SOURCE, PAGE_ANSWER) == (
+    """MUTATION: a script of kind None keeps the answer body -> observed red."""
+    assert fix_scripts(PAGE_SOURCE, PAGE_ANSWER, texts=True) == (
         '<p>Tere seal.</p><script>var m = "Palun proovi uuesti."; $("#cart").hide();</SCRIPT>'
-        '<script type="text/template"><b>Tere seal.</b></script>'
+        '<script type="text/template"><b>Hello there.</b></script>'
     )
 
 
-def test_fix_scripts_reads_the_kind_from_the_source_start_tag() -> None:
-    """A JSON-LD script is merged with the JSON rules; the answer start tag is kept.
+def test_fix_scripts_with_script_texts_off_gives_each_script_its_source_body() -> None:
+    """A8: with ``texts`` off a translated string in a script keeps its source text.
+
+    MUTATION: fix_scripts merges with texts off -> observed red.
+    MUTATION: a script of kind None keeps the answer body -> observed red."""
+    assert fix_scripts(PAGE_SOURCE, PAGE_ANSWER, texts=False) == (
+        '<p>Tere seal.</p><script>var m = "Please try again."; $("#cart").hide();</SCRIPT>'
+        '<script type="text/template"><b>Hello there.</b></script>'
+    )
+
+
+def test_fix_scripts_reads_the_kind_from_the_start_tag_of_the_pair() -> None:
+    """A JSON-LD script is merged with the JSON rules.
 
     MUTATION: the edge whitespace of the source is not put back -> observed red."""
     source = f'<div>A</div><script type="application/ld+json">\n{JSON_SOURCE}\n</script>'
-    answer = f'<div>B</div><script type="application/json">{JSON_ANSWER}</script>'
-    got = fix_scripts(source, answer)
-    assert got.startswith('<div>B</div><script type="application/json">\n')
+    answer = f'<div>B</div><script type="application/ld+json">{JSON_ANSWER}</script>'
+    got = fix_scripts(source, answer, texts=True)
+    assert got is not None
+    assert got.startswith('<div>B</div><script type="application/ld+json">\n')
     assert got.endswith("\n</script>")
-    body = got[len('<div>B</div><script type="application/json">') : -len("</script>")]
+    body = got[len('<div>B</div><script type="application/ld+json">') : -len("</script>")]
     assert json.loads(body)["url"] == "https://x.example/p/1"
     assert json.loads(body)["description"] == "Tugev trell koduseks kasutuseks."
 
 
-def test_fix_scripts_returns_the_answer_when_the_numbers_of_scripts_differ() -> None:
-    """The scripts cannot be paired by position."""
+def test_fix_scripts_gives_none_when_the_start_tag_of_a_script_changed() -> None:
+    """Ruling 11: a changed ``type`` is another key; the counts of the keys differ.
+
+    MUTATION: the key of a script is its browser name only -> observed red."""
+    source = f'<div>A</div><script type="application/ld+json">{JSON_SOURCE}</script>'
+    answer = f'<div>B</div><script type="application/json">{JSON_SOURCE}</script>'
+    assert fix_scripts(source, answer, texts=True) is None
+
+
+def test_fix_scripts_gives_none_when_the_numbers_of_scripts_differ() -> None:
+    """The answer drops the template script: the counts of the keys differ."""
     answer = '<p>Tere seal.</p><script>var m = "Palun proovi uuesti."; $("#korv").hide();</script>'
-    assert fix_scripts(PAGE_SOURCE, answer) == answer
+    assert fix_scripts(PAGE_SOURCE, answer, texts=True) is None
 
 
 def test_fix_scripts_puts_the_source_body_back_when_the_answer_code_changed() -> None:
-    """A changed selector outside a string is a changed frame: the source body comes back."""
+    """A changed call outside a string is a changed frame: the one script of its key pairs as
+    the last pair, and the source body comes back."""
     source = '<p>A.</p><script>$("#cart").hide(); go(1);</script>'
     answer = '<p>B.</p><script>$("#cart").hide(); go(2);</script>'
-    assert fix_scripts(source, answer) == '<p>B.</p><script>$("#cart").hide(); go(1);</script>'
+    assert fix_scripts(source, answer, texts=True) == (
+        '<p>B.</p><script>$("#cart").hide(); go(1);</script>'
+    )
+
+
+_F1_ROWS = [
+    (
+        (
+            "<p>Write to <script>mail('sales')</script> or call "
+            "<script>phone('office')</script> today.</p>"
+        ),
+        (
+            "<p>Llame hoy al <script>phone('office')</script> o escriba a "
+            "<script>mail('sales')</script>.</p>"
+        ),
+    ),
+    (
+        (
+            '<p>Hello there.</p><script type="application/json">[1, 2]</script>'
+            '<script type="text/template"><li>{{name}}</li></script>'
+        ),
+        (
+            '<p>Hola.</p><script type="text/template"><li>{{name}}</li></script>'
+            '<script type="application/json">[1, 2]</script>'
+        ),
+    ),
+    (
+        (
+            '<p>Hello there.</p><script type="application/ld+json">{"name": "Red shoe"}</script>'
+            "<script>start();</script>"
+        ),
+        (
+            '<p>Hola.</p><script>start();</script><script type="application/ld+json">'
+            '{"name": "Red shoe"}</script>'
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize("texts", [True, False])
+@pytest.mark.parametrize(("source", "answer"), _F1_ROWS)
+def test_fix_scripts_pairs_moved_scripts_by_proof_and_not_by_position(
+    source: str, answer: str, texts: bool
+) -> None:
+    """Scripts F1, LS-01, CT-1: an answer that moves its scripts keeps each script with its
+    own body; a JSON block is never written under a JavaScript start tag.
+
+    MUTATION: fix_scripts pairs by position -> observed red."""
+    assert fix_scripts(source, answer, texts=texts) == answer
+
+
+def test_fix_scripts_pairs_by_frame_when_the_strings_were_translated() -> None:
+    """Two scripts of one key change places and translate their strings: each pairs with the
+    source script of equal frame.
+
+    MUTATION: the pairing by equal frame is skipped -> observed red.
+    MUTATION: fix_scripts pairs by position -> observed red.
+    MUTATION: fix_scripts merges with texts off -> observed red."""
+    source = (
+        "<p>A.</p><script>show('Item was added to the cart.');</script>"
+        "<p>B.</p><script>warn('Please try again.', 2);</script>"
+    )
+    answer = (
+        "<p>Bee.</p><script>warn('Palun proovi uuesti.', 2);</script>"
+        "<p>Aa.</p><script>show('Kirje lisati korvi.');</script>"
+    )
+    assert fix_scripts(source, answer, texts=True) == answer
+    assert fix_scripts(source, answer, texts=False) == (
+        "<p>Bee.</p><script>warn('Please try again.', 2);</script>"
+        "<p>Aa.</p><script>show('Item was added to the cart.');</script>"
+    )
+
+
+def test_fix_scripts_gives_none_when_a_key_group_leaves_two_scripts_without_a_pair() -> None:
+    """Ruling 11: two scripts of one key whose answer code both changed cannot be paired by
+    proof.
+
+    MUTATION: the leftovers of a group pair by position -> observed red."""
+    source = "<p>A.</p><script>mail('sales');</script><p>B.</p><script>phone('office');</script>"
+    answer = "<p>A.</p><script>post('sales');</script><p>B.</p><script>call('office');</script>"
+    assert fix_scripts(source, answer, texts=True) is None
+
+
+def test_fix_scripts_never_serves_changed_code_under_a_type_with_parameters() -> None:
+    """Scripts F8: ``type="text/javascript; charset=utf-8"`` is JavaScript; changed code in
+    such a script is not served. A script of no known kind also keeps its source body.
+
+    MUTATION: a script of kind None keeps the answer body -> observed red."""
+    tag = '<script type="text/javascript; charset=utf-8">'
+    source = f"<p>A.</p>{tag}go(1); say('Please try again.');</script>"
+    answer = f"<p>B.</p>{tag}go(2); say('Palun proovi uuesti.');</script>"
+    assert fix_scripts(source, answer, texts=True) == (
+        f"<p>B.</p>{tag}go(1); say('Please try again.');</script>"
+    )
+    other = '<script type="text/x-unknown">'
+    source = f"<p>A.</p>{other}go(1);</script>"
+    answer = f"<p>B.</p>{other}go(2);</script>"
+    assert fix_scripts(source, answer, texts=True) == f"<p>B.</p>{other}go(1);</script>"
+
+
+def test_fix_scripts_never_merges_a_script_of_no_known_kind() -> None:
+    """A script of an unknown type keeps its source body, also when its body reads as
+    JavaScript with a sentence in it.
+
+    MUTATION: each script is merged, with kind None read as JavaScript -> observed red."""
+    tag = '<script type="text/x-unknown">'
+    source = f"<p>A.</p>{tag}say('Please try again.');</script>"
+    answer = f"<p>B.</p>{tag}say('Palun proovi uuesti.');</script>"
+    assert fix_scripts(source, answer, texts=True) == (
+        f"<p>B.</p>{tag}say('Please try again.');</script>"
+    )
+
+
+def test_fix_scripts_pairs_two_moved_scripts_of_no_known_kind_by_equal_body() -> None:
+    """Two templates of one start tag change places: only their bodies can pair them.
+
+    MUTATION: the pairing by equal body is skipped -> observed red."""
+    tag = '<script type="text/template">'
+    source = f"<p>A.</p>{tag}<li>{{{{a}}}}</li></script><p>B.</p>{tag}<b>{{{{b}}}}</b></script>"
+    answer = f"<p>Bb.</p>{tag}<b>{{{{b}}}}</b></script><p>Aa.</p>{tag}<li>{{{{a}}}}</li></script>"
+    assert fix_scripts(source, answer, texts=True) == answer
+
+
+def test_fix_scripts_gives_none_when_the_answer_adds_a_script_of_a_new_start_tag() -> None:
+    """MUTATION: the key counts are not compared -> observed red (an answer script of a key
+    with no source script)."""
+    source = "<p>A.</p><script>go(1);</script>"
+    answer = '<p>B.</p><script>go(1);</script><script type="module">go(2);</script>'
+    assert fix_scripts(source, answer, texts=True) is None
 
 
 # --- property test --------------------------------------------------------------------------
