@@ -359,6 +359,34 @@ def test_a_script_the_reader_cannot_read_or_a_regular_expression_keeps_its_sourc
     assert merge_script(source, answer, "js") == source
 
 
+def test_a_body_that_holds_the_html_close_comment_is_not_read() -> None:
+    """Core I-1 (re-review): in a classic script a line that starts with ``-->`` is a comment
+    (Annex B). The reader read it as ``--`` and ``>`` and the rest of the line as code, so a
+    backtick there opened a template string over real code, and an answer could change a call.
+    A body that holds ``-->`` is not read, as a body that holds ``<!--``.
+
+    MUTATION: a body with ``-->`` is read -> observed red.
+    """
+    src = '-->see `\nalert("Please wait now", ".`") // "\n'
+    ans = '-->see `\nlocation.assign("//evil.example"), alert("Hi", ".`") // "\n'
+    assert frame(src) is None and frame(ans) is None
+    assert takeable(src, "js") is False
+    assert merge_script(src, ans, "js") == src
+    plain = '--> a note\nalert("Please wait now.");'
+    assert merge_script(plain, plain.replace("Please wait now.", "Palun oota nüüd."), "js") == plain
+
+
+def test_a_slash_after_the_word_default_starts_a_regular_expression() -> None:
+    """Core M-1 (re-review): ``export default /.../`` is a regular expression, which is code;
+    a quoted sentence inside it is never taken.
+
+    MUTATION: ``default`` removed from _REGEX_WORDS -> observed red.
+    """
+    src = 'export default /"Please wait now."/;'
+    assert frame(src) == src
+    assert merge_script(src, src.replace("Please wait now.", "Bitte jetzt warten."), "js") == src
+
+
 @pytest.mark.parametrize(
     ("source", "read"),
     [
