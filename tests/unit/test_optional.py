@@ -2,7 +2,7 @@
 
 :mod:`ltbridge.pipeline.optional` is pure: it reads the text attributes of a copied segment
 (:func:`defer`), groups the values into requests (:func:`batches`), splits an answer into its
-lines (:func:`split_lines`) and writes the accepted answers back (:meth:`Deferred.render`,
+lines (:func:`split_lines`, :func:`answer_lines`) and writes the accepted answers back (:meth:`Deferred.render`,
 :func:`rendered`, :func:`as_source`). Every text is synthetic.
 """
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 from ltbridge.pipeline.optional import (
     AttrSlot,
     Deferred,
+    answer_lines,
     as_source,
     batches,
     defer,
@@ -122,6 +123,20 @@ def test_split_lines_gives_none_for_a_lost_or_an_empty_line() -> None:
     assert split_lines("Üks\nKaks\nKolm", 2) is None
     assert split_lines("Üks\n\nKolm", 3) is None
     assert split_lines("", 1) is None
+
+
+def test_answer_lines_takes_the_whole_answer_of_a_lone_value_with_a_line_break() -> None:
+    """MUTATION: answer_lines uses split_lines(answer, len(batch)) for every batch -> observed
+    red."""
+    assert answer_lines(["First line\nSecond line"], " Esimene\n Teine \n") == ["Esimene\n Teine"]
+    assert answer_lines(["First line\nSecond line"], "Esimene") == ["Esimene"]
+    assert answer_lines(["First line\nSecond line"], " \n ") is None
+
+
+def test_answer_lines_needs_one_line_for_each_value_of_any_other_batch() -> None:
+    assert answer_lines(["One", "Two"], "Üks\nKaks") == ["Üks", "Kaks"]
+    assert answer_lines(["One"], "Üks\nKaks") is None
+    assert answer_lines(["One", "Two"], "Üks") is None
 
 
 # --- rendered and as_source ----------------------------------------------------------------------
