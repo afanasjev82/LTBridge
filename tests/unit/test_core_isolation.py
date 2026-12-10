@@ -18,7 +18,7 @@ def test_core_imports_without_litestar() -> None:
         "import ltbridge.core.prompt, ltbridge.core.languages,"
         " ltbridge.core.token_budget, ltbridge.core.errors, ltbridge.core.formatting,"
         " ltbridge.core.sizing, ltbridge.core.html_tree, ltbridge.core.html_attrs,"
-        " ltbridge.core.segments,"
+        " ltbridge.core.segments, ltbridge.core.script_text,"
         " ltbridge.core.text_cut, ltbridge.core.html_cut,"
         " ltbridge.core.checks,"
         " ltbridge.pipeline.engine, ltbridge.pipeline.observer, ltbridge.pipeline.runner;"

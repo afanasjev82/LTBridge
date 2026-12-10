@@ -1,0 +1,394 @@
+"""The script reader of :mod:`ltbridge.core.script_text` and the merge of a translated script.
+
+``merge_script`` builds a script from its source and takes from the answer only the strings
+that are proven safe: the two frames (the text with the content of each string and comment
+replaced by a marker) must be equal, and each taken string must be sentence-like in the source,
+free of markup in the answer, and not a key. ``fix_scripts`` applies the merge to each
+JavaScript or JSON script of an HTML answer, paired by position with the source.
+All texts are synthetic.
+"""
+
+import json
+import random
+import re
+
+import pytest
+from ltbridge.core.script_text import (
+    fix_scripts,
+    frame,
+    merge_script,
+    script_kind,
+    sentence_like,
+)
+
+ROWS = [
+    # a sentence is taken, a selector and a one-word string are kept
+    ('var m = "Item removed from the list."; $("#cart .row").hide("fast");',
+     'var m = "Kirje eemaldati loendist."; $("#korv .rida").hide("kiire");',
+     'var m = "Kirje eemaldati loendist."; $("#cart .row").hide("fast");'),
+    # changed code: the source comes back
+    ('if (a < 2) { alert("Please try again."); }',
+     'if (a < 3) { alert("Palun proovi uuesti."); }',
+     'if (a < 2) { alert("Please try again."); }'),
+    # an added line: the source comes back
+    ('alert("Please try again.");',
+     'alert("Palun proovi uuesti.");\nTõlge: valmis',
+     'alert("Please try again.");'),
+    # a class list is two words with a space, but it is not sentence-like
+    ('el.className = "btn btn-primary";', 'el.className = "nupp nupp-peamine";',
+     'el.className = "btn btn-primary";'),
+    # an answer string with markup is not taken
+    ('t.innerHTML = "Please try again.";', 't.innerHTML = "Palun <b>proovi</b> uuesti.";',
+     't.innerHTML = "Please try again.";'),
+    # a regular expression with a quote, then a sentence
+    ("var r = /it's/g; var m = 'Please try again.';", "var r = /it's/g; var m = 'Palun proovi uuesti.';",
+     "var r = /it's/g; var m = 'Palun proovi uuesti.';"),
+    # a division is not a regular expression
+    ('var x = a / b; say("Please try again."); var y = c / d;',
+     'var x = a / b; say("Palun proovi uuesti."); var y = c / d;',
+     'var x = a / b; say("Palun proovi uuesti."); var y = c / d;'),
+    # a template string with ${} keeps its source; one without is a string
+    ('a(`Hello ${name}, welcome back.`); b(`Please try again.`);',
+     'a(`Tere ${name}, tere tulemast.`); b(`Palun proovi uuesti.`);',
+     'a(`Hello ${name}, welcome back.`); b(`Palun proovi uuesti.`);'),
+    # a comment keeps its source text
+    ('// Show the note\nsay("Please try again.");', '// Näita märkust\nsay("Palun proovi uuesti.");',
+     '// Show the note\nsay("Palun proovi uuesti.");'),
+    # a key is never taken; a ternary is not a key
+    ('var o = {"First name": 1}; var m = ok ? "Item was added." : "Item was not added.";',
+     'var o = {"Eesnimi siin": 1}; var m = ok ? "Kirje lisati." : "Kirjet ei lisatud.";',
+     'var o = {"First name": 1}; var m = ok ? "Kirje lisati." : "Kirjet ei lisatud.";'),
+    # edge whitespace of the source is kept
+    ('\n  say("Please try again.");\n', 'say("Palun proovi uuesti.");',
+     '\n  say("Palun proovi uuesti.");\n'),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("source", "answer", "expected"), ROWS)
+def test_merge_script_takes_only_the_proven_strings_of_a_javascript_answer(
+    source: str, answer: str, expected: str
+) -> None:
+    """MUTATION: no frame comparison (only the slot counts compared) -> observed red (rows 2
+    and 3).
+    MUTATION: ``=`` removed from the characters before a regular expression -> observed red
+    (row 6).
+    MUTATION: ``/`` always starts a regular expression -> observed red (row 7).
+    MUTATION: the text parts of a template string with ``${`` are taken as template strings
+    -> observed red (row 8).
+    MUTATION: a comment takes the answer text -> observed red (row 9).
+    MUTATION: no key-position rule -> observed red (row 10).
+    MUTATION: the answer string may hold ``<`` and ``>`` -> observed red (row 5).
+    MUTATION: the upper-case-or-end-mark rule of ``sentence_like`` removed -> observed red
+    (row 4).
+    MUTATION: the edge whitespace of the source is not put back -> observed red (row 11).
+
+    Note: a template string with ``${`` is kept also by ``sentence_like`` (``{`` is a code
+    character), so the mutation "take it as one template string" stays green."""
+    assert merge_script(source, answer, "js") == expected
+
+
+def test_an_answer_string_with_a_line_break_is_taken_only_in_a_template_string() -> None:
+    """MUTATION: no line-break rule for quoted strings -> observed red."""
+    source = 'a("Please try again."); b(`Please try again.`);'
+    answer = 'a("Palun proovi\\\nuuesti."); b(`Palun proovi\nuuesti.`);'
+    assert merge_script(source, answer, "js") == (
+        'a("Please try again."); b(`Palun proovi\nuuesti.`);'
+    )
+
+
+def test_an_empty_answer_string_is_not_taken() -> None:
+    """An empty answer string keeps the source string."""
+    source = 'say("Please try again.");'
+    assert merge_script(source, 'say("");', "js") == source
+
+
+def test_an_unterminated_string_or_comment_gives_the_source() -> None:
+    """A frame of None is never equal to a frame: an unterminated part gives the source."""
+    source = 'say("Please try again.");'
+    assert frame('say("Please try again.);') is None
+    assert frame("x = 1; /* note") is None
+    assert frame("t(`Hello ${name}, welcome.);") is None
+    assert merge_script(source, 'say("Palun proovi uuesti.);', "js") == source
+    assert merge_script('say("Please try again.);', 'say("Palun proovi uuesti.);', "js") == (
+        'say("Please try again.);'
+    )
+
+
+def test_a_regular_expression_after_return_or_typeof_is_read_as_a_literal() -> None:
+    """``return /"/`` holds no string: the quote is inside the literal."""
+    source = 'function f() { return /"/; } say("Please try again.");'
+    answer = 'function f() { return /"/; } say("Palun proovi uuesti.");'
+    assert merge_script(source, answer, "js") == answer
+    assert frame("x = typeof /'/;") == "x = typeof /'/;"
+
+
+def test_a_slash_inside_a_class_of_a_regular_expression_does_not_end_it() -> None:
+    """``/[/"]/`` is one literal; the quote in the class is not a string."""
+    source = 'var r = /[/"]x/g; say("Please try again.");'
+    answer = 'var r = /[/"]x/g; say("Palun proovi uuesti.");'
+    assert merge_script(source, answer, "js") == answer
+
+
+JSON_SOURCE = (
+    '{"@type": "Product", "name": "Blue drill", '
+    '"description": "A strong drill for home use.", "url": "https://x.example/p/1"}'
+)
+JSON_ANSWER = (
+    '{"@type": "Toode", "name": "Sinine trell", '
+    '"description": "Tugev trell koduseks kasutuseks.", "url": "https://x.example/et/p/1"}'
+)
+
+
+def test_merge_script_takes_the_sentence_like_values_of_a_json_answer() -> None:
+    """``@type`` (one word) and ``url`` (``/``) keep their source; the keys are never taken.
+
+    NOTE: the brief says "only ``description`` is taken". ``"Blue drill"`` is sentence-like
+    by the brief's own rule (two letter runs, a space, upper-case first letter; compare
+    ``"Item removed"``), so ``name`` is taken too. Recorded as a concern in the task report."""
+    got = merge_script(JSON_SOURCE, JSON_ANSWER, "json")
+    assert json.loads(got) == {
+        "@type": "Product",
+        "name": "Sinine trell",
+        "description": "Tugev trell koduseks kasutuseks.",
+        "url": "https://x.example/p/1",
+    }
+
+
+def test_a_json_answer_whose_keys_are_translated_keeps_the_source_keys() -> None:
+    """A string in key position is never taken.
+
+    MUTATION: no key-position rule -> observed red."""
+    source = '{"Full name": "Blue drill.", "Short note": "A strong drill."}'
+    answer = '{"Täisnimi siin": "Sinine trell.", "Lühike märkus": "Tugev trell."}'
+    assert json.loads(merge_script(source, answer, "json")) == {
+        "Full name": "Sinine trell.",
+        "Short note": "Tugev trell.",
+    }
+
+
+def test_a_json_result_that_does_not_parse_gives_the_source() -> None:
+    """A tab in a JSON string is valid JavaScript and invalid JSON.
+
+    MUTATION: no ``json.loads`` check -> observed red."""
+    answer = JSON_ANSWER.replace("Tugev trell", "Tugev\ttrell")
+    assert merge_script(JSON_SOURCE, answer, "json") == JSON_SOURCE
+    assert merge_script(JSON_SOURCE, answer, "js") != JSON_SOURCE
+
+
+def test_a_json_answer_with_a_different_frame_gives_the_source() -> None:
+    """A changed key order or an added member is a changed frame."""
+    answer = '{"name": "Sinine trell", "@type": "Toode"}'
+    assert merge_script(JSON_SOURCE, answer, "json") == JSON_SOURCE
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Add to cart.", True),
+        ("Item removed", True),
+        ("Remove", False),
+        ("btn btn-primary", False),
+        ("ul li", False),
+        ("click touchstart", False),
+        ("a/b c", False),
+        ("added to cart", False),
+        ("added to cart!", True),
+        ("A b_c", False),
+        ("Ab-cd", False),
+        ("12 34.", False),
+    ],
+)
+def test_sentence_like_accepts_only_plain_sentences(text: str, expected: bool) -> None:
+    """MUTATION: the upper-case-or-end-mark rule removed -> observed red.
+    MUTATION: the whitespace rule removed -> observed red."""
+    assert sentence_like(text) is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, "js"),
+        ("", "js"),
+        ("text/javascript", "js"),
+        (" Text/JavaScript ", "js"),
+        ("application/javascript", "js"),
+        ("module", "js"),
+        ("MODULE", "js"),
+        ("application/ld+json", "json"),
+        ("application/json", "json"),
+        ("text/template", None),
+        ("importmap", None),
+        ("text/babel", None),
+    ],
+)
+def test_script_kind_names_javascript_and_json_and_nothing_else(
+    value: str | None, expected: str | None
+) -> None:
+    """The type value is compared after ``strip()`` and ASCII lower case."""
+    assert script_kind(value) == expected
+
+
+PAGE_SOURCE = (
+    '<p>Hi there.</p><script>var m = "Please try again."; $("#cart").hide();</script>'
+    '<script type="text/template"><b>Hello there.</b></script>'
+)
+PAGE_ANSWER = (
+    '<p>Tere seal.</p><script>var m = "Palun proovi uuesti."; $("#korv").hide();</SCRIPT>'
+    '<script type="text/template"><b>Tere seal.</b></script>'
+)
+
+
+def test_fix_scripts_merges_the_javascript_body_and_keeps_the_template_body() -> None:
+    """MUTATION: every script is merged as JavaScript (no kind check) -> observed red."""
+    assert fix_scripts(PAGE_SOURCE, PAGE_ANSWER) == (
+        '<p>Tere seal.</p><script>var m = "Palun proovi uuesti."; $("#cart").hide();</SCRIPT>'
+        '<script type="text/template"><b>Tere seal.</b></script>'
+    )
+
+
+def test_fix_scripts_reads_the_kind_from_the_source_start_tag() -> None:
+    """A JSON-LD script is merged with the JSON rules; the answer start tag is kept.
+
+    MUTATION: the edge whitespace of the source is not put back -> observed red."""
+    source = f'<div>A</div><script type="application/ld+json">\n{JSON_SOURCE}\n</script>'
+    answer = f'<div>B</div><script type="application/json">{JSON_ANSWER}</script>'
+    got = fix_scripts(source, answer)
+    assert got.startswith('<div>B</div><script type="application/json">\n')
+    assert got.endswith("\n</script>")
+    body = got[len('<div>B</div><script type="application/json">') : -len("</script>")]
+    assert json.loads(body)["url"] == "https://x.example/p/1"
+    assert json.loads(body)["description"] == "Tugev trell koduseks kasutuseks."
+
+
+def test_fix_scripts_returns_the_answer_when_the_numbers_of_scripts_differ() -> None:
+    """The scripts cannot be paired by position."""
+    answer = '<p>Tere seal.</p><script>var m = "Palun proovi uuesti."; $("#korv").hide();</script>'
+    assert fix_scripts(PAGE_SOURCE, answer) == answer
+
+
+def test_fix_scripts_puts_the_source_body_back_when_the_answer_code_changed() -> None:
+    """A changed selector outside a string is a changed frame: the source body comes back."""
+    source = '<p>A.</p><script>$("#cart").hide(); go(1);</script>'
+    answer = '<p>B.</p><script>$("#cart").hide(); go(2);</script>'
+    assert fix_scripts(source, answer) == '<p>B.</p><script>$("#cart").hide(); go(1);</script>'
+
+
+# --- property test --------------------------------------------------------------------------
+
+_CODE = [
+    "var a = 1;",
+    "f(x, y);",
+    "if (a) { b(); }",
+    "x = a / b;",
+    "y = (c + 1) / 2 / d;",
+    "obj.go();",
+    "n = i++ / 4;",
+]
+_REGEX = [
+    "var r = /a[/]b\\/c/g;",
+    "ok = /x'y\"z/.test(s);",
+    "if (/^[a-z]+$/i.test(v)) { go(); }",
+    "s = s.replace(/`/g, '');",
+]
+_SOURCE_TEXTS = [
+    "Please try again.",
+    "Item was added to the cart.",
+    "Your order is ready",
+    "btn btn-primary",
+    "#main .row",
+    "Remove",
+    "click touchstart",
+    "",
+]
+_ANSWER_TEXTS = [
+    "Palun proovi uuesti.",
+    "Kirje lisati korvi.",
+    "Teie tellimus on valmis",
+    "nupp nupp-peamine",
+    "Eemalda",
+    "x",
+]
+_COMMENTS = [("// note here\n", "// märkus siin\n"), ("/* block note */", "/* ploki märkus */")]
+
+
+def _piece(rng: random.Random) -> tuple[str, str, str, str]:
+    """``(kind, source, answer, expected)`` of one random piece of a script."""
+    kind = rng.choice(["code", "regex", "string", "template", "comment"])
+    if kind == "code":
+        code = rng.choice(_CODE)
+        return kind, code, code, code
+    if kind == "regex":
+        code = rng.choice(_REGEX)
+        return kind, code, code, code
+    if kind == "comment":
+        src, ans = rng.choice(_COMMENTS)
+        return kind, src, ans, src
+    if kind == "template":
+        return (
+            kind,
+            "t(`Hello ${name}, welcome.`);",
+            "t(`Tere ${name}, tere.`);",
+            "t(`Hello ${name}, welcome.`);",
+        )
+    q = rng.choice(["'", '"', "`"])
+    src, ans = rng.choice(_SOURCE_TEXTS), rng.choice(_ANSWER_TEXTS)
+    got = ans if sentence_like(src) else src
+    return kind, f"say({q}{src}{q});", f"say({q}{ans}{q});", f"say({q}{got}{q});"
+
+
+def _script(rng: random.Random) -> list[tuple[str, str, str, str]]:
+    """A random script: a code piece first, then up to eight random pieces."""
+    code = rng.choice(_CODE)
+    return [("code", code, code, code)] + [_piece(rng) for _ in range(rng.randint(0, 8))]
+
+
+def test_a_merged_script_keeps_the_source_frame_and_changes_only_strings() -> None:
+    """300 random scripts; every string and comment of the answer holds other text.
+
+    The expected result is built piece by piece: code, regular expressions, comments and
+    templates with ``${`` keep their source, and a string takes the answer exactly when its
+    source is sentence-like. So the result differs from the source only inside strings.
+
+    MUTATION: a comment takes the answer text -> observed red.
+    MUTATION: ``/`` always starts a regular expression -> observed red.
+    MUTATION: ``=`` removed from the characters before a regular expression -> observed red.
+    MUTATION: the edge whitespace of the source is not put back -> observed red."""
+    rng = random.Random(20261210)
+    for _ in range(300):
+        pieces = _script(rng)
+        sep = rng.choice([" ", "\n", "  "])
+        source = sep.join(p[1] for p in pieces)
+        answer = sep.join(p[2] for p in pieces)
+        expected = sep.join(p[3] for p in pieces)
+        got = merge_script(source, answer, "js")
+        assert frame(source) is not None, source
+        assert frame(got) == frame(source), source
+        assert got == expected, source
+
+
+def test_a_merged_script_whose_answer_changed_one_code_character_is_the_source() -> None:
+    """300 random scripts; the answer also changes one character of a code piece.
+
+    MUTATION: no frame comparison (only the slot counts compared) -> observed red."""
+    rng = random.Random(20261210)
+    for _ in range(300):
+        pieces = _script(rng)
+        code_at = [i for i, p in enumerate(pieces) if p[0] == "code"]
+        k = rng.choice(code_at)
+        code = pieces[k][2]
+        spots = [i for i, ch in enumerate(code) if not ch.isspace()]
+        at = rng.choice(spots)
+        changed = code[:at] + ("Q" if code[at] != "Q" else "R") + code[at + 1 :]
+        answers = [p[2] for p in pieces]
+        answers[k] = changed
+        source = " ".join(p[1] for p in pieces)
+        answer = " ".join(answers)
+        assert merge_script(source, answer, "js") == source, (source, answer)
+
+
+def test_the_frame_replaces_string_and_comment_contents_by_one_marker() -> None:
+    """Quotes and comment delimiters stay; only the content is replaced."""
+    got = frame("a('x'); // c\nb(\"y\"); /* d */ c(`z`);")
+    assert got is not None
+    assert re.fullmatch(r"a\('(.)'\); //(.)\nb\(\"(.)\"\); /\*(.)\*/ c\(`(.)`\);", got)
+    assert len(set(got) - set("a('); //\nb(\"); /**/ c(`);")) == 1
