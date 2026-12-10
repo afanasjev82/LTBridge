@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    from .config import split_flag, split_number
+    from .config import html_flag, split_flag, split_number
 
     p = argparse.ArgumentParser(
         prog="ltbridge",
@@ -200,14 +200,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--html-texts",
         action=argparse.BooleanOptionalAction,
-        default=split_flag("LTBRIDGE_HTML_TEXTS"),
+        default=html_flag("LTBRIDGE_HTML_TEXTS", True),
         help=(
             "On HTML that is cut (a long text, or the repair of a failed short answer), also "
-            "translate the text attributes (alt, title, placeholder, ...) and the "
-            "sentence-like strings of scripts; a piece that fails keeps its source "
-            "text and is not marked. --no-html-texts = copy them as v0.2.1 does. Also "
-            "LTBRIDGE_HTML_TEXTS: off only for 0/false/off/no, anything else is on "
-            "(default: on)"
+            "translate the text attributes (alt, title, placeholder, ...); a piece that fails "
+            "keeps its source text and is not marked. --no-html-texts = copy them as v0.2.1 "
+            "does. Also LTBRIDGE_HTML_TEXTS: on for 1/true/on/yes, off for 0/false/off/no, "
+            "unset or empty is the default, anything else is off with a warning (default: on)"
+        ),
+    )
+    p.add_argument(
+        "--html-script-texts",
+        action=argparse.BooleanOptionalAction,
+        default=html_flag("LTBRIDGE_HTML_SCRIPT_TEXTS", False),
+        help=(
+            "With --html-texts, also translate the proven sentence-like strings of JavaScript "
+            "and JSON-LD scripts; off = each script keeps its source body. Also "
+            "LTBRIDGE_HTML_SCRIPT_TEXTS: on for 1/true/on/yes, off for 0/false/off/no, unset "
+            "or empty is the default, anything else is off with a warning (default: off)"
         ),
     )
     p.add_argument(
@@ -318,6 +328,7 @@ def _export_env(config: Config, resolved_model: str | None) -> None:
     os.environ["LTBRIDGE_SPLIT_MAX_CALLS"] = str(config.split_max_calls)
     os.environ["LTBRIDGE_SPLIT_DEADLINE_S"] = str(config.split_deadline_s)
     os.environ["LTBRIDGE_HTML_TEXTS"] = "1" if config.html_texts else "0"
+    os.environ["LTBRIDGE_HTML_SCRIPT_TEXTS"] = "1" if config.html_script_texts else "0"
 
 
 def main() -> None:
@@ -349,6 +360,7 @@ def main() -> None:
         split_max_calls=args.split_max_calls,
         split_deadline_s=args.split_deadline_s,
         html_texts=args.html_texts,
+        html_script_texts=args.html_script_texts,
     )
 
     # Fail fast, before Granian spawns anything — matches the Rust reference's

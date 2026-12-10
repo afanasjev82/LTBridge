@@ -129,6 +129,12 @@ def _split_row(config: Config) -> str:
     )
 
 
+def _script_texts_row(config: Config) -> str:
+    if not config.html_script_texts:
+        return "off"
+    return "on" if config.html_texts else "on (no effect: html texts is off)"
+
+
 def _runtime_rows(
     config: Config, resolved_model: str | None, workers: int
 ) -> list[tuple[str, str]]:
@@ -147,6 +153,9 @@ def _runtime_rows(
         # Python-specific: --mark-fallback has no Rust equivalent
         ("mark fallback", "on" if config.mark_fallback else "off"),
         ("split", _split_row(config)),  # Python-specific: --split has no Rust equivalent
+        # Python-specific: --html-texts and --html-script-texts have no Rust equivalent
+        ("html texts", "on" if config.html_texts else "off"),
+        ("html script texts", _script_texts_row(config)),
         ("workers", str(workers)),  # Python-specific: --workers has no Rust equivalent
     ]
 

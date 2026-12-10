@@ -224,6 +224,28 @@ def test_render_banner_split_row() -> None:
     ) in _runtime_rows(_make_config(split_max_tokens=8192, split_deadline_s=0), None, 1)
 
 
+@pytest.mark.parametrize(
+    ("texts", "scripts", "texts_row", "scripts_row"),
+    [
+        (True, False, "on", "off"),
+        (False, False, "off", "off"),
+        (True, True, "on", "on"),
+        (False, True, "off", "on (no effect: html texts is off)"),
+    ],
+)
+def test_the_banner_shows_the_two_html_text_settings(
+    texts: bool, scripts: bool, texts_row: str, scripts_row: str
+) -> None:
+    """Design F8: the banner names both HTML text switches; a script switch that has no effect
+    says so.
+
+    MUTATION: the html texts row removed -> observed red.
+    MUTATION: the html script texts row shows only on/off -> observed red."""
+    rows = _runtime_rows(_make_config(html_texts=texts, html_script_texts=scripts), None, 1)
+    assert ("html texts", texts_row) in rows
+    assert ("html script texts", scripts_row) in rows
+
+
 @pytest.mark.parametrize("workers", [1, 3])
 def test_render_banner_workers_row_is_python_specific(workers: int) -> None:
     text = render_banner(_make_config(llm_model="m"), resolved_model=None, workers=workers)
