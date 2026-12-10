@@ -9,6 +9,7 @@ the exception net. Every text is synthetic. The finding ids are those of the rev
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any
@@ -363,6 +364,69 @@ async def test_an_exception_in_the_attribute_path_keeps_the_source_and_serves_th
     assert all(TITLE not in m and "request" not in m for m in logged)
     if place != "defer":
         assert res.stats.attr_texts == res.stats.attr_kept == 2
+
+
+async def test_an_exception_in_one_batch_task_keeps_only_that_batch_and_cancels_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """R-5 (re-review): an exception in a step of ``send`` outside its old ``try`` (here the
+    building of the request text, ``batch_text``) left the task group: the group cancelled the
+    other batches and the request task, which kept ``cancelling() == 1``. Now ``send`` catches
+    it, writes the WARNING of its place, and only that batch keeps its source. ``batch_text``
+    is not a check.
+
+    MUTATION: send calls batch_text before its try (as in 58c533f) -> observed red.
+    """
+    alts = gallery_alts()
+    real = optional.batch_text
+
+    def breaks_the_second_batch(batch: list[str]) -> str:
+        if batch[0] == alts[20]:
+            raise _Boom("a text of the request")
+        return real(batch)
+
+    monkeypatch.setattr(runner, "batch_text", breaks_the_second_batch)
+    with caplog.at_level(logging.WARNING, logger="ltbridge.split"):
+        res, fake = await run_html(gallery_page())
+    task = asyncio.current_task()
+    assert task is not None and task.cancelling() == 0
+    assert warnings_of(caplog) == ["optional piece failed (place=batch type=_Boom)"]
+    assert len(batch_indexes(fake, batch_of(alts))) == 2
+    for i, alt in enumerate(alts):
+        expected = f'alt="{alt}"' if 20 <= i < 40 else attr("alt", alt)
+        assert res.translated.count(expected) == 2
+    assert res.stats.attr_texts == 50 and res.stats.attr_kept == 20
+    assert res.fallback is None
+
+
+async def test_an_exception_in_a_script_task_keeps_only_that_script_and_cancels_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """R-5 (re-review): the same for ``send_script``: an exception before its old ``try`` (here
+    in the optional call) keeps the source body of that script only; the batch of the text
+    attributes is applied. ``_optional_call`` is not a check.
+
+    MUTATION: send_script calls _optional_call before its try (as in 58c533f) -> observed red.
+    """
+    q = wrapper_page().replace("<!-- b -->", f"<!-- b -->{SCRIPT}", 1)
+    real = runner._Run._optional_call
+
+    async def breaks_the_script(self: Any, text: str, expansion: float) -> Any:
+        if text == SCRIPT_BODY.strip():
+            raise _Boom("a text of the request")
+        return await real(self, text, expansion)
+
+    monkeypatch.setattr(runner._Run, "_optional_call", breaks_the_script)
+    with caplog.at_level(logging.WARNING, logger="ltbridge.split"):
+        res, _ = await run_html(q, reply=script_reply(SCRIPT_ANSWER), html_script_texts=True)
+    task = asyncio.current_task()
+    assert task is not None and task.cancelling() == 0
+    assert warnings_of(caplog) == ["optional piece failed (place=script type=_Boom)"]
+    assert SCRIPT in res.translated
+    assert attr("title", TITLE) in res.translated and attr("alt", ALT) in res.translated
+    assert res.stats.script_texts == res.stats.script_kept == 1
+    assert res.stats.attr_kept == 0
+    assert res.fallback is None
 
 
 async def test_an_exception_in_the_script_merge_keeps_the_source_body(
