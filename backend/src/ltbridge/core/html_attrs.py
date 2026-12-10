@@ -70,7 +70,7 @@ _CHARREF = re.compile(r"&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)"
 _ASCII_ALNUM = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
 #: What makes a value not plain text (:func:`plain_text`).
 _NOT_PLAIN = re.compile(
-    r"[{}<>\\`]|\[\[|\]\]|://|[%$][A-Za-z0-9{]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f  ]"
+    r"[{}<>\\`]|\[\[|\]\]|://|[%$][A-Za-z0-9{]|[\x00-\x09\x0b\x0c\x0e-\x1f\x7f  ]"
 )
 
 #: One proof C entry: the browser name of a start tag, its protected attributes as
@@ -114,8 +114,9 @@ def attr_value(raw: str) -> str:
 def plain_text(value: str) -> bool:
     """False when the decoded ``value`` holds a mark of code, a template or an address: one of
     ``{ } < >``, a backslash, a backtick, ``[[``, ``]]``, ``://``, a ``%`` or ``$`` directly
-    before an ASCII letter, digit or ``{``, a control character other than tab, LF and CR,
-    U+007F, U+2028 or U+2029. Else True."""
+    before an ASCII letter, digit or ``{``, a control character other than LF and CR (a tab is
+    such a character: the value rules of an answer refuse it, R-3), U+007F, U+2028 or U+2029.
+    Else True."""
     return _NOT_PLAIN.search(value) is None
 
 

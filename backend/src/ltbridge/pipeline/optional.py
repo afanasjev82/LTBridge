@@ -248,8 +248,9 @@ def answer_lines(batch: Sequence[str], answer: str) -> list[str] | None:
     A batch that is one value with a line break (:func:`batches` sends it alone) takes the
     whole stripped answer, because a faithful answer to it has more than one line. A batch of
     one other value takes :func:`split_lines` with one line. A batch of two or more values takes
-    one numbered line for each value (:func:`_numbered_lines`). Each answer must pass
-    :func:`value_ok` against its value, or the whole batch is None.
+    one numbered line for each value (:func:`_numbered_lines`); because the values of a batch
+    are different, two lines with the same text (compared after the strip) make it None (R-1).
+    Each answer must pass :func:`value_ok` against its value, or the whole batch is None.
     """
     lines: list[str] | None
     if len(batch) == 1 and _multiline(batch[0]):
@@ -259,6 +260,8 @@ def answer_lines(batch: Sequence[str], answer: str) -> list[str] | None:
         lines = split_lines(answer, 1)
     else:
         lines = _numbered_lines(answer, len(batch))
+        if lines is not None and len({line.strip() for line in lines}) != len(lines):
+            lines = None  # R-1: two different values got the same text
     if lines is None or not all(value_ok(s, v) for s, v in zip(batch, lines, strict=True)):
         return None
     return lines
