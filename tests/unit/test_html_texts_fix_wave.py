@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import Any
 
 import pytest
@@ -455,7 +454,8 @@ async def test_the_optional_phase_ends_at_its_own_limit_and_keeps_the_answers_it
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """LS-04, ruling 21: calls that still run at the end of the phase are cancelled, their
-    values keep the source, and the request is served with no mark.
+    values keep the source, and the request is served with no mark. R-6 (re-review): no
+    wall-clock assertion; the count of cancelled calls proves that the phase ended.
 
     MUTATION: the phase window of _optional_pieces is not set -> observed red.
     """
@@ -468,9 +468,7 @@ async def test_the_optional_phase_ends_at_its_own_limit_and_keeps_the_answers_it
             return Reply(delay_s=3.0)
         return Reply()
 
-    began = time.monotonic()
     res, fake = await run_html(q, reply=reply)
-    assert time.monotonic() - began < 1.5
     assert len(batch_indexes(fake, is_batch)) == 3
     assert fake.cancelled == 2
     fast = gallery_alts()[:20]
