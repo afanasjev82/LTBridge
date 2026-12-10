@@ -446,25 +446,31 @@ def test_tokenize_with_many_unclosed_raw_openers_is_fast(text: str) -> None:
         ("<!-- c --> a <!-- c -->", {"<!--": 2, "-->": 2}),
         ("<!-->", {"<!--": 1}),
         # Any other declaration, and a processing instruction.
-        ("<!DOCTYPE html><p>x</p>", {"<!": 1, "</": 1}),
+        ("<!DOCTYPE html><p>x</p>", {"<!": 1}),
         ("<!doctype html>", {"<!": 1}),
         ("a <![CDATA[ x ]]> b", {"<!": 1}),
         ("a <!x y> b", {"<!": 1}),
         ("a <?x y ?> b", {"<?": 1}),
-        # Every "</" not followed by ">" and not a listed end tag, at the end included: a bogus
-        # comment and the end tag of any other element share one key.
+        # The bogus-comment opener: a "</" followed by a character that is not an ASCII letter
+        # and not ">", at the end included. A real end tag ("</" and an ASCII letter) is rule
+        # T's (tag_counts), not counted here unless its name is listed.
         ("a </ b> c", {"</": 1}),
         ("a </П b", {"</": 1}),
+        ("a </П> c", {"</": 1}),
         ("a </1>", {"</": 1}),
+        ("a </1> c", {"</": 1}),
         ("a </", {"</": 1}),
         ("a </ſ b", {"</": 1}),  # not an ASCII letter, though it folds to "s"
         ("a </> b", {}),
-        ("a </b> c", {"</": 1}),
-        ("Choose red and</or blue.", {"</": 1}),
+        ("a </> c", {}),
+        ("a </b> c", {}),
+        ("a </B> c", {}),
+        ("Choose red and</or blue.", {}),
         ("Выберите красный и</или синий.", {"</": 1}),
-        # A listed end tag needs what ends a tag name in a browser after its name.
-        ("</title_>", {"</": 1}),
-        ("</noscript->", {"</": 1}),
+        # A listed end tag needs what ends a tag name in a browser after its name; "</title_>"
+        # and "</noscript->" are end tags of other names, so not counted here.
+        ("</title_>", {}),
+        ("</noscript->", {}),
         ("</title>", {"</title": 1}),
         ("</title\t>", {"</title": 1}),
         ("</title/>", {"</title": 1}),
@@ -485,7 +491,7 @@ def test_tokenize_with_many_unclosed_raw_openers_is_fast(text: str) -> None:
         ("<plaintext>a", {"<plaintext": 1}),
         ("<template>a</template>", {"<template": 1, "</template": 1}),
         # A longer name is another element; a letter or digit must not follow.
-        ("<scripts> <titles> <style1> </scriptx>", {"</": 1}),
+        ("<scripts> <titles> <style1> </scriptx>", {}),
         ("<ſcript>", {}),
         # Text that opens nothing, and ordinary tags.
         ("5 < 10 and 20 > 15", {}),
@@ -493,8 +499,8 @@ def test_tokenize_with_many_unclosed_raw_openers_is_fast(text: str) -> None:
         ("x<y", {}),
         ("< Back", {}),
         ("Back <", {}),
-        ("<p>a <b>b</b></p>", {"</": 2}),
-        ("<p>a <br> b</p>", {"</": 1}),
+        ("<p>a <b>b</b></p>", {}),
+        ("<p>a <br> b</p>", {}),
         ("", {}),
     ],
 )
@@ -508,7 +514,30 @@ def test_swallow_counts_reads_raw_text() -> None:
     loader = "<script>document.write('<script src=a.js><\\/script>')</script>"
     assert h.swallow_counts(loader) == {"<script": 2, "</script": 1}
     block = "<!--\n<div>Sale</div>\n<!-- end -->"
-    assert h.swallow_counts(block) == {"<!--": 2, "-->": 1, "</": 1}
+    assert h.swallow_counts(block) == {"<!--": 2, "-->": 1}
+
+
+@pytest.mark.parametrize(
+    ("after", "closer"),
+    [
+        pytest.param("\t", True, id="tab"),
+        pytest.param("\n", True, id="line-feed"),
+        pytest.param("\f", True, id="form-feed"),
+        pytest.param("\r", True, id="carriage-return"),
+        pytest.param(" ", True, id="space"),
+        pytest.param("/", True, id="slash"),
+        pytest.param(">", True, id="gt"),
+        pytest.param("", True, id="end-of-text"),
+        pytest.param("_", False, id="underscore"),
+        pytest.param("-", False, id="dash"),
+    ],
+)
+def test_swallow_counts_listed_closer_lookahead(after: str, closer: bool) -> None:
+    # "</title" is the listed closer only when what follows ends a tag name in a browser.
+    # Otherwise it is the end tag of another name: an ASCII letter follows "</", so it is not
+    # counted at all (rule T counts it, under its browser name).
+    expected = {"</title": 1} if closer else {}
+    assert h.swallow_counts("a </title" + after) == expected
 
 
 @pytest.mark.parametrize(
@@ -518,9 +547,18 @@ def test_swallow_counts_reads_raw_text() -> None:
         ("<details><summary>x</summary>", {"details": 1, "summary": 1}, {"summary": 1}),
         ("a </svg> b", {}, {"svg": 1}),
         ("<P>a</P>", {"p": 1}, {"p": 1}),
-        # The name as the tokenizer gives it: "-" is a name character, "_" is not.
+        # The browser name: up to whitespace, "/" or ">", ASCII letters lower-cased.
         ("</noscript->", {}, {"noscript-": 1}),
-        ("</title_>", {}, {"title": 1}),
+        ("</title_>", {}, {"title_": 1}),
+        ("</details.x>", {}, {"details.x": 1}),
+        ("</details\x0b>", {}, {"details\x0b": 1}),
+        ("</p\xa0>", {}, {"p\xa0": 1}),
+        ("<title_>x</title_>", {"title_": 1}, {"title_": 1}),
+        ("<DIV class=a>x</DIV >", {"div": 1}, {"div": 1}),
+        ("<Ä>x</Ä>", {}, {}),
+        ("<aÄ>x</AÄ>", {"aÄ": 1}, {"aÄ": 1}),
+        ("<svg><path/></svg>", {"svg": 1, "path": 1}, {"svg": 1}),
+        ("<br_>", {"br_": 1}, {}),
         # Void elements are not counted: they hold no content, so they cannot hide text.
         ("a<br>b<br/><img src=x><hr></br>", {}, {}),
         ("<p>a<br>b</p>", {"p": 1}, {"p": 1}),

@@ -43,10 +43,11 @@ class CheckRules:
     ``cut``). ``cut``: the unit was made by a cut. ``dense``: the short check uses
     ``SHORT_RATIO_DENSE``. ``html``: the request's format is ``html`` and the unit is not a
     :data:`~ltbridge.core.segments.KIND_RUN` text run (a run's answer is escaped, so it cannot
-    make markup): the answer may not add or drop a start tag or an end tag
-    (:func:`~ltbridge.core.html_tree.tag_counts`) or a marker that hides text in a browser
-    (:func:`~ltbridge.core.html_tree.swallow_counts`), no stray markup may be added even where
-    ``markup`` is False, and the empty and short checks count visible text only. Known limit:
+    make markup): the answer may not add or drop a start tag, drop an end tag
+    (:func:`~ltbridge.core.html_tree.tag_counts`; an added end tag is allowed) or add or drop
+    a marker that hides text in a browser (:func:`~ltbridge.core.html_tree.swallow_counts`),
+    no stray markup may be added even where ``markup`` is False, and the empty and short
+    checks count visible text only. Known limit:
     an answer that moves text into a comment, a script or an attribute and keeps every count is
     not seen by these rules; only the empty and short checks on visible text apply to it.
     """
@@ -138,10 +139,15 @@ def check_structure(
     (:func:`~ltbridge.core.html_tree.stray_markup_count`): a stray ``<!--`` or ``<script>``
     could pair with markup copied after it in the joined text and hide what lies between.
 
-    With ``html`` it fails when the answer adds or drops a start tag or an end tag of any name
-    (:func:`~ltbridge.core.html_tree.tag_counts`, compared both ways): a dropped
-    ``</details>`` or an added ``<svg>`` hides the rest of the page; inline tags may change
-    their order. It also fails when the answer's
+    With ``html`` it fails when the answer adds or drops a start tag of any name, or holds
+    fewer end tags of some name than the source (:func:`~ltbridge.core.html_tree.tag_counts`,
+    by browser name; rule T). The start tags are compared both ways and the end tags one way:
+    an added start tag can open an element that hides what follows (an added ``<svg>`` hides
+    the rest of the page), and a dropped end tag can leave one open (a dropped ``</details>``);
+    an added end tag can only close an element early, so it is allowed (optional closers such
+    as ``</li>`` and ``</p>``, ``<path/>`` written as ``<path></path>``). Inline tags may change
+    their order. The rule is the same for a unit, a whole first attempt and the join. It also
+    fails when the answer's
     :func:`~ltbridge.core.html_tree.swallow_counts` differ from the source's: the engine may
     rewrite the inside of a comment or a script (translate its text or a string), but may not
     add or drop a marker after which a browser hides what follows (``<!-- translation <!--
@@ -171,7 +177,11 @@ def check_structure(
     if (rules.markup or rules.html) and not tags:
         tags = html_tree.stray_markup_count(answer) > html_tree.stray_markup_count(source)
     if rules.html and not tags:
-        tags = html_tree.tag_counts(answer) != html_tree.tag_counts(source)
+        answer_starts, answer_ends = html_tree.tag_counts(answer)
+        source_starts, source_ends = html_tree.tag_counts(source)
+        tags = answer_starts != source_starts or any(
+            answer_ends[name] < n for name, n in source_ends.items()
+        )
     if rules.html and not tags:
         answer_markers = html_tree.swallow_counts(answer)
         source_markers = html_tree.swallow_counts(source)
