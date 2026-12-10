@@ -67,7 +67,7 @@ from .observer import (
     TranslateStats,
     publish,
 )
-from .optional import Deferred, as_source, batches, defer, rendered, split_lines
+from .optional import Deferred, answer_lines, as_source, batches, defer, rendered
 
 #: After this many engine failures in one request (retries count), no new call starts.
 MAX_ENGINE_FAILURES = 3
@@ -427,7 +427,7 @@ class _Run:
             done = await self._optional_call(sent)
             if done is None:
                 return
-            lines = split_lines(done.text, len(batch))
+            lines = answer_lines(batch, done.text)
             if check_answer(sent, done.text, done.finish_reason, rules) or lines is None:
                 return
             answers.update(zip(batch, lines, strict=True))

@@ -127,6 +127,19 @@ def split_lines(answer: str, n: int) -> list[str] | None:
     return lines
 
 
+def answer_lines(batch: Sequence[str], answer: str) -> list[str] | None:
+    """The answer of each value of ``batch``, or None when ``answer`` does not fit it.
+
+    A batch that is one value with a line break (:func:`batches` sends it alone) takes the
+    whole stripped answer, because a faithful answer to it has more than one line. Every other
+    batch takes :func:`split_lines` with one line for each value.
+    """
+    if len(batch) == 1 and _multiline(batch[0]):
+        whole = answer.strip()
+        return [whole] if whole else None
+    return split_lines(answer, len(batch))
+
+
 def rendered(parts: Sequence[str | Deferred]) -> list[str]:
     """Each part as text, a :class:`Deferred` with its accepted answers in place."""
     return [p.render() if isinstance(p, Deferred) else p for p in parts]

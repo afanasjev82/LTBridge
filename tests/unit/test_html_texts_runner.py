@@ -123,6 +123,22 @@ async def test_wrapper_title_and_lone_image_alt_of_a_cut_page_are_translated() -
     assert fake.units[-1] == f"{TITLE}\n{ALT}"
 
 
+async def test_attribute_value_with_a_line_break_is_sent_alone_and_translated() -> None:
+    """A lone value with a line break takes the whole answer, which has more than one line.
+
+    MUTATION: answer_lines uses split_lines(answer, len(batch)) for every batch -> observed red.
+    """
+    multi = "Click to see\nthe details"
+    q = wrapper_page().replace(TITLE, multi, 1)
+    res, fake = await run_html(q)
+    assert multi in fake.units
+    assert attr("title", multi) in res.translated
+    assert attr("alt", ALT) in res.translated
+    assert res.stats.attr_texts == 2 and res.stats.attr_kept == 0
+    assert res.stats.optional_kept_chars == 0
+    assert res.fallback is None and res.untranslated_chars == 0
+
+
 async def test_attribute_requests_come_after_all_visible_text_requests() -> None:
     """MUTATION: the optional phase runs on the copies of the first cut before _cut_units ->
     observed red."""
