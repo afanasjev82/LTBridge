@@ -151,12 +151,106 @@ text, and the body is then marked with two extra keys, after the usual ones:
 key and is byte-identical to v0.1.6. A failure after the 1 s grace (the echo of
 `q`) is always marked this way while the feature is on. Limits per request:
 `--split-parallel`, `--split-max-calls`, `--split-deadline-s` (see CLI Options).
-On a long HTML text that had to be cut, the attribute text of tags copied as
-structure (for example the `alt` of a standalone `<img>`) is not translated and is
-not counted in `untranslatedChars`.
+On a long HTML text that had to be cut, the attribute texts of copied tags and the
+strings of scripts are translated as optional pieces from v0.3.0 (see
+[HTML texts](#html-texts)); they are never counted in `untranslatedChars`.
 `--no-split` (`LTBRIDGE_SPLIT=0`) restores v0.1.6 exactly; **it is not a
 rollback**: it removes the protection, sending long texts whole and serving
 cut-off answers unchecked.
+
+## HTML texts
+
+From v0.3.0 LTBridge translates all texts of an HTML document that a person reads
+and changes no markup. This applies to `format=html` texts that hold a tag, with
+`--split` on (the default).
+
+**What is translated in addition.** When LTBridge cuts an HTML text (a long text,
+or the repair of a short text whose whole answer failed), it copies some tags
+without sending them to the engine. For these copied tags:
+
+- **Text attributes** with a quoted value that holds a letter: `title`, `alt`,
+  `placeholder`, `label`, `summary`, `abbr`, `aria-label`, `aria-description`,
+  `aria-placeholder`, `aria-roledescription`, `aria-valuetext` on any element;
+  `value` on `<input>` with `type` `button`, `submit` or `reset`; `content` on
+  `<meta>` whose `name` or `property` is `description`, `keywords`, `og:title`,
+  `og:description`, `og:site_name`, `twitter:title` or `twitter:description`.
+  LTBridge sends the decoded values as plain text, up to 20 values (2,000
+  characters) in one request, one value on each line; equal values are sent one
+  time. It escapes `&`, `<`, `>` and the quote of the attribute in the answer, so
+  an answer cannot hold markup or end the attribute.
+- **Scripts** of two kinds: JavaScript (no `type`, or `text/javascript`,
+  `application/javascript`, `module`) and JSON (`application/ld+json`,
+  `application/json`). LTBridge sends the content of the script without its edge
+  whitespace. It takes from the answer only the strings that it can prove (below).
+
+These are *optional pieces*. They run after all visible text, only when no
+visible part was filled, and only in the calls and the time that are left
+(`--split-max-calls`, `--split-deadline-s`). An optional piece that fails, or that
+gets no call, keeps its source text. It gets no repair, no `fallback` mark, and
+it is not counted in `untranslatedChars`. The optional phase stops at its first
+failed engine call and cannot change the outcome of the request. If the join check
+fails after the optional pieces are put in, LTBridge puts their source text back
+and checks again. The requests for visible text are the requests of v0.2.1, byte
+for byte and in the same order; the optional requests come last.
+
+**What is never changed.**
+
+- **Protected attributes.** Each attribute that is not a text attribute and not
+  `lang`, `xml:lang` or `dir` is protected (`href`, `src`, `class`, `id`, `data-*`,
+  also `data-title` and `data-tooltip`, ...). For every HTML answer that holds tags,
+  the protected attributes of all start tags (also of `<script>` and `<style>`)
+  must be those of the source, as (tag, attribute, decoded value) with counts, in
+  any order. A difference fails the `tags` check and starts the usual repair. If the
+  repair cannot complete, the response gets the `incomplete` mark: an answer with a
+  changed address or class is never returned as complete.
+- **The code of a script.** The *frame* of a script is its text with the content
+  of every string and comment taken out. If the frame of the answer is not the
+  frame of the source, byte for byte, the result is the source script. Else the
+  result takes the string of the answer only when the source string is
+  sentence-like (two or more words of letters with a space, none of
+  `= { } < > / \ _ [ ] | & + * # @ ;`, and it starts with an upper-case letter or
+  ends with `.`, `!`, `?` or `…`), the answer string has no `<` or `>`, no line
+  break unless it is a template string, and the string is not a template string
+  with `${...}`. Comments keep their source text. A string in key position
+  (`{"key": ...}`) is never taken, and a JSON result must parse.
+  On short HTML, LTBridge applies the same proof to each script of the two kinds
+  in the answer. That step never fails a check.
+- `<style>` content, comments, and scripts of other types (templates, import maps,
+  ...) stay copied. A `format=html` text with scripts and no tag is sent whole as
+  in v0.2.1, and its scripts are not proven. With `--no-split` no proof runs.
+
+**Setting.** `--html-texts` / `--no-html-texts` (`LTBRIDGE_HTML_TEXTS`, default
+on). Off = attribute texts and scripts of copied tags are copied as in v0.2.1. The
+proofs of protected attributes and of scripts are checks and have no switch.
+
+**Counters.** Five Prometheus counters, also in the request log line
+(`attr=kept/texts script=kept/texts kept_chars=`):
+
+| Metric | Counts |
+|---|---|
+| `ltbridge_translate_attr_texts_total` | Unique text-attribute values of copied tags that qualify for a call |
+| `ltbridge_translate_attr_kept_total` | Of these, values kept as source text |
+| `ltbridge_translate_script_texts_total` | Scripts that qualify for a call |
+| `ltbridge_translate_script_kept_total` | Of these, scripts kept as source text |
+| `ltbridge_translate_optional_kept_chars_total` | Characters of the kept attribute values and scripts |
+
+**Known limits.**
+
+- A text that a script builds from parts (`'You have ' + n + ' items'`) is
+  translated part by part; the word order of the target language can be wrong.
+- A one-word string in a script (`'Remove'`, `'OK'`) is not translated: LTBridge
+  cannot tell it from an event name or a class name. On short HTML the engine
+  could translate such a string in v0.2.1, with no proof; from v0.3.0 it stays in
+  the source language. A message in lower case without an end mark also stays in
+  the source language, and a source language with no spaces between words
+  (Chinese, Japanese) gets no script strings translated.
+- When the proof of protected attributes fails for a piece that passes in v0.2.1,
+  the piece is translated again in smaller parts, with less context.
+- A short attribute text (`Next`, `Home`) is translated with no context.
+- Text attributes inside a piece that the engine gets with its tags depend on the
+  engine.
+- A text that the engine moves into an attribute or a comment and that keeps all
+  counts is not seen (a known limit of the guard).
 
 ## CLI Options
 
