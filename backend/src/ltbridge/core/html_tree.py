@@ -377,21 +377,52 @@ def opening_tag_counts(text: str, opaque: bool = True) -> Counter[str]:
     return counts
 
 
+#: What ends a tag name in a browser: HTML whitespace, ``/`` or ``>``.
+_BROWSER_NAME_END = re.compile(r"[\t\n\f\r />]")
+_ASCII_LOWER = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "abcdefghijklmnopqrstuvwxyz",
+)
+
+
+def _browser_name(text: str, tok: Token) -> str:
+    """The tag name a browser reads for the start or end tag ``tok``: the characters after
+    ``<`` or ``</`` up to the first tab, line feed, form feed, carriage return, space, ``/`` or
+    ``>``, with ASCII letters lower-cased (other letters keep their case)."""
+    pos = tok.start + (2 if tok.kind == "end" else 1)
+    m = _BROWSER_NAME_END.search(text, pos, tok.end)
+    end = m.start() if m else tok.end
+    return text[pos:end].translate(_ASCII_LOWER)
+
+
 def tag_counts(text: str) -> tuple[Counter[str], Counter[str]]:
-    """``(start tags, end tags)`` of ``text``, each counted by name as :func:`tokenize_html`
-    reads them (``kind`` ``"start"`` and ``"end"``, ``name`` as the token gives it). Opaque
-    tokens are not counted, and unterminated markup is text. Names in :data:`VOID_TAGS` are
-    left out of both counters: a void element has no content, so an added or dropped one
-    cannot hide text (a dropped one still fails :func:`opening_tag_counts` in markup mode)."""
+    """``(start tags, end tags)`` of ``text``: the tokens of :func:`tokenize_html` of ``kind``
+    ``"start"`` and ``"end"``, each counted under its browser name (:func:`_browser_name`).
+    Opaque tokens are not counted, and unterminated markup is text.
+
+    The browser name, not the tokenizer's ``name``: the tokenizer ends a name at the first
+    character that is not a letter, a digit, ``:`` or ``-``, so it reads ``</details_>``,
+    ``</details.x>`` and ``</p`` + U+00A0 + ``>`` as ``details`` and ``p``. A browser reads
+    the name up to whitespace, ``/`` or ``>``: these tags close nothing, and the rest of the
+    page stays in the open element. The same holds for a start tag: ``<title_>`` is not a
+    ``title``, and an answer that turns it into one must change the count. For a well-formed
+    tag the two names are the same.
+
+    Names in :data:`VOID_TAGS` (tested on the browser name) are left out of both counters: a
+    void element has no content, so an added or dropped one cannot hide text (a dropped one
+    still fails :func:`opening_tag_counts` in markup mode)."""
     starts: Counter[str] = Counter()
     ends: Counter[str] = Counter()
     for tok in tokenize_html(text):
-        if tok.name in VOID_TAGS:
+        if tok.kind not in ("start", "end"):
+            continue
+        name = _browser_name(text, tok)
+        if name in VOID_TAGS:
             continue
         if tok.kind == "start":
-            starts[tok.name] += 1
-        elif tok.kind == "end":
-            ends[tok.name] += 1
+            starts[name] += 1
+        else:
+            ends[name] += 1
     return starts, ends
 
 
@@ -439,7 +470,7 @@ _SWALLOW = re.compile(
     r"|<\?"
     rf"|<(?:{_SWALLOW_NAMES})(?![A-Za-z0-9])"
     rf"|</(?:{_SWALLOW_NAMES})(?=[\t\n\f\r />]|$)"
-    r"|</(?!>)",
+    r"|</(?![A-Za-z>])",
     re.IGNORECASE | re.ASCII,
 )
 
@@ -458,13 +489,17 @@ def swallow_counts(text: str) -> Counter[str]:
       content is not shown, up to its end tag or the end of the document;
     - ``</script``, ``</style``, ... are those end tags, when the name is followed by what ends
       a tag name in a browser (whitespace, ``/``, ``>`` or the end of the text); ``</title_>``
-      and ``</noscript->`` are not those end tags and count under ``</``;
-    - ``</`` is every other ``</`` not followed by ``>``, at the end of the text included: an
-      end tag of any other element (``</p``), and a bogus comment up to the next ``>`` (``</ ``,
-      ``</П``).
+      and ``</noscript->`` are not those end tags (they are end tags of other names);
+    - ``</`` is the opener of a bogus comment: a ``</`` followed by a character that is not an
+      ASCII letter and not ``>`` (``</ ``, ``</1``, ``</П``), or at the end of the text. A
+      browser hides what follows up to the next ``>``.
 
-    A real end tag and a bogus one are counted under the same key ``</``, so a translation that
-    changes the script of the letter after ``</`` (``and</or`` to ``и</или``) keeps the count.
+    A ``</`` followed by an ASCII letter is a real end tag; outside the listed names it is not
+    counted here. Real end tags belong to :func:`tag_counts` (rule T of
+    :func:`~ltbridge.core.checks.check_structure`), which allows an added end tag (it can only
+    close an element early) and stops a dropped or renamed one. ``</>`` is ignored by a
+    browser and is not counted.
+
     The count is on the raw text, not on :func:`tokenize_html`'s tokens, so it reads the source
     and the answer the same way, whatever the tokenizer takes for text: an answer that holds
     other counts than its source added or dropped such a marker. ``<!--`` is tried before

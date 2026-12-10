@@ -416,8 +416,10 @@ def test_html_empty_check_reads_the_units_visible_text() -> None:
 
 _REST = " Rest of the page."
 _REST_DE = " Rest der Seite."
+_DETAILS = "<details><summary>More</summary>Hidden part.</details> Rest."
 
-#: (source, answer): the answer adds or drops a start tag or an end tag; rule T stops it.
+#: (source, answer): the answer adds or drops a start tag, drops or renames an end tag, or adds
+#: a bogus comment; rule T (or the marker rule) stops it.
 _TAG_STOPPED = [
     pytest.param(
         "<details><summary>More</summary>Hidden part.</details>" + _REST,
@@ -455,6 +457,29 @@ _TAG_STOPPED = [
     ),
     pytest.param("5 < 10 and 20 > 15", "5 <zehn und 20> 15", id="comparison-made-a-tag"),
     pytest.param("<p><b>Red</b> car</p>", "<p><b>Rot</i> Auto</p>", id="end-tag-renamed"),
+    pytest.param("<b>x</b>", "<b>x</i>", id="end-tag-renamed-bare"),
+    # By browser name: the name ends at whitespace, "/" or ">" only, so these close nothing.
+    *(
+        pytest.param(
+            _DETAILS,
+            f"<details><summary>Mehr</summary>Versteckt.{end} Rest.",
+            id=f"details-end-{label}",
+        )
+        for end, label in (
+            ("</details_>", "underscore"),
+            ("</details.x>", "dot"),
+            ("</details\x0b>", "vertical-tab"),
+        )
+    ),
+    pytest.param("<p>Text</p> more", "<p>Text</p\xa0> more", id="p-end-no-break-space"),
+    pytest.param(
+        "<p>Name <title_>x</title_> and the rest.</p>",
+        "<p>Nimi <title>x</title_> ja ülejäänud.</p>",
+        id="title-underscore-made-a-real-title",
+    ),
+    # A bogus comment added, and a real end tag turned into one.
+    pytest.param("<p>Hello world.</p>", "<p>Tere </ secret> maailm.</p>", id="added-bogus-comment"),
+    pytest.param("<p><b>Red</b> car</p>", "<p><b>Rot</ b> Auto</p>", id="end-tag-made-bogus"),
 ]
 
 
@@ -465,7 +490,7 @@ def test_html_answer_adding_or_dropping_a_tag_fails_tags(source: str, answer: st
         rule_sets.append(HTML_HTML)
     for rules in rule_sets:
         assert check_structure(source, answer, rules) == (CHECK_TAGS,)
-        # Rule T is two-sided at the join too: a dropped end tag is stopped there.
+        # Rule T is the same at the join: a dropped end tag is stopped there.
         assert check_structure(source, answer, rules, joined=True) == (CHECK_TAGS,)
         assert CHECK_TAGS in check_answer(source, answer, "stop", rules)
     # Not an html request: no tag-count rule.
@@ -475,12 +500,12 @@ def test_html_answer_adding_or_dropping_a_tag_fails_tags(source: str, answer: st
 
 
 def test_title_end_tag_with_a_trailing_underscore_is_stopped_by_the_marker_rule() -> None:
-    # The tokenizer reads "</title_>" as the end tag "title", so rule T sees the same counts. A
-    # browser does not close the title on it: the listed closer "</title" needs whitespace, "/"
-    # or ">" after its name, so the answer counts a "</" where the source counts a "</title".
+    # A browser does not close the title on "</title_>": the listed closer "</title" needs
+    # whitespace, "/" or ">" after its name, so the answer drops the source's "</title" marker.
+    # Rule T sees it too: by browser name the answer's end tag is "title_", not "title".
     source = "<title>Home page</title>" + _REST
     answer = "<title>Kodu leht</title_>" + _REST_DE
-    assert html_tree.tag_counts(answer) == html_tree.tag_counts(source)
+    assert html_tree.tag_counts(answer) != html_tree.tag_counts(source)
     assert html_tree.swallow_counts(answer) != html_tree.swallow_counts(source)
     for rules in (PLAIN_HTML, PLAIN_HTML_CUT, HTML_HTML):
         assert check_structure(source, answer, rules) == (CHECK_TAGS,)
@@ -491,12 +516,18 @@ def test_title_end_tag_with_a_trailing_underscore_is_stopped_by_the_marker_rule(
 
 #: (source, answer): honest answers that keep every start and end tag that can hide text.
 _TAG_HONEST = [
-    pytest.param(
-        "Choose red and</or blue.", "Выберите красный и</или синий.", id="and-or-to-cyrillic"
-    ),
     pytest.param("<p>Hello world and more.</p>", "<p>Hallo<br> Welt und mehr.</p>", id="added-br"),
     pytest.param(
         "<b>Red</b> <i>car</i>", "<i>Машина</i> <b>красная</b>", id="inline-tags-reordered"
+    ),
+    # An added end tag can only close an element early: optional closers, an expanded
+    # self-closed foreign element.
+    pytest.param(
+        "<ul><li>One<li>Two</ul>", "<ul><li>Üks</li><li>Kaks</li></ul>", id="added-li-closers"
+    ),
+    pytest.param("<p>One<p>Two", "<p>Üks</p><p>Kaks</p>", id="added-p-closers"),
+    pytest.param(
+        "<svg><path/></svg> text", "<svg><path></path></svg> tekst", id="path-self-closed-expanded"
     ),
 ]
 
@@ -509,12 +540,26 @@ def test_honest_html_answer_keeping_its_tags_passes(source: str, answer: str) ->
         assert check_answer(source, answer, "stop", rules) == ()
 
 
+def test_and_or_from_ascii_to_cyrillic_fails_the_marker_rule() -> None:
+    # Was an honest row in pass 3 ("</" counted a real end tag and a bogus one under one key).
+    # The key "</" now counts only the bogus-comment opener: "</и" is one, "</or" is a real
+    # end tag (rule T's). The answer adds a bogus comment, so it fails (accepted).
+    source = "Choose red and</or blue."
+    answer = "Выберите красный и</или синий."
+    assert html_tree.swallow_counts(source) == {}
+    assert html_tree.swallow_counts(answer) == {"</": 1}
+    for rules in (PLAIN_HTML, PLAIN_HTML_CUT, HTML_HTML):
+        assert check_structure(source, answer, rules) == (CHECK_TAGS,)
+        assert check_structure(source, answer, rules, joined=True) == (CHECK_TAGS,)
+
+
 def test_and_or_from_cyrillic_to_ascii_fails_the_stray_rule() -> None:
-    # The reverse direction: "</и" opens nothing, "</or blue." is unterminated markup. The
-    # stray rule fails it (accepted; the stray rule is unchanged).
+    # The reverse direction: "</и" opens a bogus comment, "</or blue." is unterminated markup.
+    # The stray rule fails it (accepted; the stray rule is unchanged), and so does the marker
+    # rule: the answer drops the source's bogus-comment opener.
     source = "Выберите красный и</или синий."
     answer = "Choose red and</or blue."
-    assert html_tree.swallow_counts(answer) == html_tree.swallow_counts(source)
+    assert html_tree.swallow_counts(answer) != html_tree.swallow_counts(source)
     assert check_structure(source, answer, PLAIN_HTML) == (CHECK_TAGS,)
 
 
