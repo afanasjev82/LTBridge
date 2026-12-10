@@ -316,6 +316,12 @@ class _Run:
         self.script_texts = 0
         self.script_kept = 0
         self.optional_kept_chars = 0
+        #: Token sums (v0.4.0) over every engine answer: ``answers`` counts the answers, and
+        #: ``usage_complete`` drops to False at the first answer without both counts.
+        self.prompt_tokens = 0
+        self.completion_tokens = 0
+        self.answers = 0
+        self.usage_complete = True
         #: Set at the first failed call of the optional phase: no later optional call starts.
         self.optional_stopped = False
         #: Set at the first exception of defer: later ones write no more WARNING lines.
@@ -349,7 +355,22 @@ class _Run:
             script_texts=self.script_texts,
             script_kept=self.script_kept,
             optional_kept_chars=self.optional_kept_chars,
+            prompt_tokens=self._usage_sum(self.prompt_tokens),
+            completion_tokens=self._usage_sum(self.completion_tokens),
         )
+
+    def _usage_sum(self, total: int) -> int | None:
+        """``total``, or None when no answer came or one answer lacked a count."""
+        return total if self.answers and self.usage_complete else None
+
+    def _count_usage(self, done: Completion) -> None:
+        """Add the token counts of one engine answer to the request's sums."""
+        self.answers += 1
+        if done.prompt_tokens is None or done.completion_tokens is None:
+            self.usage_complete = False
+            return
+        self.prompt_tokens += done.prompt_tokens
+        self.completion_tokens += done.completion_tokens
 
     # --- the request ----------------------------------------------------------------------
 
@@ -908,16 +929,20 @@ class _Run:
         if deadline is None:
             async with self._slot(held):
                 self._start(bounded=bounded)
-                return await self.llm.complete(prompt.system, prompt.user, cap)
+                done = await self.llm.complete(prompt.system, prompt.user, cap)
+                self._count_usage(done)
+                return done
         running = False
         window = asyncio.timeout(self._left(deadline))
         try:
             async with window, self._slot(held):
                 self._start(bounded=True)
                 running = True
-                return await self.llm.complete(
+                done = await self.llm.complete(
                     prompt.system, prompt.user, cap, timeout_s=self._left(deadline)
                 )
+                self._count_usage(done)
+                return done
         except TimeoutError:
             if not window.expired():
                 raise
