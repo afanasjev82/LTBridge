@@ -242,6 +242,12 @@ def _numbered_lines(answer: str, n: int) -> list[str] | None:
     return out
 
 
+def _same_text(line: str) -> str:
+    """``line`` with each whitespace run made one space, stripped and casefolded: two answer
+    lines with an equal result are the same text (R-1, check D M-c)."""
+    return " ".join(line.split()).casefold()
+
+
 def answer_lines(batch: Sequence[str], answer: str) -> list[str] | None:
     """The answer of each value of ``batch``, or None when ``answer`` does not fit it.
 
@@ -249,7 +255,8 @@ def answer_lines(batch: Sequence[str], answer: str) -> list[str] | None:
     whole stripped answer, because a faithful answer to it has more than one line. A batch of
     one other value takes :func:`split_lines` with one line. A batch of two or more values takes
     one numbered line for each value (:func:`_numbered_lines`); because the values of a batch
-    are different, two lines with the same text (compared after the strip) make it None (R-1).
+    are different, two lines with the same text (compared by :func:`_same_text`: whitespace
+    runs collapsed and ``casefold()``) make it None (R-1, check D M-c).
     Each answer must pass :func:`value_ok` against its value, or the whole batch is None.
     """
     lines: list[str] | None
@@ -260,7 +267,7 @@ def answer_lines(batch: Sequence[str], answer: str) -> list[str] | None:
         lines = split_lines(answer, 1)
     else:
         lines = _numbered_lines(answer, len(batch))
-        if lines is not None and len({line.strip() for line in lines}) != len(lines):
+        if lines is not None and len({_same_text(line) for line in lines}) != len(lines):
             lines = None  # R-1: two different values got the same text
     if lines is None or not all(value_ok(s, v) for s, v in zip(batch, lines, strict=True)):
         return None
