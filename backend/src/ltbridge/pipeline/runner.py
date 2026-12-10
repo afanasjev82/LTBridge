@@ -82,6 +82,14 @@ from .optional import (
 #: After this many engine failures in one request (retries count), no new call starts.
 MAX_ENGINE_FAILURES = 3
 
+#: The optional phase ends this many seconds after it starts, or at the request deadline when
+#: that is earlier (ruling 21). Calls that still run are cancelled; their pieces keep the source.
+OPTIONAL_PHASE_S = 60.0
+
+#: The answer cap of a script piece is this many times its count, not ``split_expansion``:
+#: the merged body must be about as long as the source (ruling 21).
+SCRIPT_EXPANSION = 1.5
+
 #: A request makes at most this many times ``split_max_calls`` ``/tokenize`` counts; later
 #: units are sized by their UTF-8 bytes (bytes are never fewer than tokens).
 MAX_COUNTS_PER_REQUEST_FACTOR = 4
@@ -357,7 +365,19 @@ class _Run:
             segments = self._first_cut(piece)
             self.units_cut += sum(s.send for s in segments)
             raw = await self._cut_units(segments)
-        parts = await self._optional(raw)
+        rules = CheckRules(
+            structure=self.structure,
+            markup=not self.structure,
+            cut=False,
+            dense=job.dense,
+            html=job.fmt == "html",
+        )
+        visible_failed: tuple[str, ...] = ()
+        if not self.filled_units and any(isinstance(p, Deferred) for p in raw):
+            # The optional phase starts only when the join of the visible text passes (LS-13).
+            source = as_source(raw)
+            visible_failed = self._join_failed(source, join_segments(source), rules)
+        parts = await self._optional(raw, send=not visible_failed)
         translated = join_segments(parts)
         if not self.passed and self.first_failure is not None:
             raise self.first_failure
@@ -366,14 +386,7 @@ class _Run:
         if self.filled_units:
             reason = FALLBACK_LLM_ERROR if self.filled_by_engine else FALLBACK_INCOMPLETE
             return translated, reason, self.untranslated_chars
-        rules = CheckRules(
-            structure=self.structure,
-            markup=not self.structure,
-            cut=False,
-            dense=job.dense,
-            html=job.fmt == "html",
-        )
-        failed = self._join_failed(parts, translated, rules)
+        failed = visible_failed or self._join_failed(parts, translated, rules)
         if failed and any(
             isinstance(p, Deferred) and (p.values or p.body is not None) for p in raw
         ):
@@ -382,6 +395,12 @@ class _Run:
             parts = as_source(raw)
             translated = join_segments(parts)
             self._keep_optional(raw, kept_all=True)
+            _log.info(
+                "optional pieces taken back at the join (checks=%s attr=%d script=%d)",
+                ",".join(failed),
+                self.attr_texts,
+                self.script_texts,
+            )
             failed = self._join_failed(parts, translated, rules)
         if not failed:
             return translated, None, 0
@@ -409,12 +428,13 @@ class _Run:
 
     # --- optional pieces (design parts A and B, 10.23) --------------------------------------
 
-    async def _optional(self, parts: list[str | Deferred]) -> list[str]:
+    async def _optional(self, parts: list[str | Deferred], *, send: bool = True) -> list[str]:
         """The parts as text, after the optional phase: the text attributes of the copied
         tags, sent in batches, and the bodies of the copied scripts, once all visible text is
         done.
 
-        Nothing is sent when a visible unit was filled. The phase never changes the outcome of the request: a failed
+        Nothing is sent when a visible unit was filled or ``send`` is False (the join of the
+        visible text failed). The phase never changes the outcome of the request: a failed
         batch keeps the source text of its values, a failed script piece keeps its source
         body, and the deadline flag is the one of the visible text. An exception of the phase
         (not a cancellation) gives every part its source, with one WARNING (ruling 20).
@@ -425,7 +445,7 @@ class _Run:
         self.attr_texts = len(values)
         self.script_texts = len(scripts)
         try:
-            if (values or scripts) and not self.filled_units:
+            if (values or scripts) and send and not self.filled_units:
                 saved = self.deadline_cut
                 try:
                     answers = await self._optional_pieces(values, scripts)
@@ -453,7 +473,9 @@ class _Run:
         """Send ``values`` in batches, then the body of each of ``scripts``, one task each.
 
         Returns the accepted answer of each value; the merged body of a script whose answer
-        ended normally goes to its :attr:`Deferred.body`.
+        ended normally goes to its :attr:`Deferred.body`. The phase ends at
+        :data:`OPTIONAL_PHASE_S` after it starts or at the request deadline, the earlier one:
+        calls that still run are cancelled and the answers accepted by then are kept.
         """
         answers: dict[str, str] = {}
         rules = CheckRules(structure=True, markup=False, cut=True, dense=self.job.dense, html=False)
@@ -464,7 +486,7 @@ class _Run:
 
         async def send(batch: list[str]) -> None:
             sent = batch_text(batch)
-            done = await self._optional_call(sent)
+            done = await self._optional_call(sent, self.config.split_expansion)
             if done is None:
                 return
             try:
@@ -477,7 +499,7 @@ class _Run:
 
         async def send_script(d: Deferred, slot: ScriptSlot) -> None:
             body = d.source[slot.start : slot.end]
-            done = await self._optional_call(body.strip())
+            done = await self._optional_call(body.strip(), SCRIPT_EXPANSION)
             if done is None or done.finish_reason not in (None, "stop"):
                 return
             try:
@@ -485,18 +507,27 @@ class _Run:
             except Exception as exc:  # noqa: BLE001 - the script keeps its source body
                 self._optional_error("script", exc)
 
-        async with asyncio.TaskGroup() as group:
-            for batch in batches([v for v in values if not _holds_think_close(v)], fits):
-                group.create_task(send(batch))
-            for d in scripts:
-                if d.script is not None:
-                    group.create_task(send_script(d, d.script))
+        limit = OPTIONAL_PHASE_S
+        if self.deadline is not None:
+            limit = min(limit, self._left(self.deadline))
+        window = asyncio.timeout(limit)
+        try:
+            async with window, asyncio.TaskGroup() as group:
+                for batch in batches([v for v in values if not _holds_think_close(v)], fits):
+                    group.create_task(send(batch))
+                for d in scripts:
+                    if d.script is not None:
+                        group.create_task(send_script(d, d.script))
+        except TimeoutError:
+            if not window.expired():
+                raise
+            self.optional_stopped = True
         return answers
 
-    async def _optional_call(self, text: str) -> Completion | None:
+    async def _optional_call(self, text: str, expansion: float) -> Completion | None:
         """One optional call, or None when the phase has stopped, the text does not fit or
         holds ``</think>`` (LS-02), or the call failed (which stops the phase: no retry, no
-        engine-failure count).
+        engine-failure count). The answer cap is the count times ``expansion``.
 
         The phase is checked again once the call holds a slot of the parallel limit, so a
         batch that waited for a slot is not sent after the first failure.
@@ -514,7 +545,7 @@ class _Run:
         cap = sizing.unit_cap(
             sizing.byte_count(text),
             self.budget,
-            config.split_expansion,
+            expansion,
             config.llm_max_tokens_floor,
             config.llm_max_tokens,
         )

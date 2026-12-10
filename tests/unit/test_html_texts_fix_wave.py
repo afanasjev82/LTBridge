@@ -2,7 +2,7 @@
 
 Every test runs :func:`ltbridge.pipeline.runner.run_translation` against the per-unit
 :class:`~tests.unit.fake_engine.FakeEngine` with ``format=html`` on texts long enough to be cut.
-The engine answers the visible units honestly and lies on the optional calls. A
+The engine answers the visible units honestly and lies or waits on the optional calls. A
 ``monkeypatch`` that raises is put on a step of the optional phase (never on a check) to show
 the exception net. Every text is synthetic. The finding ids are those of the review reports.
 """
@@ -10,6 +10,7 @@ the exception net. Every text is synthetic. The finding ids are those of the rev
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 import pytest
@@ -27,7 +28,11 @@ from tests.unit.test_html_texts_runner import (
     TITLE,
     Replier,
     attr,
+    batch_indexes,
+    batch_of,
     batch_values,
+    gallery_alts,
+    gallery_page,
     paragraphs,
     run_html,
     script_page,
@@ -324,3 +329,102 @@ async def test_an_exception_in_the_script_merge_keeps_the_source_body(
     assert res.fallback is None
     assert res.stats.script_texts == res.stats.script_kept == 1
     assert warnings_of(caplog) == ["optional piece failed (place=script type=_Boom)"]
+
+
+# --- B5: time and size ---------------------------------------------------------------------------
+
+
+async def test_the_optional_phase_ends_at_its_own_limit_and_keeps_the_answers_it_has(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LS-04, ruling 21: calls that still run at the end of the phase are cancelled, their
+    values keep the source, and the request is served with no mark.
+
+    MUTATION: the phase window of _optional_pieces is not set -> observed red.
+    """
+    monkeypatch.setattr(runner, "OPTIONAL_PHASE_S", 0.2)
+    q = gallery_page()
+    is_batch = batch_of(gallery_alts())
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if is_batch(unit) and not unit.startswith("[1] Picture 0 "):
+            return Reply(delay_s=3.0)
+        return Reply()
+
+    began = time.monotonic()
+    res, fake = await run_html(q, reply=reply)
+    assert time.monotonic() - began < 1.5
+    assert len(batch_indexes(fake, is_batch)) == 3
+    assert fake.cancelled == 2
+    fast = gallery_alts()[:20]
+    for alt in gallery_alts():
+        expected = attr("alt", alt) if alt in fast else f'alt="{alt}"'
+        assert res.translated.count(expected) == 2
+    assert res.stats.attr_texts == 50 and res.stats.attr_kept == 30
+    assert res.fallback is None and res.untranslated_chars == 0
+    assert res.stats.engine_failures == 0
+    assert "join" not in res.stats.failed_checks
+
+
+async def test_a_script_piece_gets_an_answer_cap_of_one_and_a_half_times_its_count() -> None:
+    """LS-04 (b), ruling 21; an attribute batch keeps split_expansion.
+
+    MUTATION: send_script passes split_expansion -> observed red.
+    """
+    q = wrapper_page().replace("<!-- b -->", f"<!-- b -->{SCRIPT}", 1)
+    res, fake = await run_html(q, reply=script_reply(SCRIPT_ANSWER), html_script_texts=True)
+    caps = {u: c["max_tokens"] for u, c in zip(fake.units, fake.chats, strict=True)}
+    body = SCRIPT_BODY.strip()
+    batch = f"[1] {TITLE}\n[2] {ALT}"
+    budget = 8192
+    assert caps[body] == sizing.unit_cap(sizing.byte_count(body), budget, 1.5, 64)
+    assert caps[batch] == sizing.unit_cap(sizing.byte_count(batch), budget, 3.5, 64)
+    assert caps[body] < sizing.unit_cap(sizing.byte_count(body), budget, 3.5, 64)
+    assert res.stats.script_texts == 1 and res.stats.script_kept == 0
+    assert res.fallback is None
+
+
+# --- B6: the take-back trace and the join gate ---------------------------------------------------
+
+
+async def test_the_take_back_writes_one_info_line_with_the_counts(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """LS-10.
+
+    MUTATION: the INFO line of the take-back written at DEBUG -> observed red.
+    """
+    q = wrapper_page()
+
+    def broken(self: optional.Deferred) -> str:
+        return self.source.replace("<div", "", 1)
+
+    monkeypatch.setattr(optional.Deferred, "render", broken)
+    with caplog.at_level(logging.INFO, logger="ltbridge.split"):
+        res, _ = await run_html(q)
+    infos = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "ltbridge.split"
+        and r.levelno == logging.INFO
+        and r.getMessage().startswith("optional pieces")
+    ]
+    assert len(infos) == 1
+    assert infos[0].startswith("optional pieces taken back at the join (checks=")
+    assert infos[0].endswith(" attr=2 script=0)")
+    assert TITLE not in infos[0]
+    assert res.fallback is None
+
+
+async def test_no_optional_request_when_the_join_of_the_visible_text_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LS-13: the optional phase starts only when the join of the visible text passes.
+
+    MUTATION: _optional is called with send=True always -> observed red.
+    """
+    monkeypatch.setattr(runner, "join_segments", lambda parts: "".join(list(parts)[:-1]))
+    res, fake = await run_html(wrapper_page())
+    assert batch_indexes(fake, batch_of([TITLE, ALT])) == []
+    assert res.fallback == "incomplete"
+    assert res.stats.attr_texts == res.stats.attr_kept == 2
