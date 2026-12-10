@@ -182,6 +182,7 @@ cut-off answers unchecked.
 | `--split-parallel` | `4` | Engine calls of one request at a time; 1 = one after another. Also `LTBRIDGE_SPLIT_PARALLEL`. |
 | `--split-max-calls` | `64` | Engine translate calls one request may make (helper calls not counted). Also `LTBRIDGE_SPLIT_MAX_CALLS`. |
 | `--split-deadline-s` | `300` | Wall-time limit per request once more than one call is needed; unfinished parts are filled with source text and marked; 0 = no limit in LTBridge. Also `LTBRIDGE_SPLIT_DEADLINE_S`. |
+| `--html-texts` / `--no-html-texts` | on | On long HTML, also translate the text attributes of copied tags (`alt`, `title`, `placeholder`, ...) and the sentence-like strings of scripts, after all visible text. A piece that fails keeps its source text and gets no `fallback` mark; it is counted in the log line (`attr=`, `script=`, `kept_chars=`) and in the `ltbridge_translate_attr_*`, `ltbridge_translate_script_*` and `ltbridge_translate_optional_kept_chars` metrics. Off = these are copied as in v0.2.1. Also `LTBRIDGE_HTML_TEXTS`, read fail-safe like `LTBRIDGE_SPLIT`. |
 | `--workers` | `1` | Granian worker processes. **Warning:** `N>1` currently breaks `/metrics` — each worker is a separate process with its own metrics registry, so scraped counters are not aggregated and are not monotonically increasing. Leave at `1` for any deployment that scrapes `/metrics`; raise it only for a concurrency benchmark |
 | `--verbose`, `-v` | off | Verbose logging |
 

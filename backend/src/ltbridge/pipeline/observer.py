@@ -23,7 +23,8 @@ _log = logging.getLogger("ltbridge.split")
 
 _LOG_FORMAT = (
     "translate split (calls=%d tokenize=%d units=%d repairs=%d retries=%d filled=%d "
-    "untranslated=%d checks=%s engine_failures=%d q_chars=%d fmt=%s src=%s tgt=%s "
+    "untranslated=%d checks=%s engine_failures=%d attr=%d/%d script=%d/%d kept_chars=%d "
+    "q_chars=%d fmt=%s src=%s tgt=%s "
     "outcome=%s fallback=%s seconds=%.1f)"
 )
 
@@ -50,6 +51,11 @@ class TranslateStats:
         outcome: ``ok``, ``marked`` or ``raised``.
         fallback: the marked fallback reason, or None.
         seconds: wall time of the request.
+        attr_texts: unique text-attribute values of copied tags that qualify for a call.
+        attr_kept: of ``attr_texts``, those whose result is their source text.
+        script_texts: scripts that qualify for a call.
+        script_kept: of ``script_texts``, those whose result is their source text.
+        optional_kept_chars: characters of the kept attribute values and scripts.
     """
 
     fmt: str
@@ -68,6 +74,11 @@ class TranslateStats:
     outcome: str
     fallback: str | None
     seconds: float
+    attr_texts: int = 0
+    attr_kept: int = 0
+    script_texts: int = 0
+    script_kept: int = 0
+    optional_kept_chars: int = 0
 
 
 class TranslateObserver(Protocol):
@@ -100,6 +111,13 @@ class PrometheusTranslateObserver:
         )
         self._failed_checks = counter("failed_checks", "Failed answer checks", ("check",))
         self._marked = counter("marked", "Answers marked with a fallback reason", ("reason",))
+        self._attr_texts = counter("attr_texts", "Text-attribute values that qualify for a call")
+        self._attr_kept = counter("attr_kept", "Text-attribute values kept as source text")
+        self._script_texts = counter("script_texts", "Scripts that qualify for a call")
+        self._script_kept = counter("script_kept", "Scripts kept as source text")
+        self._optional_kept_chars = counter(
+            "optional_kept_chars", "Characters of attribute values and scripts kept as source"
+        )
 
     def on_translate(self, stats: TranslateStats) -> None:
         """Add one request's counts."""
@@ -115,6 +133,11 @@ class PrometheusTranslateObserver:
             self._failed_checks.labels(check=check).inc(count)
         if stats.fallback is not None:
             self._marked.labels(reason=stats.fallback).inc()
+        self._attr_texts.inc(stats.attr_texts)
+        self._attr_kept.inc(stats.attr_kept)
+        self._script_texts.inc(stats.script_texts)
+        self._script_kept.inc(stats.script_kept)
+        self._optional_kept_chars.inc(stats.optional_kept_chars)
 
 
 def _render_checks(failed_checks: Mapping[str, int]) -> str:
@@ -141,6 +164,11 @@ def publish(stats: TranslateStats, observer: TranslateObserver | None) -> None:
             stats.untranslated_chars,
             _render_checks(stats.failed_checks),
             stats.engine_failures,
+            stats.attr_kept,
+            stats.attr_texts,
+            stats.script_kept,
+            stats.script_texts,
+            stats.optional_kept_chars,
             stats.q_chars,
             stats.fmt,
             stats.source,

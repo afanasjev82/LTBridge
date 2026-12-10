@@ -280,6 +280,13 @@ class _Run:
         self.untranslated_chars = 0
         self.engine_failures = 0
         self.failed_checks: Counter[str] = Counter()
+        #: Optional pieces (v0.3.0): qualifying attribute values and scripts, the kept ones
+        #: (result = source text) and their characters. Never part of ``passed``.
+        self.attr_texts = 0
+        self.attr_kept = 0
+        self.script_texts = 0
+        self.script_kept = 0
+        self.optional_kept_chars = 0
         self.first_failure: BaseException | None = None
         self.filled_by_engine = False
         self.passed = False
@@ -304,6 +311,11 @@ class _Run:
             outcome=outcome,
             fallback=fallback,
             seconds=seconds,
+            attr_texts=self.attr_texts,
+            attr_kept=self.attr_kept,
+            script_texts=self.script_texts,
+            script_kept=self.script_kept,
+            optional_kept_chars=self.optional_kept_chars,
         )
 
     # --- the request ----------------------------------------------------------------------
