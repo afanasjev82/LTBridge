@@ -1,6 +1,7 @@
 """Answer checks: cut, empty, short, paragraphs, lines, tags, new tag, and the join check."""
 
 import pytest
+from ltbridge.core import html_tree
 from ltbridge.core.checks import (
     CHECK_CUT,
     CHECK_EMPTY,
@@ -256,7 +257,7 @@ def test_check_rules_html_defaults_to_false() -> None:
 _NOTE_SRC = "Hello world. <!-- note -->"
 _TWO_COMMENTS = "A. <!-- c1 --> B words. <!-- c2 --> C."
 
-#: (source, answer): the answer adds, drops or moves a marker after which a browser hides text.
+#: (source, answer): the answer adds or drops a marker after which a browser hides text.
 _STOPPED = [
     pytest.param(_NOTE_SRC, "<!-- Tere maailm. <!-- note -->", id="c-comment-swallows-text"),
     pytest.param(_TWO_COMMENTS, "A. <!-- c1 B words. <!-- c2 --> C.", id="dropped-closer"),
@@ -281,7 +282,9 @@ _STOPPED = [
 
 
 @pytest.mark.parametrize(("source", "answer"), _STOPPED)
-def test_html_answer_moving_a_swallow_marker_fails_tags(source: str, answer: str) -> None:
+def test_html_answer_adding_or_dropping_a_swallow_marker_fails_tags(
+    source: str, answer: str
+) -> None:
     assert check_structure(source, answer, PLAIN_HTML) == (CHECK_TAGS,)
     assert CHECK_TAGS in check_answer(source, answer, "stop", PLAIN_HTML)
     assert CHECK_TAGS in check_answer(source, answer, "stop", PLAIN_HTML_CUT)
@@ -397,6 +400,153 @@ def test_html_short_denominator_counts_visible_text_only(unit: str, answer: str)
     assert len(unit) >= 250
     assert check_answer(unit, answer, "stop", PLAIN_HTML) == ()
     assert check_answer(unit, answer, "stop", PLAIN_HTML_CUT) == ()
+
+
+def test_html_empty_check_reads_the_units_visible_text() -> None:
+    # G4, unit side: a unit that is markup only shows no text, so an answer that is markup only
+    # is not empty. Read raw, the unit's "note" would be letters that did not come back.
+    unit = "<!-- note -->"
+    answer = "<!-- märkus -->"
+    assert check_answer(unit, answer, "stop", PLAIN_HTML) == ()
+    assert check_answer(unit, answer, "stop", PLAIN_HTML_CUT) == ()
+    assert check_answer(unit, answer, "stop", PLAIN) == ()
+
+
+# --- rule T: an html answer keeps every start tag and end tag count (tag_counts) -------------
+
+_REST = " Rest of the page."
+_REST_DE = " Rest der Seite."
+
+#: (source, answer): the answer adds or drops a start tag or an end tag; rule T stops it.
+_TAG_STOPPED = [
+    pytest.param(
+        "<details><summary>More</summary>Hidden part.</details>" + _REST,
+        "<details><summary>Mehr</summary>Versteckt." + _REST_DE,
+        id="dropped-details-end",
+    ),
+    pytest.param(
+        "<svg><text>Logo</text></svg>" + _REST,
+        "<svg><text>Logo</text>" + _REST_DE,
+        id="dropped-svg-end",
+    ),
+    pytest.param(
+        "<select><option>One</option></select>" + _REST,
+        "<select><option>Eins</option>" + _REST_DE,
+        id="dropped-select-end",
+    ),
+    pytest.param(
+        "<p>First part.</p><p>Second part.</p>",
+        "<p>Erster Teil.<p>Zweiter Teil.</p>",
+        id="dropped-p-end",
+    ),
+    *(
+        pytest.param("Hello world." + _REST, f"Hallo Welt. <{name}>" + _REST_DE, id=f"added-{name}")
+        for name in ("details", "dialog", "svg", "select", "datalist")
+    ),
+    pytest.param(
+        "<p>Hello world.</p><p>Rest.</p>",
+        "<p>Hallo Welt.</p><details><p>Rest.</p>",
+        id="added-details-tagged-source",
+    ),
+    pytest.param(
+        "<noscript>Enable scripts.</noscript>" + _REST,
+        "<noscript>Skripte an.</noscript->" + _REST_DE,
+        id="noscript-end-with-dash",
+    ),
+    pytest.param("5 < 10 and 20 > 15", "5 <zehn und 20> 15", id="comparison-made-a-tag"),
+    pytest.param("<p><b>Red</b> car</p>", "<p><b>Rot</i> Auto</p>", id="end-tag-renamed"),
+]
+
+
+@pytest.mark.parametrize(("source", "answer"), _TAG_STOPPED)
+def test_html_answer_adding_or_dropping_a_tag_fails_tags(source: str, answer: str) -> None:
+    rule_sets = [PLAIN_HTML, PLAIN_HTML_CUT]
+    if html_tree.has_tags(source) or html_tree.has_tags(answer):
+        rule_sets.append(HTML_HTML)
+    for rules in rule_sets:
+        assert check_structure(source, answer, rules) == (CHECK_TAGS,)
+        # Rule T is two-sided at the join too: a dropped end tag is stopped there.
+        assert check_structure(source, answer, rules, joined=True) == (CHECK_TAGS,)
+        assert CHECK_TAGS in check_answer(source, answer, "stop", rules)
+    # Not an html request: no tag-count rule.
+    for rules in (PLAIN, HTML):
+        assert check_structure(source, answer, rules) == ()
+        assert check_answer(source, answer, "stop", rules) == ()
+
+
+def test_title_end_tag_with_a_trailing_underscore_is_stopped_by_the_marker_rule() -> None:
+    # The tokenizer reads "</title_>" as the end tag "title", so rule T sees the same counts. A
+    # browser does not close the title on it: the listed closer "</title" needs whitespace, "/"
+    # or ">" after its name, so the answer counts a "</" where the source counts a "</title".
+    source = "<title>Home page</title>" + _REST
+    answer = "<title>Kodu leht</title_>" + _REST_DE
+    assert html_tree.tag_counts(answer) == html_tree.tag_counts(source)
+    assert html_tree.swallow_counts(answer) != html_tree.swallow_counts(source)
+    for rules in (PLAIN_HTML, PLAIN_HTML_CUT, HTML_HTML):
+        assert check_structure(source, answer, rules) == (CHECK_TAGS,)
+        assert check_structure(source, answer, rules, joined=True) == (CHECK_TAGS,)
+    for rules in (PLAIN, HTML):
+        assert check_structure(source, answer, rules) == ()
+
+
+#: (source, answer): honest answers that keep every start and end tag that can hide text.
+_TAG_HONEST = [
+    pytest.param(
+        "Choose red and</or blue.", "Выберите красный и</или синий.", id="and-or-to-cyrillic"
+    ),
+    pytest.param("<p>Hello world and more.</p>", "<p>Hallo<br> Welt und mehr.</p>", id="added-br"),
+    pytest.param(
+        "<b>Red</b> <i>car</i>", "<i>Машина</i> <b>красная</b>", id="inline-tags-reordered"
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "answer"), _TAG_HONEST)
+def test_honest_html_answer_keeping_its_tags_passes(source: str, answer: str) -> None:
+    for rules in (PLAIN_HTML, PLAIN_HTML_CUT, HTML_HTML):
+        assert check_structure(source, answer, rules) == ()
+        assert check_structure(source, answer, rules, joined=True) == ()
+        assert check_answer(source, answer, "stop", rules) == ()
+
+
+def test_and_or_from_cyrillic_to_ascii_fails_the_stray_rule() -> None:
+    # The reverse direction: "</и" opens nothing, "</or blue." is unterminated markup. The
+    # stray rule fails it (accepted; the stray rule is unchanged).
+    source = "Выберите красный и</или синий."
+    answer = "Choose red and</or blue."
+    assert html_tree.swallow_counts(answer) == html_tree.swallow_counts(source)
+    assert check_structure(source, answer, PLAIN_HTML) == (CHECK_TAGS,)
+
+
+def test_dropped_br_passes_without_markup_rules() -> None:
+    # A void element holds no content: rule T does not count it. With markup rules the
+    # opening-tag count still fails a dropped one.
+    source = "<p>Hello<br>world.</p>"
+    answer = "<p>Hallo Welt.</p>"
+    for rules in (PLAIN_HTML, PLAIN_HTML_CUT):
+        assert check_structure(source, answer, rules) == ()
+        assert check_answer(source, answer, "stop", rules) == ()
+    assert check_structure(source, answer, HTML_HTML) == (CHECK_TAGS,)
+
+
+# --- joined: the marker rule is one-sided at the join --------------------------------------
+
+
+def test_joined_marker_rule_passes_a_marker_a_text_run_repair_escaped() -> None:
+    # A text run's answer is escaped: the source's raw "-->" comes back as "--&gt;". Each unit
+    # was compared both ways; at the join a missing marker hides nothing.
+    source = "<p>Home --> Shoes</p>"
+    answer = "<p>Главная --&gt; Обувь</p>"
+    for rules in (PLAIN_HTML, HTML_HTML):
+        assert check_structure(source, answer, rules, joined=True) == ()
+        assert check_structure(source, answer, rules) == (CHECK_TAGS,)
+        assert check_structure(source, answer, rules, joined=False) == (CHECK_TAGS,)
+
+
+def test_joined_marker_rule_fails_an_added_marker() -> None:
+    assert check_structure("Text.", "Text. -->", PLAIN_HTML, joined=True) == (CHECK_TAGS,)
+    assert check_structure("Text.", "Text. -->", PLAIN_HTML) == (CHECK_TAGS,)
+    assert check_structure("Text.", "Text. -->", PLAIN, joined=True) == ()
 
 
 def test_hidden_at_join() -> None:

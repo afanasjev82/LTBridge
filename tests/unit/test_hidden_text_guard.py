@@ -10,8 +10,9 @@ stubbing a check. Three shapes used to return hidden text with no fallback mark:
 
 and the shapes a browser reads differently from the tokenizer: ``</`` before a character that
 is not an ASCII letter (a bogus comment to the next ``>``) and a self-closed ``<script/>``
-(script data to the end). "Stopped" means repaired to a result with nothing hidden, or returned
-with a fallback mark.
+(script data to the end), and an answer that adds or drops a start tag or an end tag (rule T: a
+dropped ``</details>`` or an added ``<details>`` hides the rest of the page). "Stopped" means
+repaired to a result with nothing hidden, or returned with a fallback mark.
 
 ``fake_translate`` keeps the number of letters and digits, so with nothing hidden the result
 shows at least as many (:func:`~ltbridge.core.html_tree.visible_alnum`) as ``q`` itself. Texts
@@ -368,6 +369,71 @@ async def test_text_run_answers_are_not_held_to_the_marker_rules(
     # Only the units holding a <p> failed; no run did.
     tagged = sum(1 for u in fake.units if "<p>" in u)
     assert res.stats.failed_checks == {"tags": tagged}
+
+
+async def test_text_run_repair_escaping_a_comment_closer_is_not_a_false_alarm() -> None:
+    # Every unit that holds a <p> drops it (fails tags), so the request is repaired down to its
+    # text runs. The run's raw "-->" comes back escaped: the join finds one "-->" fewer than q.
+    # The join guard's marker rule is one-sided, so a missing marker is no failure.
+    q = "<p>Click here --> next page.</p><p>Second part.</p>"
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if "<p>" in unit:
+            return Reply(content=fake_translate(unit.replace("<p>", "", 1)))
+        return Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert [u for u in fake.units if "<p>" not in u]  # the text runs were sent
+    assert res.fallback is None
+    assert res.translated == "<p>Click hërë --&gt; nëxt pägë.</p><p>Sëcond pärt.</p>"
+    tagged = sum(1 for u in fake.units if "<p>" in u)
+    assert res.stats.failed_checks == {"tags": tagged}
+
+
+# --- rule T: a start tag or an end tag added or dropped -------------------------------------
+
+
+async def test_unit_answer_dropping_a_details_end_tag_is_stopped() -> None:
+    # A cut html request of <details> blocks: every answer of a unit that holds the first
+    # block drops one </details>; joined, a browser would fold the rest of the page into it.
+    q = "\n".join(
+        f"<details><summary>S{i}</summary><p>{paragraph(i)}</p></details>" for i in range(70)
+    )
+    marker = "P0x "
+    bad_calls = 0
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        nonlocal bad_calls
+        if marker in unit and "</details>" in unit:
+            bad_calls += 1
+            return Reply(content=fake_translate(unit).replace("</details>", "", 1))
+        return Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert len(fake.units) > 2  # cut
+    assert bad_calls >= 1
+    assert res.stats.failed_checks.get("tags", 0) >= 1
+    assert_stopped(q, res)
+    if res.fallback is None:
+        assert html_tree.tag_counts(res.translated) == html_tree.tag_counts(q)
+
+
+async def test_whole_tagless_answer_adding_a_details_tag_is_repaired() -> None:
+    q = "Hello world. The weather is fine today."
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        if unit == q:
+            return Reply(content="<details>" + fake_translate(q))
+        return Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert fake.units[0] == q
+    assert len(fake.units) > 1  # repaired
+    assert res.stats.failed_checks.get("tags", 0) >= 1
+    assert res.fallback is None
+    assert "<details>" not in res.translated
+    assert html_tree.tag_counts(res.translated) == html_tree.tag_counts(q)
+    assert_nothing_hidden(q, res.translated, res.fallback)
 
 
 # --- text requests are untouched --------------------------------------------------------------
