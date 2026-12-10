@@ -7,7 +7,6 @@ structure and markup checks, for the joined answer of a whole request (the join 
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -44,9 +43,9 @@ class CheckRules:
     ``cut``). ``cut``: the unit was made by a cut. ``dense``: the short check uses
     ``SHORT_RATIO_DENSE``. ``html``: the request's format is ``html`` and the unit is not a
     :data:`~ltbridge.core.segments.KIND_RUN` text run (a run's answer is escaped, so it cannot
-    make markup): opaque spans are kept (:func:`opaque_kept`), no stray markup may be added
-    even where ``markup`` is False, the empty and short checks count visible text only, and a
-    unit's answer may not end in a ``<`` its unit does not end in.
+    make markup): the answer holds the same markers that hide text in a browser as the unit
+    (:func:`~ltbridge.core.html_tree.swallow_counts`), no stray markup may be added even where
+    ``markup`` is False, and the empty and short checks count visible text only.
     """
 
     structure: bool
@@ -93,12 +92,10 @@ def check_answer(
     new_tag; ``()`` when the answer passes.
 
     With ``markup`` or ``html`` the empty and short checks count the text outside markup only,
-    so text an answer moved into a comment or a script counts as missing. With ``html`` the
-    tags check also fails an answer that ends in ``<`` (trailing whitespace aside) when the unit
-    does not: that ``<`` could open markup with the text of the next part once the parts are
-    joined (``5 <`` then ``!-- ...``). Only units are held to this; a ``<`` at the very end of a
-    whole result hides nothing, and a ``<`` that pairs at a part boundary is caught after the
-    join by :func:`hidden_at_join`."""
+    so text an answer moved into a comment or a script counts as missing. A ``<`` at the end of
+    an answer is not held against it: one that pairs with the next part once the parts are
+    joined is caught after the join (:func:`check_structure` on the joined text, and
+    :func:`hidden_at_join`)."""
     failed: list[str] = []
     if finish_reason is not None and finish_reason != "stop":
         failed.append(CHECK_CUT)
@@ -117,13 +114,6 @@ def check_answer(
         if answer_alnum * 100 < percent * count_alnum(unit, strip):
             failed.append(CHECK_SHORT)
     failed.extend(check_structure(unit, answer, rules))
-    if (
-        rules.html
-        and CHECK_TAGS not in failed
-        and answer.rstrip().endswith("<")
-        and not unit.rstrip().endswith("<")
-    ):
-        failed.append(CHECK_TAGS)
     if rules.markup and rules.cut:
         # Start tags only: the pseudo-names of opaque spans never raise new_tag.
         unit_names = html_tree.opening_tag_counts(unit, opaque=False)
@@ -142,11 +132,14 @@ def check_structure(source: str, answer: str, rules: CheckRules) -> tuple[str, .
     fails when the answer holds more unterminated markup than the source
     (:func:`~ltbridge.core.html_tree.stray_markup_count`): a stray ``<!--`` or ``<script>``
     could pair with markup copied after it in the joined text and hide what lies between.
-    With ``html`` it fails when the answer does not keep the source's opaque spans
-    (:func:`opaque_kept`): the engine may rewrite the inside of one (translate a comment or a
-    string in a script), but may not add one, drop one, or let one swallow another, because a
-    span that swallows another opener can hold text the engine wrote, hidden from the reader
-    (``<!-- translation <!-- copied -->`` is one comment).
+    With ``html`` it fails when the answer's
+    :func:`~ltbridge.core.html_tree.swallow_counts` differ from the source's: the engine may
+    rewrite the inside of a comment or a script (translate its text or a string), but may not
+    add, drop or move a marker after which a browser hides what follows (``<!-- translation
+    <!-- copied -->`` is one comment; ``</ `` and ``<script/>`` hide the rest). The count is on
+    the raw text, the same reading for source and answer, so an honest rewrite of a span that
+    already holds its own opener, or a ``<`` that opens nothing (``< Back``, ``5 < 10``),
+    passes.
     """
     failed: list[str] = []
     if rules.structure:
@@ -164,49 +157,10 @@ def check_structure(source: str, answer: str, rules: CheckRules) -> tuple[str, .
     if (rules.markup or rules.html) and not tags:
         tags = html_tree.stray_markup_count(answer) > html_tree.stray_markup_count(source)
     if rules.html and not tags:
-        tags = not opaque_kept(source, answer)
+        tags = html_tree.swallow_counts(answer) != html_tree.swallow_counts(source)
     if tags:
         failed.append(CHECK_TAGS)
     return tuple(failed)
-
-
-#: The opener of each opaque kind the engine may rewrite; a rewritten span may not hold a
-#: second one. Kinds not listed (``!doctype`` and ``""``, other ``<!...>`` / ``<?...>``) must
-#: be exact copies.
-_REWRITABLE_OPENERS = {
-    "script": "<script",
-    "style": "<style",
-    "!--": "<!--",
-    "![cdata[": "<![cdata[",
-}
-
-
-def opaque_kept(source: str, answer: str) -> bool:
-    """True when the answer keeps the source's opaque spans
-    (:func:`~ltbridge.core.html_tree.opaque_spans`).
-
-    A span of the answer that is not an exact copy is a rewrite: per kind, the rewritten spans
-    are as many as the source spans of that kind not copied (none added, none dropped); a
-    doctype or other ``<!...>`` / ``<?...>`` span is never rewritten; and no rewritten span
-    holds a second opener of its own kind after its first character (``<!-- text <!-- copied
-    -->`` is one comment that swallowed the text before the copied one)."""
-    answer_spans = html_tree.opaque_spans(answer)
-    source_spans = html_tree.opaque_spans(source)
-    extra = answer_spans - source_spans
-    missing = source_spans - answer_spans
-    extra_by_name: Counter[str] = Counter()
-    missing_by_name: Counter[str] = Counter()
-    for (name, _), n in extra.items():
-        extra_by_name[name] += n
-    for (name, _), n in missing.items():
-        missing_by_name[name] += n
-    if extra_by_name != missing_by_name:
-        return False
-    for name, span in extra:
-        opener = _REWRITABLE_OPENERS.get(name)
-        if opener is None or opener in span.lower()[1:]:
-            return False
-    return True
 
 
 def hidden_at_join(parts: Sequence[str], joined: str) -> bool:
