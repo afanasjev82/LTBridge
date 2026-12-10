@@ -3,15 +3,19 @@
 Pure functions, standard library only. :func:`tag_attrs` reads the attributes of one start tag
 as :func:`~ltbridge.core.html_tree.tokenize_html` delimits it, with the rules of
 ``html_tree._tag_end``: a quote opens a value only after ``=`` and optional HTML whitespace, and
-an unquoted value ends at whitespace or ``>``. A *text attribute* holds text that a person reads
-(:func:`text_attrs`). A *free attribute* (:data:`FREE_ATTRS`) is neither text nor protected.
-Every other attribute is *protected*: :func:`protected_attrs` counts them, so that a check can
-prove that an answer kept each one.
+an unquoted value ends at whitespace or ``>``. :func:`attr_value` decodes a value as a browser
+reads it. A *text attribute* holds text that a person reads (:func:`text_attrs`). A *free
+attribute* (:data:`FREE_ATTRS`) is neither text nor protected. Every other attribute is
+*protected*. :func:`protected_attrs` gives one entry for each start tag (:func:`tag_entry`):
+its name, its protected attributes and the names of its text attributes that have a value, so
+that a check can prove that an answer kept each tag with its attributes (proof C).
 """
 
 from __future__ import annotations
 
 import html
+import html.entities
+import re
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -58,6 +62,61 @@ META_TEXT: frozenset[str] = frozenset(
 )
 #: ``type`` values of an ``<input>`` whose ``value`` is text (the label of a button).
 BUTTON_TYPES: frozenset[str] = frozenset({"button", "submit", "reset"})
+#: Elements whose ``title`` is not a text attribute: it names a style sheet set.
+_STYLE_SHEET_TAGS: frozenset[str] = frozenset({"style", "link"})
+
+#: The character references that ``html.unescape`` decodes (the same expression).
+_CHARREF = re.compile(r"&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)")
+_ASCII_ALNUM = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+#: What makes a value not plain text (:func:`plain_text`).
+_NOT_PLAIN = re.compile(
+    r"[{}<>\\`]|\[\[|\]\]|://|[%$][A-Za-z0-9{]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f  ]"
+)
+
+#: One proof C entry: the browser name of a start tag, its protected attributes as
+#: ``(name, decoded value)`` sorted by name (stable), and the sorted names of its text
+#: attributes whose decoded value holds a character that is not whitespace.
+TagEntry = tuple[str, tuple[tuple[str, str], ...], tuple[str, ...]]
+
+
+def _charref(text: str, m: re.Match[str]) -> str:
+    """The decoded reference ``m`` of the attribute value ``text`` (see :func:`attr_value`)."""
+    name = m.group(1)
+    if name[0] != "#":
+        table = html.entities.html5
+        if name in table:
+            matched, after = name, text[m.end() : m.end() + 1]
+        else:
+            # The longest name of the table that starts the reference, as html.unescape finds.
+            x = next((x for x in range(len(name) - 1, 1, -1) if name[:x] in table), 0)
+            if x == 0:
+                return m.group()
+            matched, after = name[:x], name[x]
+        if not matched.endswith(";") and (after == "=" or after in _ASCII_ALNUM):
+            return m.group()
+    return html.unescape(m.group())
+
+
+def attr_value(raw: str) -> str:
+    """The value that a browser reads from ``raw``, the text of an attribute value as written.
+
+    CRLF and a lone CR become LF. Character references are decoded as ``html.unescape``
+    decodes them, with one exception (WHATWG HTML 13.2.5.73): a named reference that does not
+    end with ``;`` stays as written when the next character is ``=`` or an ASCII letter or
+    digit (``?a&region=1`` stays, ``a &copy b`` gives ``a © b``).
+    """
+    text = raw.replace("\r\n", "\n").replace("\r", "\n")
+    if "&" not in text:
+        return text
+    return _CHARREF.sub(lambda m: _charref(text, m), text)
+
+
+def plain_text(value: str) -> bool:
+    """False when the decoded ``value`` holds a mark of code, a template or an address: one of
+    ``{ } < >``, a backslash, a backtick, ``[[``, ``]]``, ``://``, a ``%`` or ``$`` directly
+    before an ASCII letter, digit or ``{``, a control character other than tab, LF and CR,
+    U+007F, U+2028 or U+2029. Else True."""
+    return _NOT_PLAIN.search(value) is None
 
 
 @dataclass(frozen=True)
@@ -167,43 +226,81 @@ def start_tags(text: str) -> Iterator[tuple[str, int, int]]:
 
 
 def _keyword(text: str, attrs: Sequence[Attr], name: str) -> str:
-    """The decoded value of the first attribute ``name``, stripped of HTML whitespace and in
-    ASCII lower case; ``""`` when there is none."""
+    """The decoded value (:func:`attr_value`) of the first attribute ``name``, in ASCII lower
+    case and not stripped; ``""`` when there is none.
+
+    A browser does not strip these values: the ``type`` keyword of an ``input`` and the
+    ``name`` of a ``meta`` are compared ASCII case-insensitively as written, so
+    ``type=" submit"`` is not a button. ``property`` (Open Graph) is not part of the HTML
+    standard; it is read in the same way, so a value with edge whitespace is not text.
+    """
     for a in attrs:
         if a.name == name:
-            value = html.unescape(text[a.start : a.end])
-            return value.strip(_HTML_SPACE).translate(_ASCII_LOWER)
+            return attr_value(text[a.start : a.end]).translate(_ASCII_LOWER)
     return ""
 
 
 def text_attrs(text: str, name: str, attrs: Sequence[Attr]) -> list[Attr]:
     """The text attributes among ``attrs``, the attributes of one tag whose name is ``name``:
-    a name in :data:`TEXT_ATTRS`; ``value`` of an ``input`` whose ``type`` is in
-    :data:`BUTTON_TYPES`; ``content`` of a ``meta`` whose ``name`` or ``property`` is in
-    :data:`META_TEXT`. Any quote form."""
-    button = name == "input" and _keyword(text, attrs, "type") in BUTTON_TYPES
+    a name in :data:`TEXT_ATTRS` (but not ``title`` of a ``style`` or ``link``, which names a
+    style sheet set); ``value`` of an ``input`` whose ``type`` is in :data:`BUTTON_TYPES` and
+    that has no ``name`` attribute (with a name the value is form data); ``content`` of a
+    ``meta`` whose ``name`` or ``property`` is in :data:`META_TEXT`. Any quote form."""
+    button = (
+        name == "input"
+        and _keyword(text, attrs, "type") in BUTTON_TYPES
+        and all(a.name != "name" for a in attrs)
+    )
     described = name == "meta" and (
         _keyword(text, attrs, "name") in META_TEXT or _keyword(text, attrs, "property") in META_TEXT
     )
+    titled = name not in _STYLE_SHEET_TAGS
     return [
         a
         for a in attrs
-        if a.name in TEXT_ATTRS
+        if (a.name in TEXT_ATTRS and (titled or a.name != "title"))
         or (button and a.name == "value")
         or (described and a.name == "content")
     ]
 
 
-def protected_attrs(text: str) -> Counter[tuple[str, str, str]]:
-    """Count ``(tag name, attribute name, decoded value)`` of every attribute of every
-    :func:`start_tags` tag that is not a text attribute (:func:`text_attrs`) and not in
-    :data:`FREE_ATTRS`. An attribute with no value counts with ``""``."""
-    counts: Counter[tuple[str, str, str]] = Counter()
+def tag_entry(text: str, name: str, start: int, end: int) -> TagEntry | None:
+    """The proof C entry of the start tag ``text[start:end]`` whose browser name is ``name``.
+
+    ``(name, protected, texts)``: ``protected`` holds ``(attribute name, attr_value)`` of each
+    attribute that is not a text attribute (:func:`text_attrs`) and not in :data:`FREE_ATTRS`,
+    sorted by name with a stable sort (two attributes of one name keep their order; an
+    attribute with no value has ``""``); ``texts`` holds the sorted names of the text
+    attributes whose decoded value holds a character that is not whitespace. None when both
+    are empty, except for a ``script`` or ``style`` start tag (browser name), which always has
+    an entry.
+    """
+    attrs = tag_attrs(text, start, end)
+    texts = text_attrs(text, name, attrs)
+    protected = sorted(
+        (
+            (a.name, attr_value(text[a.start : a.end]))
+            for a in attrs
+            if a.name not in FREE_ATTRS and a not in texts
+        ),
+        key=lambda pair: pair[0],
+    )
+    named = sorted(a.name for a in texts if attr_value(text[a.start : a.end]).strip())
+    if not protected and not named and name not in RAW_TAGS:
+        return None
+    return name, tuple(protected), tuple(named)
+
+
+def protected_attrs(text: str) -> Counter[TagEntry]:
+    """Count the :func:`tag_entry` of each :func:`start_tags` tag of ``text`` that has one.
+
+    Proof C compares these counts tag by tag: an attribute that moves to another tag, two
+    values that change places between tags, a dropped or emptied text attribute and a
+    ``script`` start tag that gets another name all change them; whole tags that change places
+    and attributes that change order inside one tag do not."""
+    counts: Counter[TagEntry] = Counter()
     for name, start, end in start_tags(text):
-        attrs = tag_attrs(text, start, end)
-        texts = set(text_attrs(text, name, attrs))
-        for a in attrs:
-            if a.name in FREE_ATTRS or a in texts:
-                continue
-            counts[(name, a.name, html.unescape(text[a.start : a.end]))] += 1
+        entry = tag_entry(text, name, start, end)
+        if entry is not None:
+            counts[entry] += 1
     return counts

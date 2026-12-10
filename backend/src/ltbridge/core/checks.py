@@ -46,7 +46,8 @@ class CheckRules:
     make markup): the answer may not add or drop a start tag, drop an end tag
     (:func:`~ltbridge.core.html_tree.tag_counts`; an added end tag is allowed) or add or drop
     a marker that hides text in a browser (:func:`~ltbridge.core.html_tree.swallow_counts`),
-    or change a protected attribute (:func:`~ltbridge.core.html_attrs.protected_attrs`), no
+    or, when ``structure`` is False, change a start tag with its protected attributes (proof
+    C, :func:`~ltbridge.core.html_attrs.protected_attrs`), no
     stray markup may be added even where ``markup`` is False, and the empty and short
     checks count visible text only. Known limit:
     an answer that moves text into a comment, a script or a text attribute and keeps every count
@@ -149,11 +150,17 @@ def check_structure(
     as ``</li>`` and ``</p>``, ``<path/>`` written as ``<path></path>``). Inline tags may change
     their order. The rule is the same for a unit, a whole first attempt and the join.
 
-    With ``html`` it also fails when the protected attributes of the answer are not those of
-    the source (proof C, :func:`~ltbridge.core.html_attrs.protected_attrs`): the same
-    ``(tag name, attribute name, decoded value)`` with the same counts, over the start tags of
-    all elements together (``<script>`` and ``<style>`` included), so tags may change places.
-    Text attributes (``title``, ``alt``) may be translated, and free attributes (``lang``) may
+    With ``html`` and not ``structure`` (the request holds a tag; a text with scripts and no
+    tag stays as v0.2.1, design 10.26) it also fails when the start tags of the answer are not
+    those of the source tag by tag (proof C,
+    :func:`~ltbridge.core.html_attrs.protected_attrs`): the same entries with the same counts,
+    one for each start tag (``<script>`` and ``<style>`` included) that has a protected
+    attribute or a text attribute with a value, and one for each ``script`` or ``style`` start
+    tag. An entry is the browser name, the protected attributes of that tag with their values
+    as a browser reads them, and the names of its text attributes that have a value. So whole
+    tags may change places, and attributes may change order inside a tag; an attribute that
+    moves to another tag, or a text attribute that is dropped or emptied, fails. Text
+    attributes (``title``, ``alt``) may be translated, and free attributes (``lang``) may
     change. The rule is the same with ``joined``. It also fails when the answer's
     :func:`~ltbridge.core.html_tree.swallow_counts` differ from the source's: the engine may
     rewrite the inside of a comment or a script (translate its text or a string), but may not
@@ -189,7 +196,7 @@ def check_structure(
         tags = answer_starts != source_starts or any(
             answer_ends[name] < n for name, n in source_ends.items()
         )
-    if rules.html and not tags:
+    if rules.html and not rules.structure and not tags:
         tags = html_attrs.protected_attrs(answer) != html_attrs.protected_attrs(source)
     if rules.html and not tags:
         answer_markers = html_tree.swallow_counts(answer)
