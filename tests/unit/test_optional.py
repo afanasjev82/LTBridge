@@ -353,6 +353,8 @@ def test_batches_keep_the_limit_of_twenty_values_with_a_byte_test() -> None:
         ("A red apple", "Punane\tõun", False),
         ("A red apple", "Punane õun\x7f", False),
         ("A red apple", "Punane\u2028õun", False),
+        ("A red apple", "Punane\u2029õun", False),
+        ("A red\napple", "Punane\nõun\u2029x", False),
         ("A red apple", "Punane\nõun", False),
         ("A red\napple", "Punane\nõun", True),
         ("A red apple", "Punane &amp; õun", False),
@@ -366,10 +368,12 @@ def test_batches_keep_the_limit_of_twenty_values_with_a_byte_test() -> None:
 def test_value_ok_takes_an_answer_only_by_the_value_rules(
     source: str, answer: str, ok: bool
 ) -> None:
-    """RN-7, RN-2 (c) and (d), B3.
+    """RN-7, RN-2 (c) and (d), B3. R-2, R-7 (re-review): rows for U+2028 and U+2029 (the
+    source writes them as escapes), so that the loss of one code point makes a row red.
 
     MUTATION: value_ok does not test the characters of _BAD_CHARS (tag and control
     characters) -> observed red.
+    MUTATION: U+2029 removed from _BAD_CHARS -> observed red (the two U+2029 rows).
     MUTATION: value_ok does not test the lower length bound -> observed red.
     MUTATION: value_ok does not test the character references -> observed red.
     """

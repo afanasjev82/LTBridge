@@ -355,10 +355,12 @@ def test_plain_text_refuses_template_code_address_and_control_marks(
 ) -> None:
     """Tags M4, LS-05, CT-19. R-3 (re-review): a tab is a control character that the value
     rules refuse in an answer (``value_ok``), so a value with a tab is not plain text and is
-    not sent; LF and CR stay allowed.
+    not sent; LF and CR stay allowed. R-7: the rows for U+2028 and U+2029 guard the escapes
+    of _NOT_PLAIN.
 
     MUTATION: the ``%`` and ``$`` rule removed -> observed red.
-    MUTATION: the tab allowed again in _NOT_PLAIN -> observed red (the tab row)."""
+    MUTATION: the tab allowed again in _NOT_PLAIN -> observed red (the tab row).
+    MUTATION: U+2029 removed from _NOT_PLAIN -> observed red (the U+2029 row)."""
     assert plain_text(value) is expected
 
 

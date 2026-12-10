@@ -447,7 +447,7 @@ def _answer_ok(answer: str, a: _Slot, source: str, kind: str) -> bool:
     for i, ch in enumerate(text):
         if ch == "\\" and text[i + 1 : i + 2] != quote:
             return False
-        if ch in "<>\x7f  ":
+        if ch in "<>\x7f\u2028\u2029":
             return False
         if ch < " " and not (a.kind == "template" and ch in "\n\r"):
             return False

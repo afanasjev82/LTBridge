@@ -30,7 +30,7 @@ from ..core.script_text import script_kind, takeable
 #: A character reference as written: ``&name;``, ``&#n;`` or ``&#xh;``.
 _CHARREF = re.compile(r"&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#[xX][0-9A-Fa-f]+);")
 #: Characters that an answer value never holds (:func:`value_ok`); LF is checked apart.
-_BAD_CHARS = frozenset("<>\x7f  " + "".join(chr(c) for c in range(0x20) if c != 0x0A))
+_BAD_CHARS = frozenset("<>\x7f\u2028\u2029" + "".join(chr(c) for c in range(0x20) if c != 0x0A))
 
 
 @dataclass(frozen=True)

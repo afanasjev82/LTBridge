@@ -70,7 +70,7 @@ _CHARREF = re.compile(r"&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)"
 _ASCII_ALNUM = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
 #: What makes a value not plain text (:func:`plain_text`).
 _NOT_PLAIN = re.compile(
-    r"[{}<>\\`]|\[\[|\]\]|://|[%$][A-Za-z0-9{]|[\x00-\x09\x0b\x0c\x0e-\x1f\x7f  ]"
+    r"[{}<>\\`]|\[\[|\]\]|://|[%$][A-Za-z0-9{]|[\x00-\x09\x0b\x0c\x0e-\x1f\x7f\u2028\u2029]"
 )
 
 #: One proof C entry: the browser name of a start tag, its protected attributes as
