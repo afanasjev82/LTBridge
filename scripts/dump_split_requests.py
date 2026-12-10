@@ -9,6 +9,15 @@ faithful fake engine, one call at a time, and writes gzip JSON::
 that the file names (v0.2.1 for ``split_requests_v021.json.gz``): a recording made by a
 later version proves nothing about that version.
 
+How ``split_requests_v021.json.gz`` was made: at commit ``9422609`` (the release commit of
+v0.2.1, ``a328a9a``, plus this script, the corpus and the golden test; no file under
+``backend/`` changed), with the command below and no ``--out``. It holds 30 cases and 313
+requests. The gzip header has no time and no file name, so a second run on that commit gives
+the same bytes (sha256 ``250499f3ce8fcf047c67e0dd75640238a1b482440b3f96776e140d8716b1f9bd``).
+The script writes the installed package version into ``meta``, so a run on a later checkout
+(for example v0.3.0) gives a file that ``test_the_fixture_is_from_v0_2_1`` refuses. To make the file again,
+check out ``9422609`` and run ``uv sync --locked`` first.
+
 Usage::
 
     uv run --no-sync python scripts/dump_split_requests.py [--out PATH]

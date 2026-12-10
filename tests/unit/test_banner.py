@@ -24,8 +24,8 @@ from ltbridge.server.banner import _runtime_rows, render_banner
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_package_version_is_0_2_1() -> None:
-    assert importlib.metadata.version("ltbridge") == "0.2.1"
+def test_package_version_is_0_3_0() -> None:
+    assert importlib.metadata.version("ltbridge") == "0.3.0"
 
 
 def _free_port() -> int:
