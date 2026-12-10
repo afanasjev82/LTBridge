@@ -529,6 +529,13 @@ _TAG_HONEST = [
     pytest.param(
         "<svg><path/></svg> text", "<svg><path></path></svg> tekst", id="path-self-closed-expanded"
     ),
+    # "</" and a letter with no ">" after it is text, whatever the letter: "</or" and "</или"
+    # hide the same text in a browser, so the marker key "</" counts one on each side.
+    pytest.param(
+        "Choose red and</or blue.",
+        "Выберите красный и</или синий.",
+        id="and-or-ascii-to-cyrillic",
+    ),
 ]
 
 
@@ -540,26 +547,25 @@ def test_honest_html_answer_keeping_its_tags_passes(source: str, answer: str) ->
         assert check_answer(source, answer, "stop", rules) == ()
 
 
-def test_and_or_from_ascii_to_cyrillic_fails_the_marker_rule() -> None:
-    # Was an honest row in pass 3 ("</" counted a real end tag and a bogus one under one key).
-    # The key "</" now counts only the bogus-comment opener: "</и" is one, "</or" is a real
-    # end tag (rule T's). The answer adds a bogus comment, so it fails (accepted).
+def test_and_or_from_ascii_to_cyrillic_keeps_the_marker_count() -> None:
+    # Was a failing row in pass 3b ("</" counted "</и" only). The key "</" now counts a "</" in a
+    # text token: "</or blue." has no ">", so it is text, as "</или" is. One on each side.
     source = "Choose red and</or blue."
     answer = "Выберите красный и</или синий."
-    assert html_tree.swallow_counts(source) == {}
+    assert html_tree.swallow_counts(source) == {"</": 1}
     assert html_tree.swallow_counts(answer) == {"</": 1}
     for rules in (PLAIN_HTML, PLAIN_HTML_CUT, HTML_HTML):
-        assert check_structure(source, answer, rules) == (CHECK_TAGS,)
-        assert check_structure(source, answer, rules, joined=True) == (CHECK_TAGS,)
+        assert check_structure(source, answer, rules) == ()
+        assert check_structure(source, answer, rules, joined=True) == ()
 
 
 def test_and_or_from_cyrillic_to_ascii_fails_the_stray_rule() -> None:
     # The reverse direction: "</и" opens a bogus comment, "</or blue." is unterminated markup.
-    # The stray rule fails it (accepted; the stray rule is unchanged), and so does the marker
-    # rule: the answer drops the source's bogus-comment opener.
+    # The stray rule fails it (accepted; the stray rule is unchanged). The marker counts are
+    # equal: both "</" are in text tokens.
     source = "Выберите красный и</или синий."
     answer = "Choose red and</or blue."
-    assert html_tree.swallow_counts(answer) != html_tree.swallow_counts(source)
+    assert html_tree.swallow_counts(answer) == html_tree.swallow_counts(source) == {"</": 1}
     assert check_structure(source, answer, PLAIN_HTML) == (CHECK_TAGS,)
 
 

@@ -469,15 +469,16 @@ _SWALLOW = re.compile(
     r"|<!"
     r"|<\?"
     rf"|<(?:{_SWALLOW_NAMES})(?![A-Za-z0-9])"
-    rf"|</(?:{_SWALLOW_NAMES})(?=[\t\n\f\r />]|$)"
-    r"|</(?![A-Za-z>])",
+    rf"|</(?:{_SWALLOW_NAMES})(?=[\t\n\f\r />]|$)",
     re.IGNORECASE | re.ASCII,
 )
+#: The ``"</"`` key of :func:`swallow_counts`, matched inside text tokens only.
+_TEXT_END_OPENER = re.compile(r"</(?!>)")
 
 
 def swallow_counts(text: str) -> Counter[str]:
-    """Count, on the raw text, the markers after which a browser takes what follows as
-    something other than visible text. The key is the marker as matched, lower-cased:
+    """Count the markers after which a browser takes what follows as something other than
+    visible text. The key is the marker as matched, lower-cased:
 
     - ``<!--`` opens a comment, which runs to the next ``-->`` (or to the end of the document);
     - ``-->`` closes a comment;
@@ -490,24 +491,36 @@ def swallow_counts(text: str) -> Counter[str]:
     - ``</script``, ``</style``, ... are those end tags, when the name is followed by what ends
       a tag name in a browser (whitespace, ``/``, ``>`` or the end of the text); ``</title_>``
       and ``</noscript->`` are not those end tags (they are end tags of other names);
-    - ``</`` is the opener of a bogus comment: a ``</`` followed by a character that is not an
-      ASCII letter and not ``>`` (``</ ``, ``</1``, ``</П``), or at the end of the text. A
-      browser hides what follows up to the next ``>``.
+    - ``</`` is a ``</`` (not ``</>``) inside a text token of :func:`tokenize_html`: one that the
+      tokenizer did not read as an end tag. That is the opener of a bogus comment (``</ x>``,
+      ``</1>``, ``</`` + a non-ASCII letter: a browser hides what follows up to the next
+      ``>``) or an end-tag opener with no ``>`` after it (``and</or blue.``).
 
-    A ``</`` followed by an ASCII letter is a real end tag; outside the listed names it is not
-    counted here. Real end tags belong to :func:`tag_counts` (rule T of
+    Every key except ``</`` counts on the raw text, not on :func:`tokenize_html`'s tokens, so it
+    reads the source and the answer the same way, whatever the tokenizer takes for text: an
+    answer that holds other counts than its source added or dropped such a marker. ``<!--`` is
+    tried before ``<!``, so a comment opener counts once, under ``<!--``.
+
+    The ``</`` key reads the text tokens because the browser reads ``</`` + an ASCII letter
+    and ``</`` + any other character in two different ways only when a ``>`` ends the tag:
+    with no ``>`` after it, both forms are text in the tokenizer, and a translation that turns
+    ``and</or`` into ``и</или`` hides nothing more than its source. A real end tag (``</b>``)
+    is an ``end`` token and is not counted here: it belongs to :func:`tag_counts` (rule T of
     :func:`~ltbridge.core.checks.check_structure`), which allows an added end tag (it can only
-    close an element early) and stops a dropped or renamed one. ``</>`` is ignored by a
-    browser and is not counted.
-
-    The count is on the raw text, not on :func:`tokenize_html`'s tokens, so it reads the source
-    and the answer the same way, whatever the tokenizer takes for text: an answer that holds
-    other counts than its source added or dropped such a marker. ``<!--`` is tried before
-    ``<!``, so a comment opener counts once, under ``<!--``; a listed end tag is tried before
-    ``</``, so it keeps its own key. Known limit: an answer that moves text into a comment, a
-    script or an attribute and keeps every count is not seen by these counts; only the empty
-    and short checks on visible text apply to it."""
-    return Counter(m.group().lower() for m in _SWALLOW.finditer(text))
+    close an element early) and stops a dropped or renamed one. A ``</`` inside a comment, a
+    script or another opaque token is not in a text token and is not counted. ``</>`` is
+    ignored by a browser and is not counted. Known limit: an answer that moves text into a
+    comment, a script or an attribute and keeps every count is not seen by these counts; only
+    the empty and short checks on visible text apply to it."""
+    counts = Counter(m.group().lower() for m in _SWALLOW.finditer(text))
+    openers = sum(
+        len(_TEXT_END_OPENER.findall(text, t.start, t.end))
+        for t in tokenize_html(text)
+        if t.kind == "text"
+    )
+    if openers:
+        counts["</"] = openers
+    return counts
 
 
 def visible_alnum(text: str) -> int:
