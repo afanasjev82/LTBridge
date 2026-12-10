@@ -61,6 +61,28 @@ def split_flag(name: str = "LTBRIDGE_SPLIT") -> bool:
     return True
 
 
+def html_flag(name: str, default: bool) -> bool:
+    """Read one of the two HTML text switches (``LTBRIDGE_HTML_TEXTS``,
+    ``LTBRIDGE_HTML_SCRIPT_TEXTS``), failing to off.
+
+    On for ``1``, ``true``, ``on``, ``yes``; off for ``0``, ``false``, ``off``, ``no``
+    (case-insensitive, surrounding whitespace ignored). Unset or empty gives ``default``. Any
+    other value gives off and one WARNING that names the variable, never its value: off is the
+    source text of v0.2.1, so a typo in a roll-back switch never leaves the feature on.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if not value:
+        return default
+    if value in _ON_WORDS:
+        return True
+    if value not in _OFF_WORDS:
+        _log.warning("%s is not one of 1/true/on/yes or 0/false/off/no: read as off", name)
+    return False
+
+
 @dataclass
 class Config:
     """Runtime configuration for ltbridge, sourced from CLI arguments."""
@@ -91,9 +113,12 @@ class Config:
     split_parallel: int = 4
     split_max_calls: int = 64
     split_deadline_s: float = 300.0  # 0 = no limit in LTBridge
-    # v0.3.0: translate the text attributes and the script strings of HTML that is cut.
-    # Off = the copied tags and scripts stay as v0.2.1 sends them. Appended last.
+    # v0.3.0: translate the text attributes of the copied tags of HTML that is cut.
+    # Off = the copied tags stay as v0.2.1 sends them. Appended last.
     html_texts: bool = True
+    # v0.3.0: also translate the proven strings of scripts (only with html_texts on). Off =
+    # each script keeps its source body. Appended last.
+    html_script_texts: bool = False
 
     def __post_init__(self) -> None:
         """Normalise the loss-proof settings (no other field is touched; nothing raises).
@@ -143,5 +168,6 @@ class Config:
             split_parallel=split_number("LTBRIDGE_SPLIT_PARALLEL", 4, int),
             split_max_calls=split_number("LTBRIDGE_SPLIT_MAX_CALLS", 64, int),
             split_deadline_s=split_number("LTBRIDGE_SPLIT_DEADLINE_S", 300.0, float),
-            html_texts=split_flag("LTBRIDGE_HTML_TEXTS"),
+            html_texts=html_flag("LTBRIDGE_HTML_TEXTS", True),
+            html_script_texts=html_flag("LTBRIDGE_HTML_SCRIPT_TEXTS", False),
         )
