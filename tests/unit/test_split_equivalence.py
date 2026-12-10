@@ -73,6 +73,10 @@ async def test_on_with_passing_answer_equals_off(
 
 
 async def test_short_html_with_a_script_sends_the_request_of_the_split_off_path() -> None:
+    """A guard, not a driver: it cannot fail before proof D, which changes the answer only.
+
+    MUTATION: the whole request is built as a run of plain text (KIND_RUN) -> observed red.
+    """
     # Proof D runs on the answer only: a short html text with a script is still sent whole,
     # in the same one chat request as with the split off.
     payload = {

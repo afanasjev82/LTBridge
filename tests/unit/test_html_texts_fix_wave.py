@@ -127,7 +127,7 @@ async def test_scripts_are_not_sent_with_script_texts_off() -> None:
 
 
 async def test_a_script_with_no_string_that_can_be_taken_is_not_sent() -> None:
-    """CT-7, F6: twelve analytics scripts cost no call.
+    """CT-7, design F6: twelve analytics scripts cost no call.
 
     MUTATION: _script_slot does not call takeable -> observed red.
     """
@@ -143,7 +143,7 @@ async def test_a_script_with_no_string_that_can_be_taken_is_not_sent() -> None:
 
 
 async def test_a_request_text_that_holds_the_think_end_tag_is_never_sent() -> None:
-    """LS-02: a value that an engine can decode to ``</think>`` and a script body with
+    """LS-02, design F15: a value that an engine can decode to ``</think>`` and a script body with
     ``</think>`` are not sent; they keep their source.
 
     MUTATION: _optional_call does not test _holds_think_close -> observed red.
@@ -194,7 +194,7 @@ RN2_VALUES = ["A red apple on the table", "A green pear in the bowl", "Type your
 async def test_each_attribute_keeps_its_source_when_a_batch_answer_is_shifted_or_junk(
     answer: str,
 ) -> None:
-    """RN-2 (a) to (d), LS-07, F2, CT-8: no attribute gets the text of another or junk.
+    """RN-2 (a) to (d), LS-07, design F2, CT-8: no attribute gets the text of another or junk.
 
     MUTATION: _numbered_lines does not test the number of each line -> observed red (a-numbered).
     MUTATION: value_ok does not test the lower length bound -> observed red (d-numbered).
@@ -291,7 +291,8 @@ async def test_an_exception_in_the_attribute_path_keeps_the_source_and_serves_th
     name: str,
     place: str,
 ) -> None:
-    """LS-03, ruling 20: the result is the html_texts=False result, with one WARNING.
+    """LS-03, CT-9, design F14, ruling 20: the result is the html_texts=False result, with
+    one WARNING.
 
     MUTATION: send does not catch the exception of answer_lines -> observed red (batch rows).
     MUTATION: _deferred does not catch the exception of defer -> observed red (defer row).
