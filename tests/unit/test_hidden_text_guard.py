@@ -12,7 +12,8 @@ and the shapes a browser reads differently from the tokenizer: ``</`` before a c
 is not an ASCII letter (a bogus comment to the next ``>``) and a self-closed ``<script/>``
 (script data to the end), and an answer that adds or drops a start tag, or drops or renames an
 end tag (rule T: a dropped ``</details>`` or an added ``<details>`` hides the rest of the page;
-an added end tag is allowed). "Stopped" means
+an added end tag is allowed), and an answer that changes a protected attribute (proof C: a
+changed ``href``; a changed ``lang`` is allowed). "Stopped" means
 repaired to a result with nothing hidden, or returned with a fallback mark.
 
 ``fake_translate`` keeps the number of letters and digits, so with nothing hidden the result
@@ -458,6 +459,42 @@ async def test_whole_html_answer_renaming_an_end_tag_is_stopped() -> None:
     if res.fallback is None:
         assert "</section>" not in res.translated
         assert html_tree.tag_counts(res.translated) == html_tree.tag_counts(q)
+
+
+async def test_whole_html_answer_changing_an_address_is_repaired() -> None:
+    """Proof C: the answer keeps every tag but changes the href of the link. The tags check
+    fails the whole answer, and the repair copies every tag.
+
+    MUTATION: proof C off (tags = False in place of the protected_attrs compare) -> observed
+    red.
+    """
+    q = '<p>Read the <a href="/guide">user guide</a> first.</p><p>Then start the tool.</p>'
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        bad = fake_translate(unit).replace("/guide", "/juhend")
+        return Reply(content=bad) if unit == q else Reply()
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert fake.units[0] == q  # sent whole first
+    assert len(fake.units) > 1  # repaired
+    assert 'href="/guide"' in res.translated and "/juhend" not in res.translated
+    assert res.fallback is None and res.stats.failed_checks["tags"] >= 1
+
+
+async def test_whole_html_answer_changing_the_lang_attribute_passes_in_one_call() -> None:
+    # lang is a free attribute: a model that sets it to the target language starts no repair.
+    q = '<html lang="en"><body><p>Start the tool now.</p></body></html>'
+    answer = fake_translate(q).replace('lang="en"', 'lang="et"')
+    assert answer != fake_translate(q)
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content=answer)
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply))
+    assert len(fake.units) == 1  # one engine call
+    assert res.fallback is None
+    assert res.stats.failed_checks == {}
+    assert res.translated == answer
 
 
 def _add_closers(text: str) -> str:
