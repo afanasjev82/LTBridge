@@ -4,8 +4,9 @@
 that are proven safe: the two frames (the text with the content of each string and comment
 replaced by a marker) must be equal, and each taken string must be sentence-like in the source,
 free of markup in the answer, and not a key. ``fix_scripts`` pairs the scripts of an HTML
-answer with the source scripts by the proof C key of their start tags, then by equal body and
-equal frame (ruling 11, not by position), and applies the merge to each JavaScript or JSON
+answer with the source scripts by the proof C key of their start tags, then by proof only: a
+unique frame, the one script left, or equal multisets of bodies (ruling 11 and fix E1, not by
+position), and applies the merge to each JavaScript or JSON
 script when script texts are on.
 All texts are synthetic.
 """
@@ -744,10 +745,14 @@ def test_fix_scripts_gives_none_when_two_moved_scripts_of_one_key_share_one_fram
     assert fix_scripts(C1_SOURCE, C1_ANSWER, texts=texts) is None
 
 
-def test_fix_scripts_pairs_a_unique_frame_when_another_frame_is_left_by_the_body_step() -> None:
-    """Core C-1: a frame is unique among the scripts that remain after the body step. Two
-    source scripts share a frame, but one of them pairs by its equal body; the other and a
-    script of different code then pair by their unique frames."""
+@pytest.mark.parametrize("texts", [True, False])
+def test_fix_scripts_gives_none_when_a_shared_frame_is_left_after_the_unique_frames(
+    texts: bool,
+) -> None:
+    """Fix E1 (check D, B1): no step pairs by equal body before the unique frames. Two source
+    scripts share a frame; the script of different code pairs by its unique frame. The two
+    left have different bodies on the two sides, so no proof tells them apart: None. (Before
+    E1 the body step paired the untouched script and the other took the shared frame.)"""
     source = (
         '<p>A.</p><script>note("The file was saved.")</script>'
         '<p>B.</p><script>note("The file was deleted.")</script>'
@@ -758,12 +763,99 @@ def test_fix_scripts_pairs_a_unique_frame_when_another_frame_is_left_by_the_body
         "<p>Cc.</p><script>warn('Palun proovi uuesti.', 2);</script>"
         '<p>Bb.</p><script>note("Fail kustutati.")</script>'
     )
-    assert fix_scripts(source, answer, texts=True) == answer
-    assert fix_scripts(source, answer, texts=False) == (
-        '<p>Aa.</p><script>note("The file was saved.")</script>'
-        "<p>Cc.</p><script>warn('Please try again.', 2);</script>"
-        '<p>Bb.</p><script>note("The file was deleted.")</script>'
+    assert fix_scripts(source, answer, texts=texts) is None
+
+
+B1_SOURCE = (
+    '<p>Language: <script>label("Spanish")</script> or <script>label("Español")</script></p>'
+)
+B1_ANSWER = '<p>Idioma: <script>label("Español")</script> o <script>label("Español")</script></p>'
+B1_SENTENCE_SOURCE = (
+    '<p>Save: <script>note("It was saved now.")</script>'
+    ' Done: <script>note("Fue guardado ahora.")</script></p>'
+)
+B1_SENTENCE_ANSWER = (
+    '<p>Guardar: <script>note("Fue guardado ahora.")</script>'
+    ' Hecho: <script>note("Fue guardado ahora.")</script></p>'
+)
+B2_SOURCE = '<p>A <script>note("Please wait now.")</script> B <script>note("Order sent today.")</script></p>'
+B2_ANSWER = '<p>A <script>note("Order sent today.")</script> B <script>note("Order sent today.")</script></p>'
+
+
+@pytest.mark.parametrize("texts", [True, False])
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [(B1_SOURCE, B1_ANSWER), (B1_SENTENCE_SOURCE, B1_SENTENCE_ANSWER), (B2_SOURCE, B2_ANSWER)],
+    ids=["b1_label", "b1_sentence", "b2_copy"],
+)
+def test_fix_scripts_gives_none_when_a_translation_equals_the_body_of_another_script(
+    source: str, answer: str, texts: bool
+) -> None:
+    """Check D, B1 (Critical) and B2: the translation of one script is equal to the source body
+    of another script of the same start tag (a mixed-language page), or a hostile answer copies
+    one script over the other. Equal body is no proof: the bodies of the two sides differ as
+    multisets, so the result is None and the scripts are never exchanged.
+
+    MUTATION: step 4 pairs each remaining answer script with a source script of equal body,
+    else in order, with no Counter test -> observed red.
+    """
+    assert fix_scripts(source, answer, texts=texts) is None
+
+
+@pytest.mark.parametrize("texts", [True, False])
+def test_fix_scripts_pairs_three_equal_untouched_scripts_of_one_start_tag(texts: bool) -> None:
+    """Fix E1, step 4: three equal scripts that the answer did not touch pair by equal body
+    (the multisets of bodies are equal, so each choice gives the same output)."""
+    source = "".join(
+        f'<p>P{k} here.</p><script>note("Please wait now.")</script>' for k in range(3)
     )
+    answer = "".join(
+        f'<p>Q{k} aqui.</p><script>note("Please wait now.")</script>' for k in range(3)
+    )
+    assert fix_scripts(source, answer, texts=texts) == answer
+
+
+@pytest.mark.parametrize("texts", [True, False])
+def test_fix_scripts_pairs_by_unique_frame_only_when_the_answer_side_is_unique_too(
+    texts: bool,
+) -> None:
+    """Fix E1, step 2: a frame pairs only when exactly one source script AND exactly one
+    answer script of the group have it. Here one source script has the frame of ``warn``, but
+    a hostile answer has two ``warn`` scripts (the ``note`` script became a second ``warn``):
+    no proof tells which one is the source ``warn``, so the result is None.
+
+    MUTATION: step 2 does not ask that exactly one answer script has the frame ->
+    observed red.
+    """
+    source = (
+        "<p>A.</p><script>warn('Please try again.', 2);</script>"
+        '<p>B.</p><script>note("The file was saved.")</script>'
+    )
+    answer = (
+        "<p>Bb.</p><script>warn('Kirje lisati korvi.', 2);</script>"
+        "<p>Aa.</p><script>warn('Palun proovi uuesti.', 2);</script>"
+    )
+    assert fix_scripts(source, answer, texts=texts) is None
+
+
+@pytest.mark.parametrize("texts", [True, False])
+def test_fix_scripts_pairs_an_unread_script_with_the_one_left_after_a_unique_frame(
+    texts: bool,
+) -> None:
+    """Fix E1, steps 2 and 3: a group of one unread JavaScript script (``-->`` in it, frame
+    None) and one JavaScript script with a unique frame. The answer moves them and translates
+    the string; the unique frame pairs, and the unread script is the one left."""
+    unread = "a = 1;\n--> b\nnote('Please wait now.');"
+    source = (
+        f"<p>A.</p><script>{unread}</script><p>B.</p><script>warn('Please try again.', 2);</script>"
+    )
+    answer = (
+        "<p>Bb.</p><script>warn('Palun proovi uuesti.', 2);</script>"
+        f"<p>Aa.</p><script>{unread}</script>"
+    )
+    assert frame(unread) is None
+    expected = answer if texts else answer.replace("Palun proovi uuesti.", "Please try again.")
+    assert fix_scripts(source, answer, texts=texts) == expected
 
 
 def test_fix_scripts_gives_none_when_a_key_group_leaves_two_scripts_without_a_pair() -> None:

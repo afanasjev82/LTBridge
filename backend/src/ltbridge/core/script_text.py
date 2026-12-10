@@ -26,8 +26,9 @@ a backslash only before its own quote, no ``<``, ``>`` or control character, two
 more, one fifth of the source length or more). A comment always keeps its source text.
 :func:`takeable` tells whether a script holds a string that can be taken. :func:`fix_scripts`
 pairs the scripts of an HTML answer with the scripts of its source by the proof C key of their
-start tags and gives each answer script its source body, or (with script texts on) the merge of
-the two; it gives None when the scripts do not pair.
+start tags and, inside a key group, by proof only (:func:`_pair`: a unique frame, the one script
+left, or equal multisets of bodies), and gives each answer script its source body, or (with
+script texts on) the merge of the two; it gives None when the scripts do not pair.
 
 Limit: if the reader takes a part of the code for the content of a string, the frame does not
 hold that code. The rules above close most of this: code is almost never two plain words with
@@ -555,41 +556,50 @@ def _script_list(text: str) -> list[_Script] | None:
 
 
 def _pair(src: list[_Script], ans: list[_Script]) -> dict[int, _Script] | None:
-    """Pair the answer scripts of one key group with its source scripts (ruling 11).
+    """Pair the answer scripts of one key group with its source scripts (ruling 11, fix E1).
 
-    First by equal body, in order. Then by equal frame of the stripped bodies (a source script
-    of a JavaScript or JSON kind only), but only when exactly one remaining source script and
-    exactly one remaining answer script have that frame: a frame that two or more remaining
-    scripts share on either side gives None (core C-1), because no proof tells those scripts
-    apart. Then a single leftover pair. Returns ``{answer index: source script}``, or None when
-    a shared frame is left or more than one script of the group is left without a pair. The
-    frame of each script is computed one time.
+    The two lists have the same length (the caller compared the key counts). Each step pairs
+    only on a proof; no step guesses:
+
+    1. A group of one script pairs.
+    2. A frame of the stripped body (kinds ``"js"`` and ``"json"`` only, computed one time for
+       each script) that exactly one source script and exactly one answer script of the group
+       have pairs those two: their code is equal.
+    3. When exactly one source script and one answer script are left, they pair.
+    4. When more are left, the multiset of the answer bodies left must equal the multiset of
+       the source bodies left; each answer script then pairs with a source script of equal
+       body (each such choice gives the same output). Else the result is None.
+
+    Equal body alone is no proof: the translation of one script can be equal to the source body
+    of another (check D, B1). Returns ``{answer index: source script}``, or None.
     """
-    pairs: dict[int, _Script] = {}
-    left = list(src)
-    for i, a in enumerate(ans):
-        for s in left:
-            if s.body == a.body:
-                pairs[i] = s
-                left.remove(s)
-                break
-    s_frames = [frame(s.body.strip()) if s.kind in ("js", "json") else None for s in left]
+    if len(src) == 1:
+        return {0: src[0]}
+
+    def frame_of(s: _Script) -> str | None:
+        return frame(s.body.strip()) if s.kind in ("js", "json") else None
+
+    s_frames = [frame_of(s) for s in src]
+    a_frames = [frame_of(a) for a in ans]
     s_count = Counter(f for f in s_frames if f is not None)
-    if s_count:
-        a_frames = {i: frame(a.body.strip()) for i, a in enumerate(ans) if i not in pairs}
-        a_count = Counter(f for f in a_frames.values() if f is not None)
-        if any(n > 1 for n in (s_count | a_count).values()):
-            return None
-        by_frame = {f: s for f, s in zip(s_frames, left, strict=True) if f is not None}
-        for i, f in a_frames.items():
-            if f is not None and f in by_frame:
-                pairs[i] = by_frame[f]
-                left.remove(by_frame[f])
+    a_count = Counter(f for f in a_frames if f is not None)
+    pairs: dict[int, _Script] = {}
+    taken: set[int] = set()
+    for j, f in enumerate(s_frames):
+        if f is not None and s_count[f] == 1 and a_count[f] == 1:
+            pairs[a_frames.index(f)] = src[j]
+            taken.add(j)
     rest = [i for i in range(len(ans)) if i not in pairs]
+    left = [s for j, s in enumerate(src) if j not in taken]
     if len(rest) == 1 and len(left) == 1:
         pairs[rest[0]] = left[0]
-    elif rest or left:
+        return pairs
+    if Counter(ans[i].body for i in rest) != Counter(s.body for s in left):
         return None
+    for i in rest:
+        s = next(s for s in left if s.body == ans[i].body)
+        pairs[i] = s
+        left.remove(s)
     return pairs
 
 
