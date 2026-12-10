@@ -627,6 +627,29 @@ async def test_an_error_in_the_script_fix_fails_the_tags_check_with_one_warning(
     assert lines and all("ValueError" in m and "secret" not in m for m in lines)
 
 
+async def test_a_script_fix_output_that_fails_the_checks_fails_the_tags_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scripts F9: the output of fix_scripts is checked again; an output that fails the checks
+    (here: it drops the end tag of the paragraph) counts as a failed tags check, and the runner
+    repairs. ``fix_scripts`` is patched to give such an output: it is not a check.
+
+    MUTATION: the output of fix_scripts is not checked again -> observed red.
+    """
+    q = '<p>Choose a tool.</p><script>alert("Item removed from the list.");</script>'
+    calls: list[str] = []
+
+    def drops_a_tag(source: str, answer: str, *, texts: bool) -> str | None:
+        calls.append(answer)
+        return answer.replace("</p>", "", 1)
+
+    monkeypatch.setattr(runner, "fix_scripts", drops_a_tag)
+    res, fake = await run(q, fmt="html")
+    assert calls and len(fake.units) > 1
+    assert res.stats.failed_checks["tags"] >= 1
+    assert res.translated.count("</p>") == 1
+
+
 async def test_whole_html_answer_with_changed_script_code_gets_the_source_script() -> None:
     """The answer renames the function f to g: the code is not the code of the source, so the
     script of the result is the script of q. The text outside the script stays translated.
@@ -648,6 +671,29 @@ async def test_whole_html_answer_with_changed_script_code_gets_the_source_script
         '<p>Vali tööriist.</p><script>var n = "Remove"; '
         'function f() { alert("Item removed from the list."); }</script>'
     )
+    assert len(fake.units) == 1 and res.fallback is None and res.stats.failed_checks == {}
+
+
+async def test_whole_html_answer_keeps_the_source_body_of_a_template_and_a_json_script() -> None:
+    """Task 5 (deferred minor): proof D end to end for scripts that are not JavaScript and not
+    JSON-LD. The answer translates a ``text/template`` body and a string of an
+    ``application/json`` body; also with script texts on, each one gets its source body, and
+    the request is served with one call.
+
+    MUTATION: a script of kind None keeps the answer body -> observed red.
+    """
+    template = '<script type="text/template"><li>Item was added to the cart.</li></script>'
+    state = '<script type="application/json">{"note": "Item was added to the cart."}</script>'
+    q = f"<p>Choose a tool.</p>{template}{state}"
+    answer = (
+        '<p>Vali tööriist.</p><script type="text/template"><li>Kirje lisati korvi.</li></script>'
+        '<script type="application/json">{"note": "Kirje lisati korvi."}</script>'
+    )
+    on = Config(llm_url="http://e", llm_model="m", html_script_texts=True)
+    res, fake = await run(
+        q, fmt="html", config=on, engine=FakeEngine(reply=lambda u, p: Reply(content=answer))
+    )
+    assert res.translated == f"<p>Vali tööriist.</p>{template}{state}"
     assert len(fake.units) == 1 and res.fallback is None and res.stats.failed_checks == {}
 
 

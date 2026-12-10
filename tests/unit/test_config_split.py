@@ -255,6 +255,8 @@ def test_split_switch_fails_safe(
     expected: bool,
     warned: bool,
 ) -> None:
+    """MUTATION: from_env reads split_flag("LTBRIDGE_SPLIT") for html_texts -> observed red
+    (the three rows of an unknown value, which expect one warning)."""
     if raw is None:
         monkeypatch.delenv("LTBRIDGE_SPLIT", raising=False)
     else:

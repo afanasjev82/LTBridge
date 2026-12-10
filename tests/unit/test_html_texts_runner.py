@@ -26,6 +26,7 @@ from ltbridge.pipeline.runner import RunResult
 
 from tests.unit.fake_engine import FakeEngine, Reply, fake_translate, run
 from tests.unit.split_request_corpus import CASES, recorded_chats
+from tests.unit.test_split_requests_golden import _GOLDEN, _WHOLE_ANSWER_FAILS_PROOF_D
 
 _TEXT_SYSTEM = PromptBuilder().set_format("text").build("x").system
 _WORDS = [
@@ -333,8 +334,23 @@ async def test_no_optional_request_when_a_visible_unit_was_filled() -> None:
 
 @pytest.mark.parametrize("case_id,q", CASES, ids=[c[0] for c in CASES])
 async def test_html_texts_off_sends_the_requests_of_today(case_id: str, q: str) -> None:
+    """With ``html_texts`` off the runner sends exactly the recorded requests of v0.2.1, and
+    with it on it sends them first.
+
+    CT-13: the off list is compared with the golden list, so the test cannot pass when no
+    request is sent or when the switch is ignored. For a case of
+    ``_WHOLE_ANSWER_FAILS_PROOF_D`` (ruling 11) the recorded request comes first and the cut
+    requests follow.
+
+    MUTATION: _deferred reads html_texts as always on -> observed red.
+    """
+    golden = _GOLDEN["chats"][case_id]
     off = await recorded_chats(q, html_texts=False)
     on = await recorded_chats(q)
+    if case_id in _WHOLE_ANSWER_FAILS_PROOF_D:
+        assert off[: len(golden)] == golden and len(off) > len(golden)
+    else:
+        assert off == golden
     assert on[: len(off)] == off
 
 
@@ -470,6 +486,8 @@ async def test_no_request_holds_a_script_tag() -> None:
     res, fake = await run_html(script_page(SCRIPT, json_ld, writes), html_script_texts=True)
     # The document.write script has no string that can be taken: it is not sent (CT-7).
     assert res.stats.script_texts == 2
+    # Task 8 (deferred minor): each of the two other bodies reached the engine as it is.
+    assert SCRIPT_BODY.strip() in fake.units and JSON_LD in fake.units
     assert all("document.write" not in u for u in fake.units)
     assert len(fake.units) > 2
     assert all("<script" not in u and "</script" not in u for u in fake.units)
