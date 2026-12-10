@@ -73,6 +73,7 @@ from .optional import (
     ScriptSlot,
     answer_lines,
     as_source,
+    batch_text,
     batches,
     defer,
     rendered,
@@ -439,9 +440,13 @@ class _Run:
         """
         answers: dict[str, str] = {}
         rules = CheckRules(structure=True, markup=False, cut=True, dense=self.job.dense, html=False)
+        t_max = self.t_max
+
+        def fits(text: str) -> bool:
+            return t_max is None or sizing.fits_by_bytes(text, t_max)
 
         async def send(batch: list[str]) -> None:
-            sent = "\n".join(batch)
+            sent = batch_text(batch)
             done = await self._optional_call(sent)
             if done is None:
                 return
@@ -458,7 +463,7 @@ class _Run:
             d.body = merge_script(body, done.text, slot.kind)
 
         async with asyncio.TaskGroup() as group:
-            for batch in batches(values):
+            for batch in batches([v for v in values if not _holds_think_close(v)], fits):
                 group.create_task(send(batch))
             for d in scripts:
                 if d.script is not None:
@@ -466,13 +471,14 @@ class _Run:
         return answers
 
     async def _optional_call(self, text: str) -> Completion | None:
-        """One optional call, or None when the phase has stopped, the text does not fit, or
-        the call failed (which stops the phase: no retry, no engine-failure count).
+        """One optional call, or None when the phase has stopped, the text does not fit or
+        holds ``</think>`` (LS-02), or the call failed (which stops the phase: no retry, no
+        engine-failure count).
 
         The phase is checked again once the call holds a slot of the parallel limit, so a
         batch that waited for a slot is not sent after the first failure.
         """
-        if self.optional_stopped:
+        if self.optional_stopped or _holds_think_close(text):
             return None
         if self.t_max is not None and not sizing.fits_by_bytes(text, self.t_max):
             return None
@@ -624,7 +630,7 @@ class _Run:
         """The output parts of ``segments``: copies as they are, send units run concurrently.
 
         A copy of an ``html`` text that holds tags becomes a :class:`~.optional.Deferred` when
-        ``html_texts`` is on and it has a text attribute (the optional phase translates it).
+        it has optional pieces (:meth:`_deferred`; the optional phase translates them).
 
         A unit whose task ended cancelled while the request itself goes on is filled. An
         unexpected error of a unit leaves as itself, not wrapped in an exception group,
@@ -642,11 +648,10 @@ class _Run:
             if current is not None and current.cancelling() > before:
                 raise asyncio.CancelledError from None
             raise _first_error(grouped) from None
-        deferring = self.config.html_texts and self.job.fmt == "html" and not self.structure
         parts: list[str | Deferred] = []
         for segment, task in zip(segments, tasks, strict=True):
             if task is None:
-                parts.append((defer(segment.text) or segment.text) if deferring else segment.text)
+                parts.append(self._deferred(segment.text))
             elif task.cancelled():
                 if self.deadline is not None and time.monotonic() >= self.deadline:
                     self.deadline_cut = True
@@ -654,6 +659,15 @@ class _Run:
             else:
                 parts.extend(task.result())
         return parts
+
+    def _deferred(self, text: str) -> str | Deferred:
+        """The copy ``text`` as a :class:`~.optional.Deferred` when ``html_texts`` is on, the
+        request is ``html`` with tags and the copy has optional pieces (script slots only with
+        ``html_script_texts`` too); else ``text``."""
+        config = self.config
+        if not (config.html_texts and self.job.fmt == "html" and not self.structure):
+            return text
+        return defer(text, scripts=config.html_script_texts) or text
 
     async def _unit_tasks(
         self, segments: list[Segment]
