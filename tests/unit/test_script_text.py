@@ -19,6 +19,7 @@ from ltbridge.core.script_text import (
     merge_script,
     script_kind,
     sentence_like,
+    takeable,
 )
 
 ROWS = [
@@ -70,8 +71,7 @@ def test_merge_script_takes_only_the_proven_strings_of_a_javascript_answer(
 ) -> None:
     """MUTATION: no frame comparison (only the slot counts compared) -> observed red (rows 2
     and 3).
-    MUTATION: ``=`` removed from the characters before a regular expression -> observed red
-    (row 6).
+    MUTATION: ``/`` after ``=`` read as a division -> observed red (row 6).
     MUTATION: ``/`` always starts a regular expression -> observed red (row 7).
     MUTATION: the text parts of a template string with ``${`` are taken as template strings
     -> observed red (row 8).
@@ -166,14 +166,18 @@ def test_merge_script_takes_the_sentence_like_values_of_a_json_answer() -> None:
 
 
 def test_a_json_answer_whose_keys_are_translated_keeps_the_source_keys() -> None:
-    """A string in key position is never taken.
+    """A string in key position is never taken; a value under a listed key is.
 
-    MUTATION: no key-position rule -> observed red."""
-    source = '{"Full name": "Blue drill.", "Short note": "A strong drill."}'
-    answer = '{"Täisnimi siin": "Sinine trell.", "Lühike märkus": "Tugev trell."}'
+    MUTATION: the JSON-LD key list rule removed (each sentence-like value taken) -> observed
+    red."""
+    source = '{"Full name": {"name": "Blue drill."}, "Short note": {"description": "A drill."}}'
+    answer = (
+        '{"Täisnimi siin": {"name": "Sinine trell."}, '
+        '"Lühike märkus": {"description": "Tugev trell."}}'
+    )
     assert json.loads(merge_script(source, answer, "json")) == {
-        "Full name": "Sinine trell.",
-        "Short note": "Tugev trell.",
+        "Full name": {"name": "Sinine trell."},
+        "Short note": {"description": "Tugev trell."},
     }
 
 
@@ -190,18 +194,49 @@ def test_a_key_followed_by_a_comment_and_a_colon_is_still_a_key() -> None:
 
 
 def test_a_json_result_that_does_not_parse_gives_the_source() -> None:
-    """A tab in a JSON string is valid JavaScript and invalid JSON.
+    """A comment is valid JavaScript and invalid JSON.
 
     MUTATION: no ``json.loads`` check -> observed red."""
-    answer = JSON_ANSWER.replace("Tugev trell", "Tugev\ttrell")
-    assert merge_script(JSON_SOURCE, answer, "json") == JSON_SOURCE
-    assert merge_script(JSON_SOURCE, answer, "js") != JSON_SOURCE
+    source = '{"name": "Blue drill set." /* note */}'
+    answer = '{"name": "Sinine trellikomplekt." /* märkus */}'
+    assert merge_script(source, answer, "json") == source
+    assert merge_script(source, answer, "js") == '{"name": "Sinine trellikomplekt." /* note */}'
 
 
 def test_a_json_answer_with_a_different_frame_gives_the_source() -> None:
     """A changed key order or an added member is a changed frame."""
     answer = '{"name": "Sinine trell", "@type": "Toode"}'
     assert merge_script(JSON_SOURCE, answer, "json") == JSON_SOURCE
+
+
+def test_a_json_ld_value_is_taken_only_under_a_listed_key() -> None:
+    """Scripts F5, F10, ruling 13: a sentence-like value under ``openingHours``,
+    ``streetAddress`` or ``@type`` keeps its source; a value in an array keeps its source;
+    ``name`` and ``description`` are taken, also in a nested object.
+
+    MUTATION: the JSON-LD key list rule removed (each sentence-like value taken) -> observed
+    red."""
+    source = (
+        '{"@type": "Local Business", "name": "North Example Shop", '
+        '"openingHours": "Mo-Fr 09:00-17:00", "streetAddress": "Example Street 5", '
+        '"description": "A small shop by the sea.", "text": ["Open every day."], '
+        '"brand": {"name": "North Example"}}'
+    )
+    answer = (
+        '{"@type": "Kohalik Ettevote", "name": "Pohja Naite Pood", '
+        '"openingHours": "Es-Re 09:00-17:00", "streetAddress": "Naite Tanav 5", '
+        '"description": "Vaike pood mere aares.", "text": ["Avatud iga paev."], '
+        '"brand": {"name": "Pohja Naide"}}'
+    )
+    assert json.loads(merge_script(source, answer, "json")) == {
+        "@type": "Local Business",
+        "name": "Pohja Naite Pood",
+        "openingHours": "Mo-Fr 09:00-17:00",
+        "streetAddress": "Example Street 5",
+        "description": "Vaike pood mere aares.",
+        "text": ["Open every day."],
+        "brand": {"name": "Pohja Naide"},
+    }
 
 
 @pytest.mark.parametrize(
@@ -219,11 +254,19 @@ def test_a_json_answer_with_a_different_frame_gives_the_source() -> None:
         ("A b_c", False),
         ("Ab-cd", False),
         ("12 34.", False),
+        (".Modal .Close", False),
+        ("3 Items left", False),
+        ("(Item removed", False),
     ],
 )
 def test_sentence_like_accepts_only_plain_sentences(text: str, expected: bool) -> None:
-    """MUTATION: the upper-case-or-end-mark rule removed -> observed red.
-    MUTATION: the whitespace rule removed -> observed red."""
+    """Design F4: the first character of the stripped text is tested, not the first letter
+    run, so a class selector with upper-case names is not a sentence.
+
+    MUTATION: the upper-case-or-end-mark rule removed -> observed red.
+    MUTATION: the whitespace rule removed -> observed red.
+    MUTATION: the first letter run is tested in place of the first character -> observed
+    red."""
     assert sentence_like(text) is expected
 
 
@@ -234,11 +277,27 @@ def test_sentence_like_accepts_only_plain_sentences(text: str, expected: bool) -
         ("", "js"),
         ("text/javascript", "js"),
         (" Text/JavaScript ", "js"),
+        ("\tTEXT/JAVASCRIPT\n", "js"),
         ("application/javascript", "js"),
         ("module", "js"),
         ("MODULE", "js"),
+        ("text/javascript; charset=utf-8", "js"),
+        ("text/ecmascript", "js"),
+        ("application/ecmascript", "js"),
+        ("application/x-javascript", "js"),
+        ("application/x-ecmascript", "js"),
+        ("text/x-javascript", "js"),
+        ("text/x-ecmascript", "js"),
+        ("text/jscript", "js"),
+        ("text/livescript", "js"),
+        ("text/javascript1.0", "js"),
+        ("text/javascript1.5", "js"),
+        ("text/javascript1.6", None),
+        ("\u00a0module", None),
         ("application/ld+json", "json"),
-        ("application/json", "json"),
+        ("application/ld+json; charset=utf-8", "json"),
+        ("application/json", None),
+        ("application/json; charset=utf-8", None),
         ("text/template", None),
         ("importmap", None),
         ("text/babel", None),
@@ -247,8 +306,246 @@ def test_sentence_like_accepts_only_plain_sentences(text: str, expected: bool) -
 def test_script_kind_names_javascript_and_json_and_nothing_else(
     value: str | None, expected: str | None
 ) -> None:
-    """The type value is compared after ``strip()`` and ASCII lower case."""
+    """Scripts F8, ruling 13: the value is read before ``;``, with ASCII whitespace stripped
+    and in ASCII lower case; ``application/json`` is never read.
+
+    MUTATION: the value is not cut at ``;`` -> observed red.
+    MUTATION: ``application/json`` is a JSON kind -> observed red.
+    MUTATION: the value is stripped with ``str.strip()`` (U+00A0 too) -> observed red."""
     assert script_kind(value) == expected
+
+
+# --- the reader never guesses (scripts F3, F7, RN-3) -----------------------------------------
+
+_SENTENCE = "Not found in the list."
+_TRANSLATED = "Ei leitud loendist."
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'var f = s => /"Not found in the list."/.test(s);',
+        'if (ok) /"Not found in the list."/.test(s);',
+        'if (a) b(); else /"Not found in the list."/.test(s);',
+        'switch (m) { case /"Not found in the list."/.test(m): stop(); }',
+        'function f(m) { throw /"Not found in the list."/.exec(m); }',
+        'var re = prefix + /"Not found in the list."/.source;',
+        'var bad = rows.filter(s => /"Not found in the list."/.test(s));',
+        'if (m) {} /"Not found in the list."/.test(m) && stop();',
+        'n = i++ / 2; say("Not found in the list.");',
+        'n = i-- / 2; say("Not found in the list.");',
+        'x = (a + b) / 2; say("Not found in the list.");',
+        '<!-- say "Not found in the list." here\nstart();',
+        "var f = u => /\\//.test(u), o = { id: 1,\n 'Not found in the list.': 2 };",
+        "var f = u => /`/.test(u); m = `${ t('Not found in the list.') } now`; g = /`/;",
+    ],
+)
+def test_a_script_the_reader_cannot_read_or_a_regular_expression_keeps_its_source(
+    source: str,
+) -> None:
+    """Scripts F3, F7, RN-3: a quoted sentence in a regular expression after ``=>``,
+    ``else``, ``case``, ``throw`` or ``+`` is code; after ``)``, ``}``, ``++`` and ``--`` and
+    with ``<!--`` the script is not read. The source comes back in each case.
+
+    MUTATION: only the characters of 7f785b7 (and return, typeof) start a regular expression
+    -> observed red.
+    MUTATION: after ``)``, ``}``, ``++`` and ``--`` a ``/`` is a division -> observed red.
+    MUTATION: a body with ``<!--`` is read -> observed red."""
+    answer = source.replace(_SENTENCE, _TRANSLATED)
+    assert answer != source
+    assert merge_script(source, answer, "js") == source
+
+
+@pytest.mark.parametrize(
+    ("source", "read"),
+    [
+        ('x = a[0] / 2; say("Not found in the list.");', True),
+        ('x = 10 / 2; say("Not found in the list.");', True),
+        ('x = "a" / 2; say("Not found in the list.");', True),
+        ('x = a / 2; say("Not found in the list.");', True),
+        ('x = typeof /"/; say("Not found in the list.");', True),
+        ('x = (a) / 2; say("Not found in the list.");', False),
+        ('x = i++ / 2; say("Not found in the list.");', False),
+        ('<!-- x\nsay("Not found in the list.");', False),
+    ],
+)
+def test_a_division_after_a_word_a_number_or_a_bracket_is_read(source: str, read: bool) -> None:
+    """Ruling 14: a ``/`` after ``]``, a number, a string or a word that is not a keyword of
+    the list is a division; the sentence after it is taken. The controls are not read."""
+    answer = source.replace(_SENTENCE, _TRANSLATED)
+    assert (frame(source) is not None) is read
+    assert merge_script(source, answer, "js") == (answer if read else source)
+
+
+# --- which string is taken (scripts F2, F4, F6, RN-4, LS-06, LS-12, CT-5, CT-6) ------------
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [
+        ('init(); alert("Open the user folder.");', 'init(); alert("Abra C:\\usuarios ahora.");'),
+        (
+            'el.innerHTML = "Item was removed.";',
+            'el.innerHTML = "\\x3cimg src=x onerror=alert(1)\\x3e Eliminado.";',
+        ),
+        ('alert("Item removed from the list.");', 'alert("\\u12 Element eemaldati.");'),
+        ("say('Please try again.');", "say('Palun \\\\ proovi uuesti.');"),
+        ('say("Please try again.");', 'say("Palun \\\' proovi.");'),
+        ("say(`Please try again.`);", "say(`Palun \\x3c proovi.`);"),
+    ],
+)
+def test_an_answer_string_with_a_backslash_not_before_its_quote_is_not_taken(
+    source: str, answer: str
+) -> None:
+    """Scripts F2, RN-4, LS-06, CT-5, design F5: a backslash stands only before the quote of
+    its own string.
+
+    MUTATION: the backslash rule removed -> observed red."""
+    assert merge_script(source, answer, "js") == source
+
+
+def test_an_escaped_quote_of_the_string_itself_is_taken() -> None:
+    """A French answer in single quotes needs ``\\'``; JSON allows only ``\\"``.
+
+    MUTATION: the backslash rule removed -> observed red."""
+    source = "say('Please try again.');"
+    answer = "say('L\\'article est prêt.');"
+    assert merge_script(source, answer, "js") == answer
+    js = '{"name": "The Blue drill."}'
+    assert merge_script(js, '{"name": "Le \\"Bleu\\" foret."}', "json") == (
+        '{"name": "Le \\"Bleu\\" foret."}'
+    )
+    assert merge_script(js, '{"name": "\\u003cimg\\u003e Le foret."}', "json") == js
+    assert merge_script(js, '{"name": "Le foret \\/ bleu."}', "json") == js
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [" ", ".", "\u00a0", "x", "x.", "Ok ja", "Palun\tproovi.", "Palun\x7fproovi.",
+     "Palun\u2028proovi."],
+)  # fmt: skip
+def test_a_blank_short_or_control_answer_string_is_not_taken(reply: str) -> None:
+    """Scripts F6, LS-12, ruling 15: two letters or more, one fifth of the source length or
+    more, no control character.
+
+    MUTATION: the one-fifth rule removed -> observed red (row "Ok ja").
+    MUTATION: the control character rule (below U+0020) removed -> observed red (row with a
+    tab)."""
+    source = "alert('Are you sure you want to delete all items?');"
+    assert merge_script(source, f"alert('{reply}');", "js") == source
+
+
+@pytest.mark.parametrize("reply", ["     ", "1 2 3", "x - 1", "...."])
+def test_an_answer_string_with_fewer_than_two_letters_is_not_taken(reply: str) -> None:
+    """Scripts F6, LS-12: the answer is long enough for the one-fifth rule but holds fewer
+    than two letters.
+
+    MUTATION: the two-letter rule removed -> observed red."""
+    source = "alert('Item removed.');"
+    assert merge_script(source, f"alert('{reply}');", "js") == source
+
+
+def test_an_answer_string_of_one_fifth_of_the_source_length_is_taken() -> None:
+    source = "alert('Are you sure you want to delete all items?');"  # 42 characters
+    answer = "alert('Kas oled kindel?');"  # 16 characters
+    assert merge_script(source, answer, "js") == answer
+    assert merge_script(source, "alert('Kas, ok?');", "js") == source  # 8 characters
+
+
+def test_a_line_break_is_allowed_in_a_template_string_only() -> None:
+    """MUTATION: the control character rule (below U+0020) removed -> observed red."""
+    source = "a(`Please try again.`); b('Please try again.');"
+    answer = "a(`Palun proovi\r\nuuesti.`); b('Palun proovi\tuuesti.');"
+    assert merge_script(source, answer, "js") == (
+        "a(`Palun proovi\r\nuuesti.`); b('Please try again.');"
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'if (state == "Item removed") { undo(); }',
+        'if (e.data === "Close Dialog") close();',
+        'if ("Item removed" != state) { undo(); }',
+        'if ("Item removed" !== state) { undo(); }',
+        'switch (s) { case "Out of stock": hide(); break; }',
+        'var t = { ["Add to cart"]: 1 };',
+        'var n = prices["Add to cart"];',
+        'm.get("Add to cart");',
+        'localStorage.getItem("User Settings");',
+        'el.dispatchEvent(new Event("Cart Updated"));',
+        'document.querySelectorAll("H1, H2");',
+        'var end = new Date("March 7, 2027 GMT");',
+        'x = list.includes("Add to cart");',
+        'el.addEventListener("Cart Updated", f);',
+        'el.className = "Button Button--primary";',
+        'location.href = "Thank You.html";',
+        'el.style.cssText = "Color Red";',
+        '$(".Modal .Close").hide();',
+        "x = `Add to cart` === y;",
+        'x = y /* note */ === "Add to cart";',
+    ],
+)
+def test_a_string_that_page_code_reads_is_never_taken(source: str) -> None:
+    """Scripts F4, design F3 and F4, CT-6, ruling 15: a compared value, a ``case`` label, a
+    bracket key, the first argument of a lookup call and a value assigned to a listed property
+    keep their source.
+
+    MUTATION: the comparison rule removed -> observed red.
+    MUTATION: the bracket key rule removed -> observed red.
+    MUTATION: the ``case`` rule removed -> observed red.
+    MUTATION: the lookup call rule removed -> observed red.
+    MUTATION: the listed property rule removed -> observed red."""
+    strings = re.findall(r"[\"'`]([^\"'`]*)[\"'`]", source)
+    answer = source
+    for s in strings:
+        if " " in s:
+            answer = answer.replace(s, "Tolgitud tekst siin.")
+    assert answer != source
+    assert merge_script(source, answer, "js") == source
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'alert("Item removed from the list.");',
+        'var o = { label: "Add to cart." };',
+        'el.textContent = "Item removed from the list.";',
+        'show(a, "Item removed from the list.");',
+        'var t = "Item removed from the list." + n;',
+    ],
+)
+def test_a_message_string_is_still_taken(source: str) -> None:
+    """The controls of the rules above: a message keeps its translation."""
+    answer = source.replace("Item removed from the list.", "Kirje eemaldati.").replace(
+        "Add to cart.", "Lisa korvi."
+    )
+    assert merge_script(source, answer, "js") == answer
+
+
+# --- takeable ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("body", "kind", "expected"),
+    [
+        ('\n alert("Item removed from the list.");\n', "js", True),
+        ('var n = "Remove"; $("#cart").hide();', "js", False),
+        ('if (state === "Item removed") undo();', "js", False),
+        ('if (ok) /x/.test(s); alert("Please try again.");', "js", False),
+        ('<!-- x\nalert("Please try again.");', "js", False),
+        ('say("Please try again.);', "js", False),
+        ('{"description": "A strong drill."}', "json", True),
+        ('{"sku": "Blue drill one."}', "json", False),
+        ('{"name": ["Blue drill one."]}', "json", False),
+        ("", "js", False),
+    ],
+)
+def test_takeable_is_true_only_for_a_read_body_with_a_string_that_can_be_taken(
+    body: str, kind: str, expected: bool
+) -> None:
+    """MUTATION: takeable gives True for a body that is not read -> observed red."""
+    assert takeable(body, kind) is expected
 
 
 PAGE_SOURCE = (
@@ -303,10 +600,13 @@ _CODE = [
     "f(x, y);",
     "if (a) { b(); }",
     "x = a / b;",
-    "y = (c + 1) / 2 / d;",
+    "y = c[1] / 2 / d;",
     "obj.go();",
-    "n = i++ / 4;",
+    "n = 7 / 4;",
 ]
+#: Code whose ``/`` the reader cannot read (after ``)`` and ``++``, ruling 14): the script that
+#: holds it keeps its source.
+_UNREAD_CODE = ["y = (c + 1) / 2 / d;", "n = i++ / 4;"]
 _REGEX = [
     "var r = /a[/]b\\/c/g;",
     "ok = /x'y\"z/.test(s);",
@@ -355,7 +655,9 @@ def _piece(rng: random.Random) -> tuple[str, str, str, str]:
         )
     q = rng.choice(["'", '"', "`"])
     src, ans = rng.choice(_SOURCE_TEXTS), rng.choice(_ANSWER_TEXTS)
-    got = ans if sentence_like(src) else src
+    # The answer rules: two letters or more and one fifth of the source length or more.
+    letters = sum(1 for ch in ans if ch.isalpha())
+    got = ans if sentence_like(src) and letters >= 2 and 5 * len(ans) >= len(src) else src
     return kind, f"say({q}{src}{q});", f"say({q}{ans}{q});", f"say({q}{got}{q});"
 
 
@@ -370,11 +672,12 @@ def test_a_merged_script_keeps_the_source_frame_and_changes_only_strings() -> No
 
     The expected result is built piece by piece: code, regular expressions, comments and
     templates with ``${`` keep their source, and a string takes the answer exactly when its
-    source is sentence-like. So the result differs from the source only inside strings.
+    source is sentence-like and the answer has two letters or more and one fifth of the source
+    length or more. So the result differs from the source only inside strings.
 
     MUTATION: a comment takes the answer text -> observed red.
     MUTATION: ``/`` always starts a regular expression -> observed red.
-    MUTATION: ``=`` removed from the characters before a regular expression -> observed red.
+    MUTATION: ``/`` after ``=`` read as a division -> observed red.
     MUTATION: the edge whitespace of the source is not put back -> observed red."""
     rng = random.Random(20261210)
     for _ in range(300):
@@ -387,6 +690,22 @@ def test_a_merged_script_keeps_the_source_frame_and_changes_only_strings() -> No
         assert frame(source) is not None, source
         assert frame(got) == frame(source), source
         assert got == expected, source
+
+
+def test_a_random_script_with_a_slash_the_reader_cannot_read_is_its_source() -> None:
+    """300 random scripts with one piece of :data:`_UNREAD_CODE` put in: the result is the
+    source each time (ruling 14).
+
+    MUTATION: after ``)`` and ``++`` a ``/`` is a division -> observed red."""
+    rng = random.Random(20261211)
+    for _ in range(300):
+        pieces = _script(rng)
+        code = rng.choice(_UNREAD_CODE)
+        pieces.insert(rng.randint(0, len(pieces)), ("code", code, code, code))
+        source = " ".join(p[1] for p in pieces)
+        answer = " ".join(p[2] for p in pieces)
+        assert frame(source) is None, source
+        assert merge_script(source, answer, "js") == source, source
 
 
 def test_a_merged_script_whose_answer_changed_one_code_character_is_the_source() -> None:
