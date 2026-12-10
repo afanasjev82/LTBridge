@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import random
 import re
-import time
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -259,16 +258,20 @@ async def test_engine_failure_in_the_optional_phase_changes_nothing_else() -> No
 
 
 async def test_deadline_in_the_optional_phase_gives_no_llm_timeout() -> None:
-    """MUTATION: the deadline_cut restore off -> observed red."""
+    """R-6 (re-review): no wall-clock assertion. If the phase waited for the slow reply, the
+    titles would take its answer and ``res.translated == q`` would fail.
+
+    MUTATION: the deadline_cut restore off -> observed red.
+    MUTATION: the optional call unbounded and the phase window not cut at the deadline ->
+    observed red (res.translated == q).
+    """
     q = dict(CASES)["long-digit-table-titles"]
     titles = re.findall(r'title="([^"]*)"', q)
 
     def reply(unit: str, payload: dict[str, Any]) -> Reply:
         return Reply(delay_s=5.0) if batch_of(titles)(unit) else Reply()
 
-    began = time.monotonic()
     res, fake = await run_html(q, reply=reply, split_deadline_s=0.3)
-    assert time.monotonic() - began < 3.0
     assert fake.chats
     assert res.translated == q
     assert res.fallback is None
