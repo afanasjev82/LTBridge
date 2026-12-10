@@ -688,6 +688,54 @@ def test_fix_scripts_pairs_by_frame_when_the_strings_were_translated() -> None:
     )
 
 
+C1_SOURCE = (
+    '<p>Save: <button onclick="x()">S</button><script>note("The file was saved.")</script>'
+    ' Delete: <script>note("The file was deleted.")</script></p>'
+)
+C1_ANSWER = (
+    '<p>Borrar: <button onclick="x()">S</button><script>note("El archivo fue borrado.")</script>'
+    ' Guardar: <script>note("El archivo fue guardado.")</script></p>'
+)
+
+
+@pytest.mark.parametrize("texts", [True, False])
+def test_fix_scripts_gives_none_when_two_moved_scripts_of_one_key_share_one_frame(
+    texts: bool,
+) -> None:
+    """Core C-1 (re-review): two scripts of one start tag with the same code and other strings
+    change places and translate their strings. No body is equal and the two frames are equal,
+    so no proof tells which answer script is which: the result is None (the answer fails the
+    tags check and the text is cut), never the body of the other script.
+
+    MUTATION: the frame step pairs a frame that is not unique (in order) -> observed red.
+    """
+    frames = {frame('note("The file was saved.")'), frame('note("El archivo fue borrado.")')}
+    assert len(frames) == 1 and None not in frames
+    assert fix_scripts(C1_SOURCE, C1_ANSWER, texts=texts) is None
+
+
+def test_fix_scripts_pairs_a_unique_frame_when_another_frame_is_left_by_the_body_step() -> None:
+    """Core C-1: a frame is unique among the scripts that remain after the body step. Two
+    source scripts share a frame, but one of them pairs by its equal body; the other and a
+    script of different code then pair by their unique frames."""
+    source = (
+        '<p>A.</p><script>note("The file was saved.")</script>'
+        '<p>B.</p><script>note("The file was deleted.")</script>'
+        "<p>C.</p><script>warn('Please try again.', 2);</script>"
+    )
+    answer = (
+        '<p>Aa.</p><script>note("The file was saved.")</script>'
+        "<p>Cc.</p><script>warn('Palun proovi uuesti.', 2);</script>"
+        '<p>Bb.</p><script>note("Fail kustutati.")</script>'
+    )
+    assert fix_scripts(source, answer, texts=True) == answer
+    assert fix_scripts(source, answer, texts=False) == (
+        '<p>Aa.</p><script>note("The file was saved.")</script>'
+        "<p>Cc.</p><script>warn('Please try again.', 2);</script>"
+        '<p>Bb.</p><script>note("The file was deleted.")</script>'
+    )
+
+
 def test_fix_scripts_gives_none_when_a_key_group_leaves_two_scripts_without_a_pair() -> None:
     """Ruling 11: two scripts of one key whose answer code both changed cannot be paired by
     proof.

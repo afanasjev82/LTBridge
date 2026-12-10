@@ -39,7 +39,6 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from ltbridge.core.html_attrs import TagEntry, attr_value, tag_attrs, tag_entry
@@ -557,32 +556,34 @@ def _script_list(text: str) -> list[_Script] | None:
 def _pair(src: list[_Script], ans: list[_Script]) -> dict[int, _Script] | None:
     """Pair the answer scripts of one key group with its source scripts (ruling 11).
 
-    First by equal body, then (for a JavaScript or JSON kind) by equal frame of the stripped
-    bodies, each in order; then a single leftover pair. Returns ``{answer index: source
-    script}``, or None when more than one script of the group is left without a pair.
+    First by equal body, in order. Then by equal frame of the stripped bodies (a source script
+    of a JavaScript or JSON kind only), but only when exactly one remaining source script and
+    exactly one remaining answer script have that frame: a frame that two or more remaining
+    scripts share on either side gives None (core C-1), because no proof tells those scripts
+    apart. Then a single leftover pair. Returns ``{answer index: source script}``, or None when
+    a shared frame is left or more than one script of the group is left without a pair. The
+    frame of each script is computed one time.
     """
     pairs: dict[int, _Script] = {}
     left = list(src)
-
-    def match(same: Callable[[_Script, _Script], bool]) -> None:
-        for i, a in enumerate(ans):
-            if i in pairs:
-                continue
-            for s in left:
-                if same(s, a):
-                    pairs[i] = s
-                    left.remove(s)
-                    break
-
-    match(lambda s, a: s.body == a.body)
-
-    def same_frame(s: _Script, a: _Script) -> bool:
-        if s.kind not in ("js", "json"):
-            return False
-        f = frame(s.body.strip())
-        return f is not None and f == frame(a.body.strip())
-
-    match(same_frame)
+    for i, a in enumerate(ans):
+        for s in left:
+            if s.body == a.body:
+                pairs[i] = s
+                left.remove(s)
+                break
+    s_frames = [frame(s.body.strip()) if s.kind in ("js", "json") else None for s in left]
+    s_count = Counter(f for f in s_frames if f is not None)
+    if s_count:
+        a_frames = {i: frame(a.body.strip()) for i, a in enumerate(ans) if i not in pairs}
+        a_count = Counter(f for f in a_frames.values() if f is not None)
+        if any(n > 1 for n in (s_count | a_count).values()):
+            return None
+        by_frame = {f: s for f, s in zip(s_frames, left, strict=True) if f is not None}
+        for i, f in a_frames.items():
+            if f is not None and f in by_frame:
+                pairs[i] = by_frame[f]
+                left.remove(by_frame[f])
     rest = [i for i in range(len(ans)) if i not in pairs]
     if len(rest) == 1 and len(left) == 1:
         pairs[rest[0]] = left[0]
