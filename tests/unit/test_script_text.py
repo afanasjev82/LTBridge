@@ -388,6 +388,39 @@ def test_a_slash_after_the_word_default_starts_a_regular_expression() -> None:
     assert merge_script(src, src.replace("Please wait now.", "Bitte jetzt warten."), "js") == src
 
 
+def test_a_division_after_the_property_default_keeps_the_code_of_the_source() -> None:
+    """Check D, D2-R4: in ``cfg.default / 2`` the word ``default`` stands after a dot, so it is
+    a property name and the ``/`` is a division. A hostile answer that changes code between two
+    strings keeps the source.
+
+    MUTATION: _starts_regex ignores the token before the word -> observed red.
+    """
+    src = "f(cfg.default / 2, 'a/', ok(Hello, World) ? 'Go on now.' : 'Wait here.') // it's"
+    ans = "f(cfg.default / 2, 'a/', evil(document.cookie) ? 'Go on now.' : 'Wait here.') // it's"
+    assert merge_script(src, ans, "js") == src
+
+
+@pytest.mark.parametrize(
+    "code", ["x.default / 2", "o.of / 2", "x.return / 2", "o.in / 2", "a?.delete / 2"]
+)
+def test_a_slash_after_a_word_of_the_list_that_follows_a_dot_is_a_division(code: str) -> None:
+    """Check D, D2-R4: a word of _REGEX_WORDS directly after ``.`` or ``?.`` is a property name,
+    so the ``/`` after it is a division and the string after it is read as a string."""
+    src = f"y = {code}; say('Please wait now.');"
+    assert frame(src) == f"y = {code}; say('\x00');"
+
+
+@pytest.mark.parametrize(
+    "src", ['export default /"Please wait now."/;', 'function f() { return /"Go on now."/; }']
+)
+def test_a_slash_after_a_word_of_the_list_with_no_dot_still_starts_a_regular_expression(
+    src: str,
+) -> None:
+    """Check D, D2-R4: ``export default /re/`` and ``return /re/`` still read a regular
+    expression, which is code."""
+    assert frame(src) == src
+
+
 @pytest.mark.parametrize(
     ("source", "read"),
     [

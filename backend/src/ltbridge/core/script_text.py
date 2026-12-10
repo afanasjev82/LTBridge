@@ -11,7 +11,8 @@ is code.
 
 The reader never guesses. A ``/`` that is not a comment starts a regular expression after a
 punctuation character other than ``)``, ``]`` and ``}``, after ``=>`` and after the words of
-:data:`_REGEX_WORDS`; it is a division after another word, a number, ``]`` and the end of a
+:data:`_REGEX_WORDS` (but not after such a word that follows ``.`` or ``?.``: that is a property
+name); it is a division after another word, a number, ``]`` and the end of a
 string, a template string or a regular expression. After ``)``, ``}``, ``++`` and ``--`` the
 reader cannot know: such a script, and a script that holds ``<!--`` or ``-->``, is *not read*
 (its frame is None).
@@ -240,9 +241,13 @@ def _regex_end(text: str, i: int) -> int:
     return len(text)
 
 
-def _starts_regex(last: str) -> bool:
+def _starts_regex(last: str, last2: str) -> bool:
     """True when a ``/`` (not a comment) after the token ``last`` starts a regular expression,
-    False when it is a division; raise :class:`_Unread` when the reader cannot know."""
+    False when it is a division; raise :class:`_Unread` when the reader cannot know.
+
+    ``last2`` is the token before ``last``. A word of :data:`_REGEX_WORDS` directly after ``.``
+    or ``?.`` is a property name (``cfg.default / 2``), so the ``/`` after it is a division
+    (check D, D2-R4)."""
     if last in _SLASH_UNKNOWN:
         raise _Unread
     if not last:
@@ -250,7 +255,7 @@ def _starts_regex(last: str) -> bool:
     if last in _SLASH_DIVIDES:
         return False
     if _WORD.fullmatch(last):
-        return last in _REGEX_WORDS
+        return last in _REGEX_WORDS and last2 not in (".", "?.")
     return True
 
 
@@ -326,7 +331,7 @@ def _read(text: str, pos: int, slots: list[_Slot], nested: bool = False) -> int:
             slots.append(_Slot("comment", i, close + 2, i + 2, close))
             i = close + 2
         elif ch == "/":
-            if _starts_regex(before[0]):
+            if _starts_regex(before[0], before[1]):
                 i = _regex_end(text, i)
                 push(_REGEX_TOKEN)
             else:
