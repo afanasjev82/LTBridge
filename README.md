@@ -175,8 +175,11 @@ and changes no markup. This applies to `format=html` texts that hold a tag, with
 Each variable is on for `1`, `true`, `on` or `yes` and off for `0`, `false`, `off`
 or `no` (any case, spaces around the value ignored). Unset or empty gives the
 default. Any other value reads as **off** and logs one `WARNING` that names the
-variable. Off is the behaviour of v0.2.1. The proofs of protected attributes and
-of scripts (below) are checks and have no switch.
+variable. With `LTBRIDGE_HTML_TEXTS` off, no optional request is sent: the text
+attributes and the scripts of copied tags are copied as in v0.2.1. Off is not the
+behaviour of v0.2.1 in each other part: the proofs of protected attributes and of
+scripts (below) are checks, have no switch and run in each case with `--split` on,
+and with script texts off a script body of a short HTML answer is the source body.
 
 **What is translated in addition.** When LTBridge cuts an HTML text (a long text,
 or the repair of a short text whose whole answer failed), it copies some tags
@@ -207,7 +210,8 @@ without sending them to the engine. For these copied tags:
   reads), templates, import maps and other data blocks.
 - An attribute value with a template mark or code character (`{`, `}`, `<`, `>`,
   `\`, a backtick, `[[`, `]]`, `%` or `$` before a letter, a digit or `{`), an
-  address (`://`) or a control character.
+  address (`://`), a tab or another control character. (A value with a line break
+  is sent, alone in its request.)
 - The `value` of a submit, button or reset `<input>` that has a `name`: the browser
   sends it to the server as form data.
 - The `title` of `<style>` and `<link>`: it names a style sheet set.
@@ -219,13 +223,16 @@ filled and the join of the visible text passes. It ends after 60 s at most, and
 it uses only the calls and the time that are left (`--split-max-calls`,
 `--split-deadline-s`). An optional piece keeps its source text when its call
 fails, when it gets no call, when the phase ends, or when its answer fails a
-rule. An answer of numbered lines must keep each number, in order; else every
-value of that request keeps its source text. An optional piece gets no repair and
-no `fallback` mark, and it is not counted in `untranslatedChars`. An error in the
-optional phase keeps the source text and logs one `WARNING`; it never fails the
-request. If the join check fails after the optional pieces are put in, LTBridge
-puts their source text back and checks again. The requests for visible text are
-the requests of v0.2.1, byte for byte and in the same order; the optional
+rule. An answer of numbered lines must keep each number, in order, and must not
+give the same text to two values; else every value of that request keeps its
+source text. An optional piece gets no repair and no `fallback` mark, and it is
+not counted in `untranslatedChars`. An error in the optional phase keeps the
+source text of the piece and logs one `WARNING` for each failed piece; it never
+fails the request. If the join check fails after the optional pieces are put in,
+LTBridge puts their source text back and checks again. The requests for visible
+text are the requests of v0.2.1, byte for byte and in the same order, until an
+answer fails a check that v0.2.1 did not have (the proof of protected attributes
+or of scripts); after that, more requests follow (the repair). The optional
 requests come last.
 
 **What is never changed.**
@@ -243,8 +250,8 @@ requests come last.
 - **The code of a script.** The *frame* of a script is its text with the content
   of every string and comment taken out. If the frame of the answer is not the
   frame of the source, byte for byte, the result is the source script. A script
-  that LTBridge cannot read for sure (a `/` after `)`, `}`, `++` or `--`, or a
-  `<!--`) keeps its source. Else the result takes the string of the answer only
+  that LTBridge cannot read for sure (a `/` after `)`, `}`, `++` or `--`, a `<!--`
+  or a `-->`) keeps its source. Else the result takes the string of the answer only
   when the source string is sentence-like (two or more words of letters with a
   space, none of `= { } < > / \ _ [ ] | & + * # @ ;`, and it starts with an
   upper-case letter or ends with `.`, `!`, `?` or `…`), the page code does not read
@@ -256,8 +263,9 @@ requests come last.
   direct value of a key such as `name`, `description` or `headline` can be taken,
   and the result must parse.
 - **Scripts of a short HTML answer.** LTBridge pairs each script of the answer
-  with a script of the source by its start tag, then by its body or its frame.
-  Each script gets its source body (with `--html-script-texts`: the proven
+  with a script of the source by its start tag, then by its body, then by its
+  frame when only one script on each side has that frame. Each script gets its
+  source body (with `--html-script-texts`: the proven
   strings of the answer). When the scripts do not pair, the answer fails the
   `tags` check and the usual repair starts.
 - `<style>` content and comments stay copied. A `format=html` text with scripts
@@ -304,6 +312,14 @@ requests come last.
   engine.
 - A text that the engine moves into an attribute or a comment and that keeps all
   counts is not seen (a known limit of the guard).
+- Two or more scripts with the same start tag whose bodies the engine changed and
+  that cannot be told apart make the answer fail the `tags` check; the text is
+  then cut, which costs more engine calls.
+- Texts of the same attribute that change places between two equal tags, or
+  between two numbered lines of one request, are not seen.
+- With `--html-script-texts` on, these strings can still change: a method name in
+  quotes, the second argument of a tracking call, a format string with `%s` or
+  `:name`, a key of a translation lookup, a font name, path data, a date format.
 
 ## CLI Options
 
