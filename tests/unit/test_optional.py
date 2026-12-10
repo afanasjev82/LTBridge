@@ -421,16 +421,22 @@ def test_answer_lines_refuse_a_batch_whose_lines_do_not_keep_their_numbers_or_ru
         "[1] A rëd äpplë on thë täblë\n[2] A grëën pëär in thë bowl\n[3] A rëd äpplë on thë täblë",
         # equal after the strip
         "[1] A rëd äpplë on thë täblë\n[2] A grëën pëär in thë bowl\n[3]   A rëd äpplë on thë täblë  ",
+        # check D, M-c: equal after casefold
+        "[1] A rëd äpplë on thë täblë\n[2] A grëën pëär in thë bowl\n[3] a RËD äpplë on thë täblë",
+        # check D, M-c: equal after the inner whitespace runs are collapsed
+        "[1] A rëd äpplë on thë täblë\n[2] A grëën pëär in thë bowl\n[3] A rëd  äpplë on thë   täblë",
     ],
-    ids=["all_lines_first", "last_equals_first", "equal_after_strip"],
+    ids=["all_lines_first", "last_equals_first", "equal_after_strip", "casefold", "inner_space"],
 )
 def test_answer_lines_refuse_a_numbered_batch_that_gives_two_values_the_same_text(
     answer: str,
 ) -> None:
     """R-1 (re-review): the values of a batch are different, so an answer that gives two of them
     the same text put a text on a line of another value. The whole batch keeps its source.
+    Check D, M-c: the texts are compared with whitespace runs collapsed and casefolded.
 
     MUTATION: answer_lines does not test for equal answer texts -> observed red.
+    MUTATION: _same_text gives line.strip() only -> observed red (casefold, inner_space).
     """
     assert answer_lines(RN2_VALUES, answer) is None
 
