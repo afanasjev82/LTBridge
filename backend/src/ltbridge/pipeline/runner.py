@@ -344,7 +344,7 @@ class _Run:
             dense=job.dense,
             html=job.fmt == "html",
         )
-        failed = check_structure(q, improve_formatting(q, translated), rules)
+        failed = check_structure(q, improve_formatting(q, translated), rules, joined=True)
         if job.fmt == "html" and hidden_at_join(parts, translated):
             # Text visible in the parts became markup once they were joined.
             failed = (*failed, CHECK_HIDDEN)

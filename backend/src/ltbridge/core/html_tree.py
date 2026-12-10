@@ -377,6 +377,24 @@ def opening_tag_counts(text: str, opaque: bool = True) -> Counter[str]:
     return counts
 
 
+def tag_counts(text: str) -> tuple[Counter[str], Counter[str]]:
+    """``(start tags, end tags)`` of ``text``, each counted by name as :func:`tokenize_html`
+    reads them (``kind`` ``"start"`` and ``"end"``, ``name`` as the token gives it). Opaque
+    tokens are not counted, and unterminated markup is text. Names in :data:`VOID_TAGS` are
+    left out of both counters: a void element has no content, so an added or dropped one
+    cannot hide text (a dropped one still fails :func:`opening_tag_counts` in markup mode)."""
+    starts: Counter[str] = Counter()
+    ends: Counter[str] = Counter()
+    for tok in tokenize_html(text):
+        if tok.name in VOID_TAGS:
+            continue
+        if tok.kind == "start":
+            starts[tok.name] += 1
+        elif tok.kind == "end":
+            ends[tok.name] += 1
+    return starts, ends
+
+
 #: A ``<`` that opens markup: before an ASCII letter, ``/`` and an ASCII letter, ``!`` or ``?``.
 _MARKUP_OPEN = re.compile(r"<(?:[A-Za-z]|/[A-Za-z]|[!?])")
 
@@ -419,9 +437,9 @@ _SWALLOW = re.compile(
     r"|-->"
     r"|<!"
     r"|<\?"
-    r"|</(?![A-Za-z>])"
     rf"|<(?:{_SWALLOW_NAMES})(?![A-Za-z0-9])"
-    rf"|</(?:{_SWALLOW_NAMES})(?![A-Za-z0-9])",
+    rf"|</(?:{_SWALLOW_NAMES})(?=[\t\n\f\r />]|$)"
+    r"|</(?!>)",
     re.IGNORECASE | re.ASCII,
 )
 
@@ -435,17 +453,25 @@ def swallow_counts(text: str) -> Counter[str]:
     - ``<!`` (any other declaration: a doctype, CDATA, ``<!x ...>``) is a bogus comment up to
       the next ``>``;
     - ``<?`` is a bogus comment up to the next ``>``;
-    - ``</`` before a character that is not an ASCII letter and not ``>`` (``</ ``, ``</П``),
-      or at the end of the text, is a bogus comment up to the next ``>``;
     - ``<script``, ``<style``, ... (:data:`SWALLOW_TAGS`, not followed by an ASCII letter or
       digit, a ``/>`` ending included: ``<script/>`` opens a script) start an element whose
       content is not shown, up to its end tag or the end of the document;
-    - ``</script``, ``</style``, ... are those end tags.
+    - ``</script``, ``</style``, ... are those end tags, when the name is followed by what ends
+      a tag name in a browser (whitespace, ``/``, ``>`` or the end of the text); ``</title_>``
+      and ``</noscript->`` are not those end tags and count under ``</``;
+    - ``</`` is every other ``</`` not followed by ``>``, at the end of the text included: an
+      end tag of any other element (``</p``), and a bogus comment up to the next ``>`` (``</ ``,
+      ``</П``).
 
+    A real end tag and a bogus one are counted under the same key ``</``, so a translation that
+    changes the script of the letter after ``</`` (``and</or`` to ``и</или``) keeps the count.
     The count is on the raw text, not on :func:`tokenize_html`'s tokens, so it reads the source
     and the answer the same way, whatever the tokenizer takes for text: an answer that holds
-    other counts than its source added, dropped or moved such a marker. ``<!--`` is tried before
-    ``<!``, so a comment opener counts once, under ``<!--``."""
+    other counts than its source added or dropped such a marker. ``<!--`` is tried before
+    ``<!``, so a comment opener counts once, under ``<!--``; a listed end tag is tried before
+    ``</``, so it keeps its own key. Known limit: an answer that moves text into a comment, a
+    script or an attribute and keeps every count is not seen by these counts; only the empty
+    and short checks on visible text apply to it."""
     return Counter(m.group().lower() for m in _SWALLOW.finditer(text))
 
 
