@@ -20,7 +20,7 @@ def test_core_imports_without_litestar() -> None:
         " ltbridge.core.sizing, ltbridge.core.html_tree, ltbridge.core.html_attrs,"
         " ltbridge.core.segments, ltbridge.core.script_text,"
         " ltbridge.core.text_cut, ltbridge.core.html_cut,"
-        " ltbridge.core.checks,"
+        " ltbridge.core.checks, ltbridge.core.stats_headers,"
         " ltbridge.pipeline.engine, ltbridge.pipeline.observer, ltbridge.pipeline.runner;"
         "print('ok')"
     )
