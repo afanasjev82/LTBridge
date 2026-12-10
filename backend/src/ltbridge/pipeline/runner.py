@@ -300,6 +300,8 @@ class _Run:
         self.optional_kept_chars = 0
         #: Set at the first failed call of the optional phase: no later optional call starts.
         self.optional_stopped = False
+        #: Set at the first exception of defer: later ones write no more WARNING lines.
+        self.defer_failed = False
         self.first_failure: BaseException | None = None
         self.filled_by_engine = False
         self.passed = False
@@ -412,25 +414,40 @@ class _Run:
         tags, sent in batches, and the bodies of the copied scripts, once all visible text is
         done.
 
-        Nothing is sent when a visible unit was filled. The phase never changes the outcome
-        of the request: a failed batch keeps the source text of its values, a failed script
-        piece keeps its source body, and the deadline flag is the one of the visible text.
+        Nothing is sent when a visible unit was filled. The phase never changes the outcome of the request: a failed
+        batch keeps the source text of its values, a failed script piece keeps its source
+        body, and the deadline flag is the one of the visible text. An exception of the phase
+        (not a cancellation) gives every part its source, with one WARNING (ruling 20).
         """
         deferred = [p for p in parts if isinstance(p, Deferred)]
         values = list(dict.fromkeys(s.value for d in deferred for s in d.attrs))
         scripts = [d for d in deferred if d.script is not None]
         self.attr_texts = len(values)
         self.script_texts = len(scripts)
-        if (values or scripts) and not self.filled_units:
-            saved = self.deadline_cut
-            try:
-                answers = await self._optional_pieces(values, scripts)
-            finally:
-                self.deadline_cut = saved
-            for d in deferred:
-                d.values.update({s.value: answers[s.value] for s in d.attrs if s.value in answers})
+        try:
+            if (values or scripts) and not self.filled_units:
+                saved = self.deadline_cut
+                try:
+                    answers = await self._optional_pieces(values, scripts)
+                finally:
+                    self.deadline_cut = saved
+                for d in deferred:
+                    d.values.update(
+                        {s.value: answers[s.value] for s in d.attrs if s.value in answers}
+                    )
+            out = rendered(parts)
+        except Exception as exc:  # noqa: BLE001 - the optional phase never fails a request
+            self._optional_error("phase", exc)
+            self._keep_optional(parts, kept_all=True)
+            return as_source(parts)
         self._keep_optional(parts, kept_all=False)
-        return rendered(parts)
+        return out
+
+    @staticmethod
+    def _optional_error(place: str, exc: BaseException) -> None:
+        """One WARNING for an exception of the optional phase: the place and the exception
+        type only (its message can quote the text of the request)."""
+        _log.warning("optional piece failed (place=%s type=%s)", place, type(exc).__name__)
 
     async def _optional_pieces(self, values: list[str], scripts: list[Deferred]) -> dict[str, str]:
         """Send ``values`` in batches, then the body of each of ``scripts``, one task each.
@@ -450,17 +467,23 @@ class _Run:
             done = await self._optional_call(sent)
             if done is None:
                 return
-            lines = answer_lines(batch, done.text)
-            if check_answer(sent, done.text, done.finish_reason, rules) or lines is None:
-                return
-            answers.update(zip(batch, lines, strict=True))
+            try:
+                lines = answer_lines(batch, done.text)
+                if check_answer(sent, done.text, done.finish_reason, rules) or lines is None:
+                    return
+                answers.update(zip(batch, lines, strict=True))
+            except Exception as exc:  # noqa: BLE001 - the batch keeps its source
+                self._optional_error("batch", exc)
 
         async def send_script(d: Deferred, slot: ScriptSlot) -> None:
             body = d.source[slot.start : slot.end]
             done = await self._optional_call(body.strip())
             if done is None or done.finish_reason not in (None, "stop"):
                 return
-            d.body = merge_script(body, done.text, slot.kind)
+            try:
+                d.body = merge_script(body, done.text, slot.kind)
+            except Exception as exc:  # noqa: BLE001 - the script keeps its source body
+                self._optional_error("script", exc)
 
         async with asyncio.TaskGroup() as group:
             for batch in batches([v for v in values if not _holds_think_close(v)], fits):
@@ -663,11 +686,18 @@ class _Run:
     def _deferred(self, text: str) -> str | Deferred:
         """The copy ``text`` as a :class:`~.optional.Deferred` when ``html_texts`` is on, the
         request is ``html`` with tags and the copy has optional pieces (script slots only with
-        ``html_script_texts`` too); else ``text``."""
+        ``html_script_texts`` too); else ``text``. An exception of :func:`~.optional.defer`
+        gives ``text``, with one WARNING (ruling 20)."""
         config = self.config
         if not (config.html_texts and self.job.fmt == "html" and not self.structure):
             return text
-        return defer(text, scripts=config.html_script_texts) or text
+        try:
+            return defer(text, scripts=config.html_script_texts) or text
+        except Exception as exc:  # noqa: BLE001 - the copy stays as it is
+            if not self.defer_failed:  # one line for each request, not one for each copy
+                self.defer_failed = True
+                self._optional_error("defer", exc)
+            return text
 
     async def _unit_tasks(
         self, segments: list[Segment]
