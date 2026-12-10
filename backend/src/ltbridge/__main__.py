@@ -198,6 +198,18 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--html-texts",
+        action=argparse.BooleanOptionalAction,
+        default=split_flag("LTBRIDGE_HTML_TEXTS"),
+        help=(
+            "On long HTML, also translate the text attributes (alt, title, placeholder, ...) "
+            "and the sentence-like strings of scripts; a piece that fails keeps its source "
+            "text and is not marked. --no-html-texts = copy them as v0.2.1 does. Also "
+            "LTBRIDGE_HTML_TEXTS: off only for 0/false/off/no, anything else is on "
+            "(default: on)"
+        ),
+    )
+    p.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -304,6 +316,7 @@ def _export_env(config: Config, resolved_model: str | None) -> None:
     os.environ["LTBRIDGE_SPLIT_PARALLEL"] = str(config.split_parallel)
     os.environ["LTBRIDGE_SPLIT_MAX_CALLS"] = str(config.split_max_calls)
     os.environ["LTBRIDGE_SPLIT_DEADLINE_S"] = str(config.split_deadline_s)
+    os.environ["LTBRIDGE_HTML_TEXTS"] = "1" if config.html_texts else "0"
 
 
 def main() -> None:
@@ -334,6 +347,7 @@ def main() -> None:
         split_parallel=args.split_parallel,
         split_max_calls=args.split_max_calls,
         split_deadline_s=args.split_deadline_s,
+        html_texts=args.html_texts,
     )
 
     # Fail fast, before Granian spawns anything — matches the Rust reference's

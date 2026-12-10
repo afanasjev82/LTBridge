@@ -73,9 +73,64 @@ def test_publish_logs_one_info_line_with_counts_only(caplog: pytest.LogCaptureFi
     assert "checks=paragraphs:1,tags:2" in message
     assert message == (
         "translate split (calls=3 tokenize=1 units=2 repairs=1 retries=0 filled=0"
-        " untranslated=0 checks=paragraphs:1,tags:2 engine_failures=0 q_chars=4000"
+        " untranslated=0 checks=paragraphs:1,tags:2 engine_failures=0"
+        " attr=0/0 script=0/0 kept_chars=0 q_chars=4000"
         " fmt=text src=en tgt=de outcome=ok fallback=None seconds=12.3)"
     )
+
+
+def test_the_log_line_shows_kept_over_all_optional_pieces_before_q_chars(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="ltbridge.split")
+    stats = _stats(
+        calls=4,
+        attr_texts=7,
+        attr_kept=2,
+        script_texts=3,
+        script_kept=1,
+        optional_kept_chars=55,
+    )
+    publish(stats, None)
+    records = _split_records(caplog)
+    assert len(records) == 1
+    assert records[0].getMessage() == (
+        "translate split (calls=4 tokenize=0 units=0 repairs=0 retries=0 filled=0"
+        " untranslated=0 checks=- engine_failures=0"
+        " attr=2/7 script=1/3 kept_chars=55 q_chars=4000"
+        " fmt=text src=en tgt=de outcome=ok fallback=None seconds=12.3)"
+    )
+
+
+def test_the_optional_piece_counts_default_to_zero() -> None:
+    stats = _stats()
+    assert (
+        stats.attr_texts,
+        stats.attr_kept,
+        stats.script_texts,
+        stats.script_kept,
+        stats.optional_kept_chars,
+    ) == (0, 0, 0, 0, 0)
+
+
+def test_the_prometheus_observer_adds_the_optional_piece_counts() -> None:
+    registry = CollectorRegistry()
+    observer = PrometheusTranslateObserver(registry)
+    observer.on_translate(
+        _stats(attr_texts=7, attr_kept=2, script_texts=3, script_kept=1, optional_kept_chars=55)
+    )
+    observer.on_translate(
+        _stats(attr_texts=1, attr_kept=1, script_texts=2, script_kept=0, optional_kept_chars=10)
+    )
+
+    def value(name: str) -> float | None:
+        return registry.get_sample_value(name, {})
+
+    assert value("ltbridge_translate_attr_texts_total") == 8.0
+    assert value("ltbridge_translate_attr_kept_total") == 3.0
+    assert value("ltbridge_translate_script_texts_total") == 5.0
+    assert value("ltbridge_translate_script_kept_total") == 1.0
+    assert value("ltbridge_translate_optional_kept_chars_total") == 65.0
 
 
 def test_publish_logs_dash_for_no_failed_checks(caplog: pytest.LogCaptureFixture) -> None:

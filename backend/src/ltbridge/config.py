@@ -91,6 +91,9 @@ class Config:
     split_parallel: int = 4
     split_max_calls: int = 64
     split_deadline_s: float = 300.0  # 0 = no limit in LTBridge
+    # v0.3.0: translate the text attributes and the script strings of a long HTML text.
+    # Off = the copied tags and scripts stay as v0.2.1 sends them. Appended last.
+    html_texts: bool = True
 
     def __post_init__(self) -> None:
         """Normalise the loss-proof settings (no other field is touched; nothing raises).
@@ -140,4 +143,5 @@ class Config:
             split_parallel=split_number("LTBRIDGE_SPLIT_PARALLEL", 4, int),
             split_max_calls=split_number("LTBRIDGE_SPLIT_MAX_CALLS", 64, int),
             split_deadline_s=split_number("LTBRIDGE_SPLIT_DEADLINE_S", 300.0, float),
+            html_texts=split_flag("LTBRIDGE_HTML_TEXTS"),
         )

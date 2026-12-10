@@ -19,6 +19,7 @@ SPLIT_FIELDS = [
     "split_parallel",
     "split_max_calls",
     "split_deadline_s",
+    "html_texts",
 ]
 
 
@@ -31,9 +32,52 @@ def test_split_fields_defaults_and_order() -> None:
         c.split_parallel,
         c.split_max_calls,
         c.split_deadline_s,
-    ) == (True, 0, 3.5, 4, 64, 300.0)
+        c.html_texts,
+    ) == (True, 0, 3.5, 4, 64, 300.0, True)
     names = [f.name for f in dataclasses.fields(Config)]
     assert names[names.index("mark_fallback") + 1 :] == SPLIT_FIELDS
+
+
+def test_the_html_texts_variable_set_to_zero_turns_the_setting_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LTBRIDGE_LLM_URL", "u")
+    monkeypatch.setenv("LTBRIDGE_HTML_TEXTS", "0")
+    assert Config.from_env().html_texts is False
+    assert _build_parser().parse_args(["--llm-url", "u"]).html_texts is False
+
+
+def test_an_unset_html_texts_variable_gives_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LTBRIDGE_LLM_URL", "u")
+    monkeypatch.delenv("LTBRIDGE_HTML_TEXTS", raising=False)
+    assert Config.from_env().html_texts is True
+    assert _build_parser().parse_args(["--llm-url", "u"]).html_texts is True
+
+
+def test_an_unknown_html_texts_value_gives_on_with_one_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("LTBRIDGE_LLM_URL", "u")
+    monkeypatch.setenv("LTBRIDGE_HTML_TEXTS", "maybe")
+    for read in (
+        lambda: Config.from_env().html_texts,
+        lambda: _build_parser().parse_args(["--llm-url", "u"]).html_texts,
+    ):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert read() is True
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        assert len(warnings) == 1
+        assert "LTBRIDGE_HTML_TEXTS" in warnings[0]
+
+
+def test_the_html_texts_flags_override_the_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LTBRIDGE_HTML_TEXTS", raising=False)
+    args = _build_parser().parse_args(["--llm-url", "u", "--no-html-texts"])
+    assert args.html_texts is False
+    monkeypatch.setenv("LTBRIDGE_HTML_TEXTS", "0")
+    args = _build_parser().parse_args(["--llm-url", "u", "--html-texts"])
+    assert args.html_texts is True
 
 
 @pytest.mark.parametrize(
@@ -102,6 +146,7 @@ def test_parser_defaults_without_environment(monkeypatch: pytest.MonkeyPatch) ->
         "LTBRIDGE_SPLIT_PARALLEL",
         "LTBRIDGE_SPLIT_MAX_CALLS",
         "LTBRIDGE_SPLIT_DEADLINE_S",
+        "LTBRIDGE_HTML_TEXTS",
     ]:
         monkeypatch.delenv(k, raising=False)
     a = _build_parser().parse_args(["--llm-url", "u"])
@@ -112,7 +157,8 @@ def test_parser_defaults_without_environment(monkeypatch: pytest.MonkeyPatch) ->
         a.split_parallel,
         a.split_max_calls,
         a.split_deadline_s,
-    ) == (True, 0, 3.5, 4, 64, 300.0)
+        a.html_texts,
+    ) == (True, 0, 3.5, 4, 64, 300.0, True)
 
 
 @pytest.mark.parametrize(
@@ -236,10 +282,12 @@ def test_export_env_round_trips_through_from_env() -> None:
         split_parallel=1,
         split_max_calls=9,
         split_deadline_s=12.5,
+        html_texts=False,
     )
     _export_env(c, None)
     assert Config.from_env() == c
     assert os.environ["LTBRIDGE_SPLIT"] == "0"
+    assert os.environ["LTBRIDGE_HTML_TEXTS"] == "0"
 
 
 @pytest.mark.usefixtures("clean_ltbridge_env")
@@ -247,6 +295,7 @@ def test_export_env_resolved_model_fills_empty_model() -> None:
     _export_env(Config(llm_url="u"), "resolved")
     assert Config.from_env().llm_model == "resolved"
     assert os.environ["LTBRIDGE_SPLIT"] == "1"
+    assert os.environ["LTBRIDGE_HTML_TEXTS"] == "1"
 
 
 # --- K7: a blank or unreadable split number does not stop the start ---------------------------
