@@ -228,11 +228,12 @@ def _read(text: str, pos: int, slots: list[_Slot], nested: bool = False) -> int:
 
 
 def _slots(text: str) -> list[_Slot] | None:
-    """The slots of ``text`` in text order; None when a part is unterminated."""
+    """The slots of ``text`` in text order; None when a part is unterminated, or when template
+    strings nest deeper than the reader can recurse (one level per ``${``)."""
     slots: list[_Slot] = []
     try:
         _read(text, 0, slots)
-    except _Unterminated:
+    except (_Unterminated, RecursionError):
         return None
     return slots
 
@@ -254,13 +255,12 @@ def frame(text: str) -> str | None:
     return None if slots is None else _frame(text, slots)
 
 
-def _is_key(text: str, slot: _Slot, slots: list[_Slot]) -> bool:
+def _is_key(text: str, slot: _Slot, comments: dict[int, int]) -> bool:
     """True when the string ``slot`` is in key position: the last significant character
-    before it is ``{`` or ``,`` and the first after it (whitespace and comments skipped) is
-    ``:``."""
+    before it is ``{`` or ``,`` and the first after it is ``:``. Whitespace and the comments
+    (``comments``: start to end of each comment of ``text``) are skipped."""
     if slot.before not in ("{", ","):
         return False
-    comments = {s.outer_start: s.outer_end for s in slots if s.kind == "comment"}
     j = slot.outer_end
     while j < len(text):
         if text[j].isspace():
@@ -272,7 +272,7 @@ def _is_key(text: str, slot: _Slot, slots: list[_Slot]) -> bool:
     return False
 
 
-def _taken(source: str, s: _Slot, s_slots: list[_Slot], answer: str, a: _Slot) -> bool:
+def _taken(source: str, s: _Slot, comments: dict[int, int], answer: str, a: _Slot) -> bool:
     """True when the answer string ``a`` may replace the source string ``s``."""
     if s.kind not in ("string", "template") or a.kind != s.kind:
         return False
@@ -283,7 +283,7 @@ def _taken(source: str, s: _Slot, s_slots: list[_Slot], answer: str, a: _Slot) -
         return False
     if s.kind == "string" and any(ch in _LINE_ENDS for ch in text):
         return False
-    return not _is_key(source, s, s_slots)
+    return not _is_key(source, s, comments)
 
 
 def merge_script(source: str, answer: str, kind: str) -> str:
@@ -301,11 +301,12 @@ def merge_script(source: str, answer: str, kind: str) -> str:
     a_slots = _slots(reply)
     if s_slots is None or a_slots is None or _frame(core, s_slots) != _frame(reply, a_slots):
         return source
+    comments = {s.outer_start: s.outer_end for s in s_slots if s.kind == "comment"}
     out: list[str] = [source[:lead]]
     pos = 0
     for s, a in zip(s_slots, a_slots, strict=True):
         out.append(core[pos : s.inner_start])
-        if _taken(core, s, s_slots, reply, a):
+        if _taken(core, s, comments, reply, a):
             out.append(reply[a.inner_start : a.inner_end])
         else:
             out.append(core[s.inner_start : s.inner_end])
