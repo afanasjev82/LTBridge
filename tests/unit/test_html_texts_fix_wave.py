@@ -2,17 +2,20 @@
 
 Every test runs :func:`ltbridge.pipeline.runner.run_translation` against the per-unit
 :class:`~tests.unit.fake_engine.FakeEngine` with ``format=html`` on texts long enough to be cut.
-The engine answers the visible units honestly and lies on the optional calls. Every text is
-synthetic. The finding ids are those of the review reports.
+The engine answers the visible units honestly and lies on the optional calls. A
+``monkeypatch`` that raises is put on a step of the optional phase (never on a check) to show
+the exception net. Every text is synthetic. The finding ids are those of the review reports.
 """
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pytest
 from ltbridge.config import Config
 from ltbridge.core import sizing
+from ltbridge.pipeline import optional, runner
 from ltbridge.pipeline.runner import RunResult
 
 from tests.unit.fake_engine import FakeEngine, Reply, fake_translate, run
@@ -52,6 +55,14 @@ async def run_small(q: str, reply: Replier | None = None, **overrides: Any) -> R
         engine=FakeEngine(max_model_len=2048, tokenize="404", reply=reply),
     )
     return res
+
+
+def warnings_of(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "ltbridge.split" and r.levelno == logging.WARNING
+    ]
 
 
 # --- B1: what is sent ---------------------------------------------------------------------------
@@ -246,3 +257,70 @@ async def test_batches_are_built_by_bytes_so_every_value_that_fits_alone_is_sent
     assert res.stats.attr_texts == 61 and res.stats.attr_kept == 1
     assert res.stats.optional_kept_chars == len(huge.strip())
     assert res.fallback is None
+
+
+# --- B4: the exception net -----------------------------------------------------------------------
+
+
+class _Boom(RuntimeError):
+    pass
+
+
+def _raise(*args: Any, **kwargs: Any) -> Any:
+    raise _Boom("a text of the request")
+
+
+@pytest.mark.parametrize(
+    "target,name,place",
+    [
+        (runner, "answer_lines", "batch"),
+        (optional, "value_ok", "batch"),
+        (runner, "defer", "defer"),
+        (optional.Deferred, "render", "phase"),
+    ],
+)
+async def test_an_exception_in_the_attribute_path_keeps_the_source_and_serves_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    target: Any,
+    name: str,
+    place: str,
+) -> None:
+    """LS-03, ruling 20: the result is the html_texts=False result, with one WARNING.
+
+    MUTATION: send does not catch the exception of answer_lines -> observed red (batch rows).
+    MUTATION: _deferred does not catch the exception of defer -> observed red (defer row).
+    MUTATION: _optional does not catch the exception of rendered -> observed red (phase row).
+    """
+    q = wrapper_page()
+    off, _ = await run_html(q, html_texts=False)
+    monkeypatch.setattr(target, name, _raise)
+    with caplog.at_level(logging.WARNING, logger="ltbridge.split"):
+        res, _ = await run_html(q)
+    assert res.translated == off.translated
+    assert res.fallback is None
+    assert res.stats.failed_checks == off.stats.failed_checks
+    logged = warnings_of(caplog)
+    assert logged == [f"optional piece failed (place={place} type=_Boom)"]
+    assert all(TITLE not in m and "request" not in m for m in logged)
+    if place != "defer":
+        assert res.stats.attr_texts == res.stats.attr_kept == 2
+
+
+async def test_an_exception_in_the_script_merge_keeps_the_source_body(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """LS-03, ruling 20.
+
+    MUTATION: send_script does not catch the exception of merge_script -> observed red.
+    """
+    q = script_page(SCRIPT)
+    off, _ = await run_html(q, html_texts=False)
+    monkeypatch.setattr(runner, "merge_script", _raise)
+    with caplog.at_level(logging.WARNING, logger="ltbridge.split"):
+        res, fake = await run_html(q, reply=script_reply(SCRIPT_ANSWER), html_script_texts=True)
+    assert SCRIPT_BODY.strip() in fake.units
+    assert res.translated == off.translated
+    assert res.fallback is None
+    assert res.stats.script_texts == res.stats.script_kept == 1
+    assert warnings_of(caplog) == ["optional piece failed (place=script type=_Boom)"]
