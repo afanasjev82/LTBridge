@@ -9,31 +9,60 @@ expressions in the frame and its text parts out of it, so a translation of its t
 frame, but such a template string always keeps its source text. A regular-expression literal
 is code.
 
-:func:`merge_script` builds the result from the source script and takes from the answer only
-what is proven safe: the frames must be equal (else the source comes back), and a string of the
-answer is taken only when the source string is sentence-like (:func:`sentence_like`), the answer
-string is not empty and holds no ``<``, ``>`` or line break (a line break is allowed in a
-template string), and the source string is not a key. A comment always keeps its source text.
-:func:`fix_scripts` applies this to each JavaScript or JSON script of an HTML answer.
+The reader never guesses. A ``/`` that is not a comment starts a regular expression after a
+punctuation character other than ``)``, ``]`` and ``}``, after ``=>`` and after the words of
+:data:`_REGEX_WORDS`; it is a division after another word, a number, ``]`` and the end of a
+string, a template string or a regular expression. After ``)``, ``}``, ``++`` and ``--`` the
+reader cannot know: such a script, and a script that holds ``<!--``, is *not read* (its frame
+is None).
 
-Limit: if the reader takes a part of the code for the content of a string (a missed
-regular-expression literal, for example), the frame does not hold that code. The
-sentence-like rule closes most of this: code is almost never two plain words with none of the
-code characters.
+:func:`merge_script` builds the result from the source script and takes from the answer only
+what is proven safe: the frames must be equal (else the source comes back), the source string
+passes the source rules (:func:`_source_ok`: sentence-like, not a key, and in JavaScript not a
+bracket key, a compared value, a ``case`` label, the first argument of a lookup call or a
+value assigned to a listed property; in JSON-LD only the direct value of a key of
+:data:`_JSON_TEXT_KEYS`), and the answer string passes the answer rules (:func:`_answer_ok`:
+a backslash only before its own quote, no ``<``, ``>`` or control character, two letters or
+more, one fifth of the source length or more). A comment always keeps its source text.
+:func:`takeable` tells whether a script holds a string that can be taken. :func:`fix_scripts`
+applies this to each JavaScript or JSON script of an HTML answer.
+
+Limit: if the reader takes a part of the code for the content of a string, the frame does not
+hold that code. The rules above close most of this: code is almost never two plain words with
+none of the code characters.
 """
 
 from __future__ import annotations
 
-import html
 import json
 import re
 from dataclasses import dataclass
 
-from ltbridge.core.html_attrs import tag_attrs
-from ltbridge.core.html_tree import _ASCII_LOWER, Token, raw_bounds, tokenize_html
+from ltbridge.core.html_attrs import attr_value, tag_attrs
+from ltbridge.core.html_tree import _ASCII_LOWER, _HTML_SPACE, Token, raw_bounds, tokenize_html
 
-_JS_TYPES: frozenset[str] = frozenset({"", "text/javascript", "application/javascript", "module"})
-_JSON_TYPES: frozenset[str] = frozenset({"application/ld+json", "application/json"})
+#: ``type`` values (the part before ``;``) of a JavaScript script: the JavaScript MIME type
+#: essences of the HTML standard, ``module`` and the empty value.
+_JS_TYPES: frozenset[str] = frozenset(
+    {
+        "",
+        "module",
+        "text/javascript",
+        "application/javascript",
+        "text/ecmascript",
+        "application/ecmascript",
+        "application/x-javascript",
+        "application/x-ecmascript",
+        "text/x-javascript",
+        "text/x-ecmascript",
+        "text/jscript",
+        "text/livescript",
+        *(f"text/javascript1.{n}" for n in range(6)),
+    }
+)
+#: ``type`` values of a JSON script whose strings can be texts. ``application/json`` is page
+#: state that the scripts of the page read: it is never read.
+_JSON_TYPES: frozenset[str] = frozenset({"application/ld+json"})
 
 #: Characters that a sentence-like string never holds.
 _CODE_CHARS: frozenset[str] = frozenset("={}<>/\\_[]|&+*#@;")
@@ -44,14 +73,64 @@ _END_MARKS = ".!?…"
 _MARK = "\x00"
 #: Characters that end a line comment and a regular-expression literal.
 _LINE_ENDS = "\n\r  "
-#: The last significant character before a ``/`` that starts a regular-expression literal.
-_REGEX_AFTER: frozenset[str] = frozenset("(,=:[!&|?{};")
-_REGEX_WORDS: frozenset[str] = frozenset({"return", "typeof"})
+#: Words after which a ``/`` starts a regular-expression literal.
+_REGEX_WORDS: frozenset[str] = frozenset(
+    {
+        *("return", "typeof", "else", "case", "throw", "in", "of", "void", "delete", "new"),
+        *("yield", "await", "do", "instanceof"),
+    }
+)
+#: Tokens after which a ``/`` can be a division or a regular expression: the script is not read.
+_SLASH_UNKNOWN: frozenset[str] = frozenset({")", "}", "++", "--"})
+#: The token of a regular-expression literal (no word or punctuator reads like it).
+_REGEX_TOKEN = "/re/"
+#: Tokens after which a ``/`` is a division (with each word not in :data:`_REGEX_WORDS`).
+_SLASH_DIVIDES: frozenset[str] = frozenset({"]", "'", '"', "`", _REGEX_TOKEN})
 _WORD = re.compile(r"[\w$]+")
+#: One punctuator, the longest first (``/``, quotes and backticks are read before).
+_PUNCT = re.compile(
+    r">>>=|\.\.\.|===|!==|\*\*=|<<=|>>=|>>>|&&=|\|\|=|\?\?=|=>|==|!=|<=|>=|&&|\|\||\?\?"
+    r"|\+\+|--|\+=|-=|\*=|%=|&=|\|=|\^=|\*\*|<<|>>|.",
+    re.DOTALL,
+)
+#: Operators that compare a string with a value.
+_COMPARE: frozenset[str] = frozenset({"==", "===", "!=", "!=="})
+_AFTER = re.compile(r"===|!==|==|!=|\]")
+#: Calls whose first argument is a key, a selector, an event name or a format, not a text.
+_LOOKUP_CALLS: frozenset[str] = frozenset(
+    {
+        *("Date", "RegExp", "Event", "CustomEvent", "require", "import", "getElementById"),
+        *("getElementsByClassName", "querySelector", "querySelectorAll", "closest", "matches"),
+        *("addEventListener", "removeEventListener", "dispatchEvent", "postMessage", "getItem"),
+        *("setItem", "removeItem", "getAttribute", "setAttribute", "hasAttribute"),
+        *("removeAttribute", "get", "set", "has", "delete", "add", "remove", "toggle"),
+        *("contains", "includes", "indexOf", "startsWith", "endsWith", "split", "replace"),
+        *("match", "test", "format", "parse"),
+    }
+)
+#: Properties whose assigned string is a name, an address or a keyword, not a text.
+_LISTED_PROPS: frozenset[str] = frozenset(
+    {
+        *("className", "id", "name", "type", "href", "src", "key", "cssText", "rel", "target"),
+        *("lang", "dir", "role", "method", "action"),
+    }
+)
+#: JSON-LD keys whose direct string value is a text for a person.
+_JSON_TEXT_KEYS: frozenset[str] = frozenset(
+    {
+        *("name", "description", "headline", "alternativeHeadline", "alternateName"),
+        *("caption", "text", "articleBody", "reviewBody", "slogan"),
+        *("disambiguatingDescription", "abstract"),
+    }
+)
 
 
 class _Unterminated(Exception):
     """A string, template string, block comment or ``${`` without its end."""
+
+
+class _Unread(Exception):
+    """A ``/`` that the reader cannot read as a division or a regular expression."""
 
 
 @dataclass(frozen=True)
@@ -60,8 +139,11 @@ class _Slot:
 
     ``kind`` is ``"string"``, ``"template"`` (a template string without ``${``), ``"comment"``
     or ``"keep"`` (a text part of a template string with ``${``, or a part inside its
-    expressions). ``[outer_start, outer_end)`` is the part with its delimiters. ``before`` is
-    the last significant character before a string (``""`` at the start of the text).
+    expressions). ``[outer_start, outer_end)`` is the part with its delimiters. ``before`` and
+    ``before2`` are the last and the second last token before a string or template string
+    (``""`` when there is none): a word, a punctuator, a quote for a string, a backtick for a
+    template string, :data:`_REGEX_TOKEN`. ``key`` is the content of the string before the
+    ``:`` that is directly before this string, else None.
     """
 
     kind: str
@@ -70,18 +152,21 @@ class _Slot:
     inner_start: int
     inner_end: int
     before: str = ""
+    before2: str = ""
+    key: str | None = None
 
 
 def script_kind(type_value: str | None) -> str | None:
     """``"js"`` or ``"json"`` for the ``type`` attribute value of a script, else None.
 
-    ``"js"``: no attribute, ``""``, ``text/javascript``, ``application/javascript``,
-    ``module``. ``"json"``: ``application/ld+json``, ``application/json``. The value is
-    compared after ``strip()`` and ASCII lower case.
+    The value is read before its first ``;``, with ASCII whitespace stripped (not U+00A0) and
+    in ASCII lower case. ``"js"``: no attribute, the empty value, ``module`` and each
+    JavaScript MIME type essence of the HTML standard (:data:`_JS_TYPES`). ``"json"``:
+    ``application/ld+json`` only; ``application/json`` (page state) is None.
     """
     if type_value is None:
         return "js"
-    value = type_value.strip().translate(_ASCII_LOWER)
+    value = type_value.split(";", 1)[0].strip(_HTML_SPACE).translate(_ASCII_LOWER)
     if value in _JS_TYPES:
         return "js"
     if value in _JSON_TYPES:
@@ -93,8 +178,8 @@ def sentence_like(s: str) -> bool:
     """True when ``s`` reads as a sentence for a person, not as code.
 
     All of: no character of ``={}<>/\\_[]|&+*#@;``; at least two runs of letters and some
-    whitespace in the stripped text; the first letter is upper case, or the last character is
-    one of ``.!?…``.
+    whitespace in the stripped text; its first character is upper case, or its last
+    character is one of ``.!?…``.
     """
     t = s.strip()
     if any(ch in _CODE_CHARS for ch in t):
@@ -102,7 +187,7 @@ def sentence_like(s: str) -> bool:
     runs = _LETTER_RUN.findall(t)
     if len(runs) < 2 or not any(ch.isspace() for ch in t):
         return False
-    return runs[0][0].isupper() or t[-1] in _END_MARKS
+    return t[0].isupper() or t[-1] in _END_MARKS
 
 
 def _string_end(text: str, i: int) -> int:
@@ -144,7 +229,21 @@ def _regex_end(text: str, i: int) -> int:
     return len(text)
 
 
-def _template(text: str, i: int, before: str, slots: list[_Slot]) -> int:
+def _starts_regex(last: str) -> bool:
+    """True when a ``/`` (not a comment) after the token ``last`` starts a regular expression,
+    False when it is a division; raise :class:`_Unread` when the reader cannot know."""
+    if last in _SLASH_UNKNOWN:
+        raise _Unread
+    if not last:
+        return True
+    if last in _SLASH_DIVIDES:
+        return False
+    if _WORD.fullmatch(last):
+        return last in _REGEX_WORDS
+    return True
+
+
+def _template(text: str, i: int, before: tuple[str, str], slots: list[_Slot]) -> int:
     """Read the template string whose backtick is at ``i``; return the index after it."""
     parts: list[_Slot] = []
     j = quasi = i + 1
@@ -154,7 +253,7 @@ def _template(text: str, i: int, before: str, slots: list[_Slot]) -> int:
             j += 2
         elif ch == "`":
             if not parts:
-                slots.append(_Slot("template", i, j + 1, i + 1, j, before))
+                slots.append(_Slot("template", i, j + 1, i + 1, j, *before))
             else:
                 parts.append(_Slot("keep", quasi, j, quasi, j))
                 slots.extend(parts)
@@ -179,18 +278,30 @@ def _read(text: str, pos: int, slots: list[_Slot], nested: bool = False) -> int:
     """
     n = len(text)
     i = pos
-    last = ""  # the last significant character (comments are not significant)
-    word = ""  # the word read last, when it is the last significant token
+    toks: list[str] = []  # the last two tokens (comments are not tokens)
+    last_string = (0, 0)  # the content of the last string read
     depth = 0
+
+    def push(token: str) -> None:
+        toks.append(token)
+        if len(toks) > 2:
+            del toks[0]
+
     while i < n:
         ch = text[i]
+        before = (toks[-1] if toks else "", toks[-2] if len(toks) > 1 else "")
         if ch in "'\"":
             end = _string_end(text, i)
-            slots.append(_Slot("string", i, end, i + 1, end - 1, last))
-            last, word, i = ch, "", end
+            key = None
+            if before[0] == ":" and before[1] in ("'", '"'):
+                key = text[last_string[0] : last_string[1]]
+            slots.append(_Slot("string", i, end, i + 1, end - 1, *before, key))
+            last_string = (i + 1, end - 1)
+            push(ch)
+            i = end
         elif ch == "`":
-            i = _template(text, i, last, slots)
-            last, word = ch, ""
+            i = _template(text, i, before, slots)
+            push(ch)
         elif ch == "/" and text.startswith("/", i + 1):
             end = i + 2
             while end < n and text[end] not in _LINE_ENDS:
@@ -204,21 +315,25 @@ def _read(text: str, pos: int, slots: list[_Slot], nested: bool = False) -> int:
             slots.append(_Slot("comment", i, close + 2, i + 2, close))
             i = close + 2
         elif ch == "/":
-            if last == "" or last in _REGEX_AFTER or word in _REGEX_WORDS:
+            if _starts_regex(before[0]):
                 i = _regex_end(text, i)
+                push(_REGEX_TOKEN)
             else:
-                i += 1  # a division
-            last, word = "/", ""
+                i += 1
+                push("/")
         elif ch.isspace():
             i += 1
         elif m := _WORD.match(text, i):
-            word = m.group()
-            last, i = word[-1], m.end()
+            push(m.group())
+            i = m.end()
         else:
-            last, word, i = ch, "", i + 1
-            if nested and ch == "{":
+            m = _PUNCT.match(text, i)
+            token = m.group() if m else ch
+            push(token)
+            i += len(token)
+            if nested and token == "{":
                 depth += 1
-            elif nested and ch == "}":
+            elif nested and token == "}":
                 if depth == 0:
                     return i
                 depth -= 1
@@ -228,12 +343,15 @@ def _read(text: str, pos: int, slots: list[_Slot], nested: bool = False) -> int:
 
 
 def _slots(text: str) -> list[_Slot] | None:
-    """The slots of ``text`` in text order; None when a part is unterminated, or when template
-    strings nest deeper than the reader can recurse (one level per ``${``)."""
+    """The slots of ``text`` in text order; None when the script is not read: a part is
+    unterminated, a ``/`` cannot be read (:func:`_starts_regex`), the text holds ``<!--``, or
+    template strings nest deeper than the reader can recurse (one level per ``${``)."""
+    if "<!--" in text:
+        return None
     slots: list[_Slot] = []
     try:
         _read(text, 0, slots)
-    except (_Unterminated, RecursionError):
+    except (_Unterminated, _Unread, RecursionError):
         return None
     return slots
 
@@ -250,48 +368,112 @@ def _frame(text: str, slots: list[_Slot]) -> str:
 
 
 def frame(text: str) -> str | None:
-    """The frame of the script ``text``; None when a part of it is unterminated."""
+    """The frame of the script ``text``; None when it is not read (see :func:`_slots`)."""
     slots = _slots(text)
     return None if slots is None else _frame(text, slots)
 
 
+def _next_token(text: str, pos: int, comments: dict[int, int]) -> int:
+    """The index of the first character at or after ``pos`` that is not whitespace and not in
+    a comment (``comments``: start to end of each comment of ``text``)."""
+    while pos < len(text):
+        if text[pos].isspace():
+            pos += 1
+        elif pos in comments:
+            pos = comments[pos]
+        else:
+            break
+    return pos
+
+
 def _is_key(text: str, slot: _Slot, comments: dict[int, int]) -> bool:
-    """True when the string ``slot`` is in key position: the last significant character
-    before it is ``{`` or ``,`` and the first after it is ``:``. Whitespace and the comments
-    (``comments``: start to end of each comment of ``text``) are skipped."""
+    """True when the string ``slot`` is in key position: the last token before it is ``{`` or
+    ``,`` and the first after it is ``:``. Whitespace and comments are skipped."""
     if slot.before not in ("{", ","):
         return False
-    j = slot.outer_end
-    while j < len(text):
-        if text[j].isspace():
-            j += 1
-        elif j in comments:
-            j = comments[j]
-        else:
-            return text[j] == ":"
-    return False
+    return text[_next_token(text, slot.outer_end, comments) :].startswith(":")
 
 
-def _taken(source: str, s: _Slot, comments: dict[int, int], answer: str, a: _Slot) -> bool:
-    """True when the answer string ``a`` may replace the source string ``s``."""
-    if s.kind not in ("string", "template") or a.kind != s.kind:
+def _source_ok(text: str, s: _Slot, comments: dict[int, int], kind: str) -> bool:
+    """True when the source string ``s`` of the script ``text`` may take an answer.
+
+    It is a string or a template string with no ``${``, sentence-like and not a key. In
+    JavaScript (``kind == "js"``) it is also not a bracket key (``[`` before it, ``]`` after
+    it), not next to ``==``, ``===``, ``!=`` or ``!==``, not after ``case``, not the first
+    argument of a call in :data:`_LOOKUP_CALLS` and not assigned to a property in
+    :data:`_LISTED_PROPS`. In JSON-LD (``kind == "json"``) it is the direct value of a key in
+    :data:`_JSON_TEXT_KEYS`.
+    """
+    if s.kind not in ("string", "template"):
         return False
-    if not sentence_like(source[s.inner_start : s.inner_end]):
+    if not sentence_like(text[s.inner_start : s.inner_end]) or _is_key(text, s, comments):
         return False
+    if kind == "json":
+        return s.kind == "string" and s.before == ":" and s.key in _JSON_TEXT_KEYS
+    m = _AFTER.match(text, _next_token(text, s.outer_end, comments))
+    after = m.group() if m else ""
+    if (s.before == "[" and after == "]") or s.before in _COMPARE or after in _COMPARE:
+        return False
+    if s.before == "case":
+        return False
+    if s.before == "(" and s.before2 in _LOOKUP_CALLS:
+        return False
+    return not (s.before == "=" and s.before2 in _LISTED_PROPS)
+
+
+def _answer_ok(answer: str, a: _Slot, source: str, kind: str) -> bool:
+    """True when the content of the answer string ``a`` may replace ``source``.
+
+    A backslash stands only directly before the quote of the string (in JSON only before
+    ``"``); no ``<`` or ``>``; no character below U+0020 (a template string may hold a line
+    break), no U+007F, U+2028 or U+2029; at least two letters; at least one fifth of the
+    length of ``source``.
+    """
     text = answer[a.inner_start : a.inner_end]
-    if not text or "<" in text or ">" in text:
+    quote = '"' if kind == "json" else answer[a.outer_start]
+    for i, ch in enumerate(text):
+        if ch == "\\" and text[i + 1 : i + 2] != quote:
+            return False
+        if ch in "<>\x7f  ":
+            return False
+        if ch < " " and not (a.kind == "template" and ch in "\n\r"):
+            return False
+    if sum(1 for ch in text if ch.isalpha()) < 2:
         return False
-    if s.kind == "string" and any(ch in _LINE_ENDS for ch in text):
+    return 5 * len(text) >= len(source)
+
+
+def _taken(
+    source: str, s: _Slot, comments: dict[int, int], answer: str, a: _Slot, kind: str
+) -> bool:
+    """True when the answer string ``a`` may replace the source string ``s``."""
+    if a.kind != s.kind or not _source_ok(source, s, comments, kind):
         return False
-    return not _is_key(source, s, comments)
+    return _answer_ok(answer, a, source[s.inner_start : s.inner_end], kind)
+
+
+def _comments(slots: list[_Slot]) -> dict[int, int]:
+    return {s.outer_start: s.outer_end for s in slots if s.kind == "comment"}
+
+
+def takeable(body: str, kind: str) -> bool:
+    """True when the script body ``body`` of kind ``kind`` (``"js"`` or ``"json"``) is read
+    and holds at least one string that passes the source rules (:func:`_source_ok`). The body
+    is read without its edge whitespace, as :func:`merge_script` reads it."""
+    core = body.strip()
+    slots = _slots(core)
+    if slots is None:
+        return False
+    comments = _comments(slots)
+    return any(_source_ok(core, s, comments, kind) for s in slots)
 
 
 def merge_script(source: str, answer: str, kind: str) -> str:
     """The script body ``source`` with the proven strings of ``answer`` (see the module).
 
     The result is the edge whitespace of ``source`` around its core, with the taken strings of
-    ``answer.strip()``. It is ``source`` when the frames differ, and when ``kind == "json"``
-    and the result does not parse with ``json.loads``.
+    ``answer.strip()``. It is ``source`` when either is not read or the frames differ, and
+    when ``kind == "json"`` and the result does not parse with ``json.loads``.
     """
     lead = len(source) - len(source.lstrip())
     core = source.strip()
@@ -301,12 +483,12 @@ def merge_script(source: str, answer: str, kind: str) -> str:
     a_slots = _slots(reply)
     if s_slots is None or a_slots is None or _frame(core, s_slots) != _frame(reply, a_slots):
         return source
-    comments = {s.outer_start: s.outer_end for s in s_slots if s.kind == "comment"}
+    comments = _comments(s_slots)
     out: list[str] = [source[:lead]]
     pos = 0
     for s, a in zip(s_slots, a_slots, strict=True):
         out.append(core[pos : s.inner_start])
-        if _taken(core, s, comments, reply, a):
+        if _taken(core, s, comments, reply, a, kind):
             out.append(reply[a.inner_start : a.inner_end])
         else:
             out.append(core[s.inner_start : s.inner_end])
@@ -327,10 +509,11 @@ def _scripts(text: str) -> list[Token]:
 
 
 def _type_value(text: str, start: int, end: int) -> str | None:
-    """The decoded value of the first ``type`` attribute of the start tag ``text[start:end]``."""
+    """The decoded value (:func:`~ltbridge.core.html_attrs.attr_value`) of the first ``type``
+    attribute of the start tag ``text[start:end]``."""
     for a in tag_attrs(text, start, end):
         if a.name == "type":
-            return html.unescape(text[a.start : a.end])
+            return attr_value(text[a.start : a.end])
     return None
 
 
