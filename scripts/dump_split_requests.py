@@ -15,8 +15,8 @@ v0.2.1, ``a328a9a``, plus this script, the corpus and the golden test; no file u
 requests. The gzip header has no time and no file name, so a second run on that commit gives
 the same bytes (sha256 ``250499f3ce8fcf047c67e0dd75640238a1b482440b3f96776e140d8716b1f9bd``).
 The script writes the installed package version into ``meta``, so a run on a later checkout
-(for example v0.3.0) gives a file that ``test_the_fixture_is_from_v0_2_1`` refuses. To make the file again,
-check out ``9422609`` and run ``uv sync --locked`` first.
+(for example v0.3.0) gives a file that ``test_the_fixture_is_from_v0_2_1`` refuses. To make
+the file again, check out ``9422609`` and run ``uv sync --locked`` first.
 
 Usage::
 
