@@ -431,3 +431,45 @@ def test_tokenize_with_many_unclosed_raw_openers_is_fast(text: str) -> None:
     t0 = time.perf_counter()
     h.tokenize_html(text)
     assert time.perf_counter() - t0 < 0.1
+
+
+# --- opaque_spans and visible_alnum (the hidden-text guard) ----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "spans"),
+    [
+        ("a <!-- note --> b", {("!--", "<!-- note -->"): 1}),
+        ("a <script>var x = 1;</script> b", {("script", "<script>var x = 1;</script>"): 1}),
+        ("a <SCRIPT>x()</SCRIPT> b", {("script", "<SCRIPT>x()</SCRIPT>"): 1}),
+        ("<style>p { color: red }</style>", {("style", "<style>p { color: red }</style>"): 1}),
+        ("<!DOCTYPE html><p>x</p>", {("!doctype", "<!DOCTYPE html>"): 1}),
+        ("a <![CDATA[ x < y ]]> b", {("![cdata[", "<![CDATA[ x < y ]]>"): 1}),
+        ("a <?x y ?> b", {("", "<?x y ?>"): 1}),
+        ("a <!x y> b", {("", "<!x y>"): 1}),
+        ("<!-- c --> a <!-- c -->", {("!--", "<!-- c -->"): 2}),
+        ("a <!-- x", {}),
+        ("<p>a <b>b</b></p>", {}),
+    ],
+)
+def test_opaque_spans(text: str, spans: dict[tuple[str, str], int]) -> None:
+    assert h.opaque_spans(text) == spans
+
+
+@pytest.mark.parametrize(
+    ("text", "count"),
+    [
+        ("ab 12", 4),
+        ("<p>ab</p> <b>c</b>", 3),
+        ('<a href="xyz">a</a>', 1),
+        ("a <!-- hidden --> b", 2),
+        ("<script>var x;</script>z", 1),
+        ("&amp;", 3),
+        ("a &amp; b", 5),
+        ("5 <zehn und 20> 15", 3),
+        ("a <!-- x", 2),
+        ("", 0),
+    ],
+)
+def test_visible_alnum(text: str, count: int) -> None:
+    assert h.visible_alnum(text) == count
