@@ -342,7 +342,7 @@ is [docs/stats-headers.md](docs/stats-headers.md)):
 | `X-Translate-Time-Ms` | whole milliseconds from the start of the `/translate` handler to the response |
 | `X-Translate-Model` | the model name (characters outside `A-Z a-z 0-9 . _ : / @ + -` become `_`) |
 | `X-Translate-Calls` | translation calls to the engine (`0` when source and target are equal) |
-| `X-Translate-Units` | pieces that the text was cut into (`0` = not cut); split on only |
+| `X-Translate-Units` | pieces that the text was cut into, plus the halves of each piece that the count rule cut again (`0` = not cut); split on only |
 | `X-Translate-Repairs` | pieces that failed a check and were cut again; split on only |
 | `X-Translate-Tokens-In` | sum of the prompt tokens that the engine counted |
 | `X-Translate-Tokens-Out` | sum of the output tokens that the engine counted |

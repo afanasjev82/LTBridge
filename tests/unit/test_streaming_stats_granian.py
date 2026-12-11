@@ -88,13 +88,36 @@ def _read_all(sock: socket.socket) -> bytes:
         chunks.append(chunk)
 
 
-@pytest.fixture(scope="module")
-def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Server]:
-    events = tmp_path_factory.mktemp("granian") / "events.txt"
-    log = events.with_name("server.log")
+#: Lines of ``server.log`` put in a failure message.
+_LOG_TAIL_LINES = 40
+
+
+def _log_tail(log: Path) -> str:
+    """The last lines of ``log``, for a failure message."""
+    if not log.exists():
+        return "(no server.log)"
+    lines = log.read_text(errors="replace").splitlines()
+    return "\n".join(lines[-_LOG_TAIL_LINES:])
+
+
+def _stop_process(proc: subprocess.Popen[bytes]) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def _start(log: Path, env: dict[str, str]) -> tuple[int, subprocess.Popen[bytes]] | None:
+    """Start Granian on a free port and wait until it listens.
+
+    Returns None when the process exits during startup (for example, another process took
+    the free port first), so the caller can try a new port. A server that does not listen
+    before the deadline fails the test, with the last lines of ``server.log``.
+    """
     port = _free_port()
-    env = dict(os.environ, LTB_STATS_EVENTS=str(events))
-    with log.open("wb") as log_handle:
+    with log.open("ab") as log_handle:
         proc = subprocess.Popen(
             [
                 sys.executable,
@@ -116,26 +139,36 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Server]:
             stdout=log_handle,
             stderr=subprocess.STDOUT,
         )
+    end = time.monotonic() + _DEADLINE_S
+    while True:
+        if proc.poll() is not None:
+            return None
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1.0).close()
+            return port, proc
+        except OSError:
+            if time.monotonic() > end:
+                _stop_process(proc)
+                pytest.fail(f"granian did not listen on port {port}; server.log:\n{_log_tail(log)}")
+            time.sleep(0.1)
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Server]:
+    events = tmp_path_factory.mktemp("granian") / "events.txt"
+    log = events.with_name("server.log")
+    env = dict(os.environ, LTB_STATS_EVENTS=str(events))
+    started = _start(log, env)
+    if started is None:
+        # One more time, on a new port.
+        started = _start(log, env)
+    if started is None:
+        pytest.fail(f"granian exited during startup two times; server.log:\n{_log_tail(log)}")
+    port, proc = started
     try:
-        end = time.monotonic() + _DEADLINE_S
-        while True:
-            if proc.poll() is not None:
-                pytest.fail(f"granian exited: {log.read_text(errors='replace')}")
-            try:
-                socket.create_connection(("127.0.0.1", port), timeout=1.0).close()
-                break
-            except OSError:
-                if time.monotonic() > end:
-                    pytest.fail(f"granian did not listen: {log.read_text(errors='replace')}")
-                time.sleep(0.1)
         yield _Server(port, events, proc)
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        _stop_process(proc)
 
 
 def test_a_cancelled_receive_does_not_lose_the_disconnect(server: _Server) -> None:
