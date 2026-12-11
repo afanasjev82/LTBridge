@@ -373,7 +373,7 @@ def test_added_tag_with_an_attribute_fails(
     """An added start tag (above the source count of its name) may carry no attribute, except
     the attribute text of a source stray or bad tag that it mends.
 
-    MUTATION: ``_added_attributes_fail`` returns False -> observed red (all 36 here)."""
+    MUTATION: ``_new_attributes_fail`` returns False -> observed red (all 36 here)."""
     assert html_tree.is_malformed(source)
     assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
 
@@ -383,19 +383,89 @@ def test_added_tag_with_an_attribute_fails(
     [
         ("<p>a <b class='x'<i>w1</i></p>", "<p>a <b class='x'><i>w1</i></b></p>"),  # a mended stray
         ('<p">a <i" class="k">b</i> c</p>', '<p>a <i class="k">b</i> c</p>'),  # a mended bad tag
-        ('<p">w1 <a title="Hello">w2</a></p>', '<p>w1 <a title="Privet">w2</a></p>'),
+        ('<p">w1 <a title="Hello">w2</a></p>', '<p>w1 <a title="Hello">w2</a></p>'),
+        ('<p">w1 <img alt="Hello"> w2</p>', '<p>w1 <img alt="Hello"> w2</p>'),  # a void tag
+        ('<p">w1 <a title="Hello">w2</a></p>', "<p>w1 <a>w2</a></p>"),  # a dropped attribute
     ],
 )
-def test_mend_with_the_source_attributes_passes(source: str, answer: str) -> None:
+@pytest.mark.parametrize("joined", [False, True])
+def test_mend_with_the_source_attributes_passes(source: str, answer: str, joined: bool) -> None:
     """MUTATION: no stray tail pays an attribute -> observed red (8: the mended stray here, the
-    mended table, ``check_answer``, the runner and one small mend). MUTATION: the attribute
-    rule checks also a name with no added start tag -> observed red (the translated title).
+    mended table, ``check_answer``, the runner and one small mend).
 
     Round 2: the cases "a bare added tag" (``<p">w1 w2</p>`` -> ``<p>w1 <b>w2</b></p>``) and "a
     translated title plus a bare added ``<a>``" moved to :data:`ADDED_WITH_NO_STRAY`: an added
-    start tag that closes no unterminated source tag of its name now fails."""
-    for rules in (HTML_RULES, HTML_ONLY):
-        assert check_structure(source, answer, rules) == ()
+    start tag that closes no unterminated source tag of its name now fails. Round 3: the case
+    "a translated title" moved to :data:`MALFORMED_ATTRIBUTE_NOT_IN_SOURCE` (every name is
+    checked); the title is now kept, and a void tag and a dropped attribute are added (the rule
+    checks only the attribute texts of the answer)."""
+    for rules in (HTML_RULES, HTML_ONLY, NO_TAGS):
+        assert check_structure(source, answer, rules, joined=joined) == ()
+
+
+# --- the answer holds no attribute text that a malformed source does not hold (round 3) -------
+
+#: ``(id, source, answer)``: an answer start tag holds attribute text that no source start tag
+#: and no source stray tail of its mended name holds (round 2 attack I1, I5, and a changed or
+#: translated attribute). The request then falls back to smaller units.
+MALFORMED_ATTRIBUTE_NOT_IN_SOURCE = [
+    ("i1_p_hidden", '<p">w1 w2</p><p>w3</p>', "<p hidden>w1 w2</p><p>w3</p>"),
+    (
+        "i1_tr_hidden",
+        '<table><tr"><td>w1</td></tr><tr><td>w2</td></tr></table>',
+        "<table><tr hidden><td>w1</td></tr><tr><td>w2</td></tr></table>",
+    ),
+    (
+        "i1_span_nbsp_hidden",
+        "<p>w1 <span\xa0x>w2 w3</span></p>",
+        "<p>w1 <span hidden>w2 w3</span></p>",
+    ),
+    (
+        "i5_existing_a_display_none",
+        '<a>w1 w2</a><p">w3</p>',
+        '<a style="display:none">w1 w2</a><p>w3</p>',
+    ),
+    (
+        "translated_title",
+        '<p">w1 <a title="Hello">w2</a></p>',
+        '<p>w1 <a title="Privet">w2</a></p>',
+    ),
+    ("translated_void_alt", '<p">w1 <img alt="Hello"> w2</p>', '<p>w1 <img alt="Privet"> w2</p>'),
+    ("changed_td_class", MALFORMED, MENDED.replace('class="x"', 'class="y"', 1)),
+    (
+        "changed_bad_tag_attribute",
+        '<p">a <i" class="k">b</i> c</p>',
+        '<p>a <i class="j">b</i> c</p>',
+    ),
+    (
+        "bad_tag_attribute_read_into_the_name",
+        '<p">a <i"class="k">b</i> c</p>',
+        '<p>a <i class="k">b</i> c</p>',
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [a[1:] for a in MALFORMED_ATTRIBUTE_NOT_IN_SOURCE],
+    ids=[a[0] for a in MALFORMED_ATTRIBUTE_NOT_IN_SOURCE],
+)
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY, NO_TAGS])
+def test_malformed_source_answer_attribute_not_in_source_fails(
+    source: str, answer: str, joined: bool, rules: CheckRules
+) -> None:
+    """For a malformed source, per mended name, the non-empty attribute texts of the answer
+    start tags must be in the attribute texts of the source start tags plus the source stray
+    tails of that name (multiset). ``bad_tag_attribute_read_into_the_name``: a browser reads
+    ``<i"class="k">`` as one name ``i"class="k"`` with no attribute, so ``class="k"`` is not a
+    source attribute text and the mend fails (the request falls back to smaller units).
+
+    MUTATION: only a name with an added start tag is checked (rule 2 of round 2) -> observed
+    red (48: all here but ``changed_td_class``, whose ``td`` is also an added name). MUTATION:
+    ``_new_attributes_fail`` not called -> observed red (54 here, 30 in other tests)."""
+    assert html_tree.is_malformed(source)
+    assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
 
 
 # --- an added start tag only closes an unterminated source tag (round 2) ----------------------
@@ -524,7 +594,7 @@ def test_added_tag_attribute_must_equal_a_stray_tail(
 
     MUTATION: substring payment (``attr in tail``) -> observed red (6: r2_substring_of_a_tail).
     MUTATION: a dropped source attribute of the name pays -> observed red (12: the two
-    r1/translated cases). MUTATION: ``_added_attributes_fail`` not called -> observed red (24
+    r1/translated cases). MUTATION: ``_new_attributes_fail`` not called -> observed red (24
     here, 6 in ``test_added_tag_with_an_attribute_fails``)."""
     assert html_tree.is_malformed(source)
     assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
