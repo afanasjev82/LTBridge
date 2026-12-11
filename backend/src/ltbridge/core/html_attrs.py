@@ -305,8 +305,8 @@ def protected_attrs(text: str, *, mended: bool = False) -> Counter[TagEntry]:
     values that change places between tags, a dropped or emptied text attribute and a
     ``script`` start tag that gets another name all change them; whole tags that change places
     and attributes that change order inside one tag do not. With ``mended`` each entry has the
-    mended name of its tag (:func:`start_tags`), for a comparison with a malformed source
-    (:func:`~ltbridge.core.html_tree.is_malformed`)."""
+    mended name of its tag (:func:`start_tags`), for a comparison with a mendable source
+    (:func:`~ltbridge.core.html_tree.is_mendable`)."""
     counts: Counter[TagEntry] = Counter()
     for name, start, end in start_tags(text, mended=mended):
         entry = tag_entry(text, name, start, end)

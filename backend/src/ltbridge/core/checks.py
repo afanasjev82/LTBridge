@@ -50,8 +50,9 @@ class CheckRules:
     or, when ``structure`` is False, change a start tag with its protected attributes (proof
     C, :func:`~ltbridge.core.html_attrs.protected_attrs`), no
     stray markup may be added even where ``markup`` is False, and the empty and short
-    checks count visible text only. For a malformed source an answer that mends the markup
-    passes (see :func:`check_structure`). Known limit:
+    checks count visible text only. For a mendable malformed source
+    (:func:`~ltbridge.core.html_tree.is_mendable`) an answer that mends the markup passes (see
+    :func:`check_structure`). Known limit:
     an answer that moves text into a comment, a script or a text attribute and keeps every count
     is not seen by these rules; only the empty and short checks on visible text apply to it.
     """
@@ -175,9 +176,12 @@ def check_structure(
     both ways; at the join only a marker that the concatenation formed can hide text, and a
     marker that a text-run repair escaped (``-->`` back as ``--&gt;``) is no risk.
 
-    With ``html`` and a malformed source (:func:`~ltbridge.core.html_tree.is_malformed`: stray
-    markup, a tag such as ``<tr">`` whose browser name is not its tokenizer name, or a ``</`` in
-    text), an answer that mends the markup passes: the tags are counted by mended name
+    With ``html`` and a mendable source (:func:`~ltbridge.core.html_tree.is_mendable`: a
+    malformed source (:func:`~ltbridge.core.html_tree.is_malformed`: stray markup, a tag such
+    as ``<tr">`` whose browser name is not its tokenizer name, or a ``</`` in text) whose
+    :func:`~ltbridge.core.html_tree.swallow_counts` hold no key other than ``"</"``: no
+    comment, CDATA, ``<!``, ``<?``, script, style, textarea, title or other swallow marker in
+    any position), an answer that mends the markup passes: the tags are counted by mended name
     (:func:`~ltbridge.core.html_tree.mended_tag_counts`, ``<tr>`` pays for ``<tr">``), the answer
     may hold more start tags only of names in :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`,
     each added one the mend of an unterminated source tag of its name (:func:`_mended_tags_fail`),
@@ -186,12 +190,16 @@ def check_structure(
     name, it may not hold more bad tags of a browser name than
     the source, and the answer may hold fewer ``"</"`` markers than the source (the mend of
     ``and</or``) but not more; every other marker (``-->``, ``</script``, ...) is compared both
-    ways, because a dropped closer hides the text after its opener. Proof C (without
-    ``structure``) counts the entries by mended name too (:func:`_mended_attrs_fail`): no entry
-    of the source may be missing in the answer, and the entries of ``script`` and ``style`` are
-    compared both ways (rule T does not see these opaque tags). Any other answer entry that the
-    source does not give is attribute text that the source does not hold, so rule T fails it
-    with and without ``structure``. A source that is not malformed is checked as above.
+    ways, because a dropped closer hides the text after its opener. The source holds none of
+    those other markers, so an answer to a mendable source may hold none of them either (no
+    comment, no script, no style, no textarea, no title), with and without ``joined``. Proof C
+    (without ``structure``) counts the entries by mended name too (:func:`_mended_attrs_fail`):
+    no entry of the source may be missing in the answer. An answer entry that the source does
+    not give is attribute text that the source does not hold, so rule T fails it with and
+    without ``structure``. A source that is not mendable, malformed or not, is checked as
+    above (the v0.4.0 rule, byte for byte): the relaxed rule does not count markup that the
+    tokenizer or a browser reads in a special way (a script or a style that the answer takes
+    out of a comment, CDATA, an unknown element or the content of a textarea or a title).
     Known limit:
     an answer that moves text into a comment, a script or a text attribute and keeps every count
     is not seen by these rules; only the empty and short checks on visible text apply to it.
@@ -211,8 +219,8 @@ def check_structure(
         tags = any(answer_counts[name] < n for name, n in source_counts.items())
     if (rules.markup or rules.html) and not tags:
         tags = html_tree.stray_markup_count(answer) > html_tree.stray_markup_count(source)
-    malformed = rules.html and html_tree.is_malformed(source)
-    if rules.html and not tags and malformed:
+    mendable = rules.html and html_tree.is_mendable(source)
+    if rules.html and not tags and mendable:
         tags = _mended_tags_fail(source, answer)
     elif rules.html and not tags:
         answer_starts, answer_ends = html_tree.tag_counts(answer)
@@ -220,7 +228,7 @@ def check_structure(
         tags = answer_starts != source_starts or any(
             answer_ends[name] < n for name, n in source_ends.items()
         )
-    if rules.html and not rules.structure and not tags and malformed:
+    if rules.html and not rules.structure and not tags and mendable:
         tags = _mended_attrs_fail(source, answer)
     elif rules.html and not rules.structure and not tags:
         tags = html_attrs.protected_attrs(answer) != html_attrs.protected_attrs(source)
@@ -229,7 +237,7 @@ def check_structure(
         source_markers = html_tree.swallow_counts(source)
         if joined:
             tags = any(n > source_markers[key] for key, n in answer_markers.items())
-        elif malformed:
+        elif mendable:
             tags = answer_markers["</"] > source_markers["</"] or any(
                 answer_markers[key] != source_markers[key]
                 for key in answer_markers.keys() | source_markers.keys()
@@ -243,7 +251,7 @@ def check_structure(
 
 
 def _mended_tags_fail(source: str, answer: str) -> bool:
-    """Rule T for a malformed source (:func:`~ltbridge.core.html_tree.is_malformed`), by mended
+    """Rule T for a mendable source (:func:`~ltbridge.core.html_tree.is_mendable`), by mended
     name (:func:`~ltbridge.core.html_tree.mended_tag_counts`): True when the answer holds fewer
     start or end tags of some name than the source, more start tags of a name outside
     :data:`~ltbridge.core.html_tree.MENDABLE_TAGS` (of any name when the source or the answer
@@ -282,7 +290,7 @@ def _mended_tags_fail(source: str, answer: str) -> bool:
 
 
 def _mended_attrs_fail(source: str, answer: str) -> bool:
-    """Proof C for a malformed source (:func:`~ltbridge.core.html_tree.is_malformed`): True
+    """Proof C for a mendable source (:func:`~ltbridge.core.html_tree.is_mendable`): True
     when an entry of the source (:func:`~ltbridge.core.html_attrs.protected_attrs` by mended
     name, so ``<i" class="k">`` and ``<i class="k">`` give one entry) is missing in the answer
     (a dropped ``href``, a dropped or emptied text attribute, an attribute moved to another
@@ -311,7 +319,7 @@ def _mended_attrs_fail(source: str, answer: str) -> bool:
 
 
 def _new_attributes_fail(source: str, answer: str) -> bool:
-    """True when the answer to a malformed source holds attribute text that the source does not
+    """True when the answer to a mendable source holds attribute text that the source does not
     hold (``<p hidden>`` for ``<p">``, ``<a style="display:none">`` for ``<a>``, a translated
     ``title``).
 
@@ -329,7 +337,8 @@ def _new_attributes_fail(source: str, answer: str) -> bool:
     KNOWN LIMITS (round 2 attack, not closed by this rule):
 
     - I2: a tail pays even where a browser did not apply it to the source (no space before the
-      next ``<``, a stray at the end of the text, a stray in ``title`` or ``textarea``).
+      next ``<``, a stray at the end of the text). A stray in ``title`` or ``textarea`` is
+      not reached: a source with such a marker is not mendable.
     - I3: two tags of one name may swap attribute texts (``hidden`` moves to another span).
     - I4: an added special start tag (``<p>``, ``<li>``) makes a later end tag be ignored, so
       text after it stays in a hidden element, even for a faithful mend.
