@@ -375,7 +375,8 @@ def test_added_tag_with_an_attribute_fails(
     """An added start tag (above the source count of its name) may carry no attribute, except
     the attribute text of a source stray or bad tag that it mends.
 
-    MUTATION: ``_new_attributes_fail`` returns False -> observed red (all 36 here)."""
+    MUTATION: ``_new_attributes_fail`` returns False -> observed red (6 here on master: the
+    other cases also fail by the count rule of round 2)."""
     assert html_tree.is_malformed(source)
     assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
 
@@ -387,7 +388,6 @@ def test_added_tag_with_an_attribute_fails(
         ('<p">a <i" class="k">b</i> c</p>', '<p>a <i class="k">b</i> c</p>'),  # a mended bad tag
         ('<p">w1 <a title="Hello">w2</a></p>', '<p>w1 <a title="Hello">w2</a></p>'),
         ('<p">w1 <img alt="Hello"> w2</p>', '<p>w1 <img alt="Hello"> w2</p>'),  # a void tag
-        ('<p">w1 <a title="Hello">w2</a></p>', "<p>w1 <a>w2</a></p>"),  # a dropped attribute
     ],
 )
 @pytest.mark.parametrize("joined", [False, True])
@@ -395,16 +395,16 @@ def test_mend_with_the_source_attributes_passes(source: str, answer: str, joined
     """MUTATION: no stray tail pays an attribute -> observed red (8: the mended stray here, the
     mended table, ``check_answer``, the runner and one small mend). MUTATION: proof C reads
     the entries by browser name for a malformed source -> observed red (the mended bad tag
-    here). MUTATION: no ``stray_entries`` entry pays an added proof C entry -> observed red
-    (8: the mended stray here, the mended table, ``check_answer``, the runner and one small
-    mend).
+    here).
 
     Round 2: the cases "a bare added tag" (``<p">w1 w2</p>`` -> ``<p>w1 <b>w2</b></p>``) and "a
     translated title plus a bare added ``<a>``" moved to :data:`ADDED_WITH_NO_STRAY`: an added
     start tag that closes no unterminated source tag of its name now fails. Round 3: the case
     "a translated title" moved to :data:`MALFORMED_ATTRIBUTE_NOT_IN_SOURCE` (every name is
-    checked); the title is now kept, and a void tag and a dropped attribute are added (the rule
-    checks only the attribute texts of the answer)."""
+    checked); the title is now kept, and a void tag is added. The round 3 case "a dropped
+    attribute" is :func:`test_dropped_attribute_fails_only_by_proof_c` on master: rule T checks
+    only the attribute texts of the answer, but proof C (master, not ``structure``) fails a
+    dropped text attribute for any source."""
     for rules in (HTML_RULES, HTML_ONLY, NO_TAGS):
         assert check_structure(source, answer, rules, joined=joined) == ()
 
@@ -469,15 +469,18 @@ def test_malformed_source_answer_attribute_not_in_source_fails(
 
     MUTATION: only a name with an added start tag is checked (rule 2 of round 2) -> observed
     red (48: all here but ``changed_td_class``, whose ``td`` is also an added name). MUTATION:
-    ``_new_attributes_fail`` not called -> observed red (54 here, 30 in other tests)."""
+    ``_new_attributes_fail`` not called -> observed red (on master 50 here and 44 in other
+    tests: proof C, without ``structure``, also fails ``changed_td_class`` by its dropped
+    source entry; every I1 and I5 case is red in both shapes)."""
     assert html_tree.is_malformed(source)
     assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
 
 
 # --- proof C (html, not structure) for a malformed source ---------------------------------------
 
-#: ``(id, malformed source, answer)``: answers that pass the mended tag rule but change the
-#: protected attributes of a tag; proof C by mended name fails each one.
+#: ``(id, malformed source, answer)``: answers that change the protected attributes of a tag.
+#: An added or changed attribute text is failed by rule T (:func:`_new_attributes_fail`), with
+#: and without ``structure``; a dropped entry only by proof C (``structure`` False).
 PROOF_C_ATTACKS: list[tuple[str, str, str]] = [
     ("hidden-on-kept-tag", '<p">a <b>w</b></p>', "<p>a <b hidden>w</b></p>"),
     ("id-on-kept-tag", '<p">a <b>w</b></p>', '<p>a <b id="z">w</b></p>'),
@@ -506,30 +509,34 @@ def test_proof_c_attack_on_a_malformed_source_fails(
 ) -> None:
     """Proof C stays for a malformed source; it reads the entries by mended name.
 
-    MUTATION: ``_mended_attrs_fail`` returns False -> observed red (28: every case here but
-    ``other-stray-attribute``, which the mended tag rule also fails)."""
+    MUTATION: ``_mended_attrs_fail`` returns False -> observed red (8: ``dropped-href`` and
+    ``dropped-text-attribute``). MUTATION: ``_new_attributes_fail`` returns False -> observed
+    red (16: the three kept-tag cases and ``other-stray-attribute``; ``moved-href`` and
+    ``changed-class-of-bad-tag`` also drop a source entry)."""
     assert html_tree.is_malformed(source)
     assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
 
 
-def test_proof_c_attack_needs_proof_c() -> None:
-    """The kept-tag attacks pass every other rule: only proof C fails them."""
-    no_attrs = CheckRules(structure=True, markup=False, cut=False, dense=False, html=True)
-    for case_id, source, answer in PROOF_C_ATTACKS[:3]:
-        assert check_structure(source, answer, no_attrs) == (), case_id
+PROOF_C_DROPS = ("dropped-href", "dropped-text-attribute")
 
 
-@pytest.mark.parametrize(
-    ("text", "expect"),
-    [
-        ("<p>a <td x='1'<b>b</b></p>", {("td", (("x", "1"),), ()): 1}),
-        ('<p>a <b class="k" title="T"<i>w</i></p>', {("b", (("class", "k"),), ("title",)): 1}),
-        ("<p>a <td<b>b</b></p>", {}),
-        ("<p>a <b>b</b></p>", {}),
-    ],
-)
-def test_stray_entries(text: str, expect: dict[object, int]) -> None:
-    assert dict(html_attrs.stray_entries(text)) == expect
+@pytest.mark.parametrize("joined", [False, True])
+def test_proof_c_attack_needs_proof_c(joined: bool) -> None:
+    """A dropped entry passes rule T (it checks only the attribute texts of the answer): only
+    proof C fails it. Every other attack fails rule T, so it fails with ``structure`` too."""
+    for case_id, source, answer in PROOF_C_ATTACKS:
+        failed = check_structure(source, answer, NO_TAGS, joined=joined)
+        assert failed == (() if case_id in PROOF_C_DROPS else (CHECK_TAGS,)), case_id
+
+
+@pytest.mark.parametrize("joined", [False, True])
+def test_dropped_attribute_fails_only_by_proof_c(joined: bool) -> None:
+    """The round 3 pass case "a dropped attribute": rule T passes it (``structure``, no proof
+    C), proof C fails it (as it fails a dropped text attribute of a well-formed source)."""
+    source, answer = '<p">w1 <a title="Hello">w2</a></p>', "<p>w1 <a>w2</a></p>"
+    assert check_structure(source, answer, NO_TAGS, joined=joined) == ()
+    for rules in (HTML_RULES, HTML_ONLY):
+        assert check_structure(source, answer, rules, joined=joined) == (CHECK_TAGS,)
 
 
 def test_mended_entries_join_a_bad_tag_and_its_mend() -> None:

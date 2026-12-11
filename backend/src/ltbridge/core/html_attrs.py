@@ -22,11 +22,8 @@ from dataclasses import dataclass
 
 from ltbridge.core.html_tree import (
     _ASCII_LOWER,
-    _BROWSER_NAME_END,
     _HTML_SPACE,
-    _STRAY_START,
     _TAG_NAME,
-    MENDABLE_TAGS,
     RAW_TAGS,
     _mended_name,
     browser_name,
@@ -315,29 +312,4 @@ def protected_attrs(text: str, *, mended: bool = False) -> Counter[TagEntry]:
         entry = tag_entry(text, name, start, end)
         if entry is not None:
             counts[entry] += 1
-    return counts
-
-
-def stray_entries(text: str) -> Counter[TagEntry]:
-    """Count the proof C entries of the unterminated start tags in the text tokens of ``text``
-    (see :func:`~ltbridge.core.html_tree.stray_markup_count`), each read as if a ``>`` closed
-    it where the next ``<`` or the end of its text token is: ``<td x='1'<b>`` gives the entry
-    of ``<td x='1'>``. The name is the mended name: the tokenizer name when it is in
-    :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`, else the browser name. An answer to a
-    malformed source that closes such a tag may hold this entry (proof C of
-    :func:`~ltbridge.core.checks.check_structure`)."""
-    counts: Counter[TagEntry] = Counter()
-    for t in tokenize_html(text):
-        if t.kind != "text":
-            continue
-        for m in _STRAY_START.finditer(text, t.start, t.end):
-            nxt = text.find("<", m.end(), t.end)
-            tag = text[m.start() : t.end if nxt < 0 else nxt] + ">"
-            name = m.group(1).translate(_ASCII_LOWER)
-            if name not in MENDABLE_TAGS:
-                end = _BROWSER_NAME_END.search(tag, 1)
-                name = tag[1 : end.start() if end else len(tag)].translate(_ASCII_LOWER)
-            entry = tag_entry(tag, name, 0, len(tag))
-            if entry is not None:
-                counts[entry] += 1
     return counts
