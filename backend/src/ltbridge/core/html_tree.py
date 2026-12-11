@@ -528,9 +528,11 @@ def swallow_counts(text: str) -> Counter[str]:
 #: of these names when it mends the markup (``<tr>`` for ``<tr">``, a ``<td`` with no ``>``
 #: closed as ``<td>``), except in a text that holds such a container. No name of :data:`SWALLOW_TAGS`, and no element
 #: that a browser does not show as text (``svg``, ``math``, ``select``, ``details``, ...).
+#: No ``table``: with a table in scope the parser ignores an end tag such as ``</div>``, so
+#: the text after an added ``<table>`` moves into an open element that can hide it.
 MENDABLE_TAGS: frozenset[str] = frozenset(
     {
-        *("table", "thead", "tbody", "tfoot", "tr", "th", "td", "caption"),
+        *("thead", "tbody", "tfoot", "tr", "th", "td", "caption"),
         *("p", "div", "span", "ul", "ol", "li", "dl", "dt", "dd"),
         *("h1", "h2", "h3", "h4", "h5", "h6"),
         *("b", "i", "u", "s", "em", "strong", "small", "sub", "sup", "a", "font"),
