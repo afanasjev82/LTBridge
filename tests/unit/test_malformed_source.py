@@ -259,6 +259,62 @@ def test_hidden_text_attack_on_a_malformed_source_fails(
     assert check_structure(source, answer, HTML_ONLY, joined=joined) == (CHECK_TAGS,)
 
 
+#: ``(id, source, answer)``: an added start tag of a ``MENDABLE_TAGS`` name carries an
+#: attribute that hides text or holds it (review F2).
+ADDED_ATTRIBUTES = [
+    ("span_hidden", '<p">w1 w2 w3</p>', "<p>w1 <span hidden>w2 w3</p>"),
+    (
+        "div_display_none",
+        '<p">w1</p><p>w2</p>',
+        '<p>w1</p><div style="display:none"><p>w2</p>',
+    ),
+    ("b_title", '<p">w1 w2</p>', '<p>w1 <b title="w2"></b></p>'),
+    ("table_font_size", MALFORMED, MENDED.replace("<b>", '<span style="font-size:0"><b>', 1)),
+    ("p_hidden_and_bare_p", '<p">w1</p><p>w2</p>', "<p>w1</p><p hidden>w2</p><p></p>"),
+    (
+        "stray_attribute_changed",
+        "<p>a <b class='x'<i>w1</i></p>",
+        "<p>a <b hidden><i>w1</i></b></p>",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [a[1:] for a in ADDED_ATTRIBUTES],
+    ids=[a[0] for a in ADDED_ATTRIBUTES],
+)
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY, NO_TAGS])
+def test_added_tag_with_an_attribute_fails(
+    source: str, answer: str, joined: bool, rules: CheckRules
+) -> None:
+    """An added start tag (above the source count of its name) may carry no attribute, except
+    the attribute text of a source stray or bad tag that it mends.
+
+    MUTATION: ``_added_attributes_fail`` returns False -> observed red (all 36 here)."""
+    assert html_tree.is_malformed(source)
+    assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [
+        ('<p">w1 w2</p>', "<p>w1 <b>w2</b></p>"),  # a bare added tag
+        ("<p>a <b class='x'<i>w1</i></p>", "<p>a <b class='x'><i>w1</i></b></p>"),  # a mended stray
+        ('<p">a <i" class="k">b</i> c</p>', '<p>a <i class="k">b</i> c</p>'),  # a mended bad tag
+        ('<p">w1 <a title="Hello">w2</a></p>', '<p>w1 <a title="Privet">w2</a></p>'),
+        ('<p">w1 <a title="Hello">w2</a></p>', '<p>w1 <a title="Privet">w2</a> <a>w3</a></p>'),
+    ],
+)
+def test_mend_with_the_source_attributes_passes(source: str, answer: str) -> None:
+    """MUTATION: no stray tail pays an attribute -> observed red (8: the mended stray here, the
+    mended table, ``check_answer``, the runner and one small mend). MUTATION: a translated
+    attribute pays nothing -> observed red (the two ``title`` cases here)."""
+    for rules in (HTML_RULES, HTML_ONLY):
+        assert check_structure(source, answer, rules) == ()
+
+
 # --- a well-formed source: old and new agree --------------------------------------------------
 
 WELL = (

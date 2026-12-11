@@ -7,6 +7,7 @@ structure and markup checks, for the joined answer of a whole request (the join 
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -235,7 +236,8 @@ def _mended_tags_fail(source: str, answer: str) -> bool:
     """Rule T for a malformed source (:func:`~ltbridge.core.html_tree.is_malformed`), by mended
     name (:func:`~ltbridge.core.html_tree.mended_tag_counts`): True when the answer holds fewer
     start or end tags of some name than the source, more start tags of a name outside
-    :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`, or more bad tags of some browser name."""
+    :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`, more bad tags of some browser name, or an
+    added start tag with an attribute that it does not mend (:func:`_added_attributes_fail`)."""
     answer_starts, answer_ends, answer_bad = html_tree.mended_tag_counts(answer)
     source_starts, source_ends, source_bad = html_tree.mended_tag_counts(source)
     return (
@@ -246,7 +248,40 @@ def _mended_tags_fail(source: str, answer: str) -> bool:
         )
         or any(answer_ends[name] < n for name, n in source_ends.items())
         or any(n > source_bad[key] for key, n in answer_bad.items())
+        or _added_attributes_fail(source, answer)
     )
+
+
+def _added_attributes_fail(source: str, answer: str) -> bool:
+    """True when an added start tag of a malformed source's answer carries attribute text that
+    its source does not give it (``<span hidden>``, ``<b title="text">``).
+
+    Per mended name (:func:`~ltbridge.core.html_tree.start_tag_attributes`), the answer's
+    attribute texts that are not ``""`` and that no source start tag holds as is must each be
+    paid: by the attribute text of a source stray of that name that holds it
+    (:func:`~ltbridge.core.html_tree.stray_tag_tails`; ``<td class="x"`` closed as
+    ``<td class="x">``), or by a source start tag of that name whose attribute text the answer
+    does not keep (an attribute value that the engine translated). So a start tag above the
+    source count has no attribute other than one that it mends."""
+    answer_attrs = html_tree.start_tag_attributes(answer)
+    source_attrs = html_tree.start_tag_attributes(source)
+    tails = html_tree.stray_tag_tails(source)
+    for name, attrs in answer_attrs.items():
+        kept = source_attrs.get(name, Counter())
+        changed = sum((kept - attrs).values())
+        pool = list(tails.get(name, ()))
+        unpaid = 0
+        for attr in (attrs - kept).elements():
+            if not attr:
+                continue
+            hit = next((i for i, tail in enumerate(pool) if attr in tail), None)
+            if hit is None:
+                unpaid += 1
+            else:
+                del pool[hit]
+        if unpaid > changed:
+            return True
+    return False
 
 
 def hidden_at_join(parts: Sequence[str], joined: str) -> bool:
