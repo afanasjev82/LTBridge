@@ -189,6 +189,11 @@ async def test_after_the_limit_the_stream_of_today_starts(
 
 
 async def test_disconnect_cancels_the_work() -> None:
+    """MUTATION: do not cancel the work on a disconnect (``await _stop(task)`` -> ``pass``)
+    -> observed red (this test,
+    ``test_a_receive_that_raises_cancels_the_work_and_logs_a_warning`` and the route test
+    ``test_disconnect_during_an_asked_wait_cancels_the_engine_call``).
+    """
     receive = FakeReceive(disconnect_after=0.1)
     builder = Builder()
     cancelled = asyncio.Event()
@@ -268,6 +273,9 @@ async def test_a_message_that_is_not_a_disconnect_does_not_cancel() -> None:
 
 
 async def test_result_and_disconnect_together_serve_the_result() -> None:
+    """MUTATION: test the watcher before the work (``if task in done:`` -> ``if task in
+    done and watcher not in done:``) -> observed red (this test only).
+    """
     go = asyncio.Event()
     receive = FakeReceive(disconnect=go)
     builder = Builder()
@@ -393,6 +401,9 @@ async def test_a_receive_that_never_blocks_does_not_stop_the_loop() -> None:
 async def test_a_builder_that_raises_does_not_lose_the_answer(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """MUTATION: remove the try/except around the builder in ``_stats_response`` (``built =
+    headers(failed)`` alone) -> observed red (this test only).
+    """
     caplog.set_level(logging.DEBUG)
     receive = FakeReceive()
     builder = Builder(raises=RuntimeError("synthetic builder failure"))
