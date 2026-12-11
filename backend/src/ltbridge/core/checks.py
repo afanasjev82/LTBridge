@@ -187,9 +187,10 @@ def check_structure(
     the source, and the answer may hold fewer ``"</"`` markers than the source (the mend of
     ``and</or``) but not more; every other marker (``-->``, ``</script``, ...) is compared both
     ways, because a dropped closer hides the text after its opener. Proof C (without
-    ``structure``) counts the entries by mended name too (:func:`_mended_attrs_fail`): no entry
-    of the source may be missing in the answer, and an added entry must be the entry of a
-    source stray that the answer closed. A source that is not malformed is checked as above.
+    ``structure``) counts the entries by mended name too (:func:`_mended_attrs_fail`) and is
+    one-sided: no entry of the source may be missing in the answer. An answer entry that the
+    source does not give is attribute text that the source does not hold, so rule T fails it
+    with and without ``structure``. A source that is not malformed is checked as above.
     Known limit:
     an answer that moves text into a comment, a script or a text attribute and keeps every count
     is not seen by these rules; only the empty and short checks on visible text apply to it.
@@ -282,16 +283,22 @@ def _mended_tags_fail(source: str, answer: str) -> bool:
 def _mended_attrs_fail(source: str, answer: str) -> bool:
     """Proof C for a malformed source (:func:`~ltbridge.core.html_tree.is_malformed`): True
     when an entry of the source (:func:`~ltbridge.core.html_attrs.protected_attrs` by mended
-    name, so ``<i" class="k">`` and ``<i class="k">`` give one entry) is missing in the answer,
-    or when the answer holds an entry above the source count that no stray of the source gives
-    (:func:`~ltbridge.core.html_attrs.stray_entries`: ``<td x='1'`` closed as ``<td x='1'>``).
-    The names are a function of the browser name, so an answer that passes the two-sided
-    comparison of a well-formed source passes here too."""
+    name, so ``<i" class="k">`` and ``<i class="k">`` give one entry) is missing in the answer:
+    a dropped ``href``, a dropped or emptied text attribute, an attribute moved to another tag.
+
+    This is the one-sided half of proof C. The other half (no answer entry that the source does
+    not give) has one owner, rule T (:func:`_mended_tags_fail`), which runs first: an answer
+    start tag may hold only attribute text that a source start tag or a source stray tail of its
+    mended name holds (:func:`_new_attributes_fail`); and the marker rule of
+    :func:`check_structure` lets no answer hold more ``<script`` or ``<style`` markers than the
+    source (:func:`~ltbridge.core.html_tree.swallow_counts`). An entry is a function of the mended name
+    and the attribute text, and each ``script`` or ``style`` start tag has one entry, so an
+    answer that passes rule T and this half holds no entry that the source and its strays do
+    not give. The names are a function of the browser name, so an answer that passes the
+    two-sided comparison of a well-formed source passes here too."""
     source_entries = html_attrs.protected_attrs(source, mended=True)
     answer_entries = html_attrs.protected_attrs(answer, mended=True)
-    if source_entries - answer_entries:
-        return True
-    return bool((answer_entries - source_entries) - html_attrs.stray_entries(source))
+    return bool(source_entries - answer_entries)
 
 
 def _new_attributes_fail(source: str, answer: str) -> bool:
