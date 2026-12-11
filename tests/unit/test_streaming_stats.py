@@ -291,3 +291,44 @@ async def test_a_builder_that_raises_does_not_lose_the_answer(
     ]
     assert len(records) == 1
     assert "RuntimeError" in records[0].getMessage()
+
+
+def test_a_watcher_started_after_the_body_read_keeps_the_body() -> None:
+    """The order that Task 5 must use: read the body, then call the function.
+
+    A Litestar route reads a body of 100,000 bytes with ``request.body()``,
+    then gives ``request.receive`` to ``respond_with_stats``. The work sees the
+    full body, the answer is served with the statistics header, and the
+    watcher gets no message that holds body bytes.
+    """
+    from litestar import Litestar, Request, post
+    from litestar.testing import TestClient
+
+    seen_by_watcher: list[tuple[str, int]] = []
+    payload = b"a" * 100_000
+
+    @post("/t")
+    async def route(request: Request[Any, Any, Any]) -> Response[Any] | Stream:
+        body = await request.body()
+        raw_receive = request.receive
+
+        async def recording_receive() -> Any:
+            message = await raw_receive()
+            seen_by_watcher.append((message["type"], len(message.get("body", b""))))
+            return message
+
+        async def work() -> dict[str, Any]:
+            await asyncio.sleep(0.05)
+            return {"translatedText": str(len(body))}
+
+        return await respond_with_stats(
+            work(), _FALLBACK, headers=Builder(), receive=recording_receive
+        )
+
+    app = Litestar(route_handlers=[route])
+    with TestClient(app=app) as client:
+        resp = client.post("/t", content=payload)
+    assert resp.status_code == 200
+    assert resp.json() == {"translatedText": str(len(payload))}
+    assert resp.headers["X-Translate-Stats"] == "1"
+    assert all(size == 0 for _kind, size in seen_by_watcher)
