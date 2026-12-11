@@ -49,7 +49,8 @@ class CheckRules:
     or, when ``structure`` is False, change a start tag with its protected attributes (proof
     C, :func:`~ltbridge.core.html_attrs.protected_attrs`), no
     stray markup may be added even where ``markup`` is False, and the empty and short
-    checks count visible text only. Known limit:
+    checks count visible text only. For a malformed source an answer that mends the markup
+    passes (see :func:`check_structure`). Known limit:
     an answer that moves text into a comment, a script or a text attribute and keeps every count
     is not seen by these rules; only the empty and short checks on visible text apply to it.
     """
@@ -171,7 +172,16 @@ def check_structure(
     passes. With ``joined`` (the join guard) the marker rule is one-sided: it fails only when
     the answer holds more of some marker than the source. Every sent unit was already compared
     both ways; at the join only a marker that the concatenation formed can hide text, and a
-    marker that a text-run repair escaped (``-->`` back as ``--&gt;``) is no risk. Known limit:
+    marker that a text-run repair escaped (``-->`` back as ``--&gt;``) is no risk.
+
+    With ``html`` and a malformed source (:func:`~ltbridge.core.html_tree.is_malformed`: stray
+    markup, a tag such as ``<tr">`` whose browser name is not its tokenizer name, or a ``</`` in
+    text), an answer that mends the markup passes: the tags are counted by mended name
+    (:func:`~ltbridge.core.html_tree.mended_tag_counts`, ``<tr>`` pays for ``<tr">``), the answer
+    may hold more start tags only of names in :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`
+    and fewer start or end tags of no name, it may not hold more bad tags of a browser name than
+    the source, and the marker rule is one-sided as with ``joined``. A source that is not
+    malformed is checked as above. Known limit:
     an answer that moves text into a comment, a script or a text attribute and keeps every count
     is not seen by these rules; only the empty and short checks on visible text apply to it.
     """
@@ -190,7 +200,10 @@ def check_structure(
         tags = any(answer_counts[name] < n for name, n in source_counts.items())
     if (rules.markup or rules.html) and not tags:
         tags = html_tree.stray_markup_count(answer) > html_tree.stray_markup_count(source)
-    if rules.html and not tags:
+    malformed = rules.html and html_tree.is_malformed(source)
+    if rules.html and not tags and malformed:
+        tags = _mended_tags_fail(source, answer)
+    elif rules.html and not tags:
         answer_starts, answer_ends = html_tree.tag_counts(answer)
         source_starts, source_ends = html_tree.tag_counts(source)
         tags = answer_starts != source_starts or any(
@@ -201,13 +214,31 @@ def check_structure(
     if rules.html and not tags:
         answer_markers = html_tree.swallow_counts(answer)
         source_markers = html_tree.swallow_counts(source)
-        if joined:
+        if joined or malformed:
             tags = any(n > source_markers[key] for key, n in answer_markers.items())
         else:
             tags = answer_markers != source_markers
     if tags:
         failed.append(CHECK_TAGS)
     return tuple(failed)
+
+
+def _mended_tags_fail(source: str, answer: str) -> bool:
+    """Rule T for a malformed source (:func:`~ltbridge.core.html_tree.is_malformed`), by mended
+    name (:func:`~ltbridge.core.html_tree.mended_tag_counts`): True when the answer holds fewer
+    start or end tags of some name than the source, more start tags of a name outside
+    :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`, or more bad tags of some browser name."""
+    answer_starts, answer_ends, answer_bad = html_tree.mended_tag_counts(answer)
+    source_starts, source_ends, source_bad = html_tree.mended_tag_counts(source)
+    return (
+        any(answer_starts[name] < n for name, n in source_starts.items())
+        or any(
+            n > source_starts[name] and name not in html_tree.MENDABLE_TAGS
+            for name, n in answer_starts.items()
+        )
+        or any(answer_ends[name] < n for name, n in source_ends.items())
+        or any(n > source_bad[key] for key, n in answer_bad.items())
+    )
 
 
 def hidden_at_join(parts: Sequence[str], joined: str) -> bool:
