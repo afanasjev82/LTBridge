@@ -180,7 +180,9 @@ def check_structure(
     (:func:`~ltbridge.core.html_tree.mended_tag_counts`, ``<tr>`` pays for ``<tr">``), the answer
     may hold more start tags only of names in :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`
     and fewer start or end tags of no name, it may not hold more bad tags of a browser name than
-    the source, and the marker rule is one-sided as with ``joined``. A source that is not
+    the source, and the answer may hold fewer ``"</"`` markers than the source (the mend of
+    ``and</or``) but not more; every other marker (``-->``, ``</script``, ...) is compared both
+    ways, because a dropped closer hides the text after its opener. A source that is not
     malformed is checked as above. Known limit:
     an answer that moves text into a comment, a script or a text attribute and keeps every count
     is not seen by these rules; only the empty and short checks on visible text apply to it.
@@ -214,8 +216,14 @@ def check_structure(
     if rules.html and not tags:
         answer_markers = html_tree.swallow_counts(answer)
         source_markers = html_tree.swallow_counts(source)
-        if joined or malformed:
+        if joined:
             tags = any(n > source_markers[key] for key, n in answer_markers.items())
+        elif malformed:
+            tags = answer_markers["</"] > source_markers["</"] or any(
+                answer_markers[key] != source_markers[key]
+                for key in answer_markers.keys() | source_markers.keys()
+                if key != "</"
+            )
         else:
             tags = answer_markers != source_markers
     if tags:
