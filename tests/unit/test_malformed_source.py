@@ -380,19 +380,103 @@ def test_added_tag_with_an_attribute_fails(
 @pytest.mark.parametrize(
     ("source", "answer"),
     [
-        ('<p">w1 w2</p>', "<p>w1 <b>w2</b></p>"),  # a bare added tag
         ("<p>a <b class='x'<i>w1</i></p>", "<p>a <b class='x'><i>w1</i></b></p>"),  # a mended stray
         ('<p">a <i" class="k">b</i> c</p>', '<p>a <i class="k">b</i> c</p>'),  # a mended bad tag
         ('<p">w1 <a title="Hello">w2</a></p>', '<p>w1 <a title="Privet">w2</a></p>'),
-        ('<p">w1 <a title="Hello">w2</a></p>', '<p>w1 <a title="Privet">w2</a> <a>w3</a></p>'),
     ],
 )
 def test_mend_with_the_source_attributes_passes(source: str, answer: str) -> None:
     """MUTATION: no stray tail pays an attribute -> observed red (8: the mended stray here, the
-    mended table, ``check_answer``, the runner and one small mend). MUTATION: a translated
-    attribute pays nothing -> observed red (the two ``title`` cases here)."""
+    mended table, ``check_answer``, the runner and one small mend).
+
+    Round 2: the cases "a bare added tag" (``<p">w1 w2</p>`` -> ``<p>w1 <b>w2</b></p>``) and "a
+    translated title plus a bare added ``<a>``" moved to :data:`ADDED_WITH_NO_STRAY`: an added
+    start tag that closes no unterminated source tag of its name now fails."""
     for rules in (HTML_RULES, HTML_ONLY):
         assert check_structure(source, answer, rules) == ()
+
+
+# --- an added start tag only closes an unterminated source tag (round 2) ----------------------
+
+#: ``(id, source, answer)``: the answer adds a start tag of a ``MENDABLE_TAGS`` name that closes
+#: no unterminated source tag of that name (re-check R1, and the count rule).
+ADDED_WITH_NO_STRAY = [
+    (
+        "r1_span_hidden",
+        '<p">w1 <span title="t">w2</span> w3</p>',
+        "<p>w1 <span>w2</span> <span hidden>w3</span></p>",
+    ),
+    (
+        "r1_a_display_none",
+        '<p">w1 <a href="x">w2</a> w3 w4</p>',
+        '<p>w1 <a>w2</a> <a style="display:none">w3 w4</a></p>',
+    ),
+    ("bare_b", '<p">w1 w2</p>', "<p>w1 <b>w2</b></p>"),
+    ("bare_div", '<p">w1</p><p>w2</p>', "<p>w1</p><div><p>w2</p></div>"),
+    ("bare_td", '<p">w1 w2</p>', "<p>w1 <td>w2</td></p>"),
+    (
+        "translated_title_and_bare_a",
+        '<p">w1 <a title="Hello">w2</a></p>',
+        '<p>w1 <a title="Privet">w2</a> <a>w3</a></p>',
+    ),
+    ("two_td_for_one_stray", '<p">w1 <td<b>w2</b> w3</p>', "<p>w1 <td><b>w2</b> <td>w3</p>"),
+    (
+        "stray_of_other_name",
+        "<p>w1 <b class='x'<i>w2</i> w3</p>",
+        "<p>w1 <b class='x'><i>w2</i> <span>w3</span></b></p>",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [a[1:] for a in ADDED_WITH_NO_STRAY],
+    ids=[a[0] for a in ADDED_WITH_NO_STRAY],
+)
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY, NO_TAGS])
+def test_added_tag_that_closes_no_stray_fails(
+    source: str, answer: str, joined: bool, rules: CheckRules
+) -> None:
+    """Per mended name, the answer may hold more start tags than the source only up to the
+    unterminated source tags of that name that the answer closed (source strays minus answer
+    strays).
+
+    MUTATION: no stray budget for an added start tag (round 1 count rule) -> observed red (all
+    48 here)."""
+    assert html_tree.is_malformed(source)
+    assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [
+        # Closes one of two unterminated td and keeps the other.
+        (
+            '<p">w1 <td class="a"<b>w2</b> w3 <td class="b"<i>w4</i></p>',
+            '<p>w1 <td class="a"><b>w2</b> w3 <td class="b"<i>w4</i></p>',
+        ),
+        # Closes two of two.
+        (
+            "<p>w1 <td<b>w2</b> w3 <td<i>w4</i></p>",
+            "<p>w1 <td><b>w2</b> w3 <td><i>w4</i></p>",
+        ),
+        # Re-check control C2.
+        ('<p>w1 <td class="x"<b>w2</b></p>', '<p>w1 <td class="x"><b>w2</b></p>'),
+        # Re-check control C1.
+        ('<p">w1 w2</p>', "<p>w1 w2</p>"),
+    ],
+)
+@pytest.mark.parametrize("joined", [False, True])
+def test_added_tag_that_closes_a_stray_passes(source: str, answer: str, joined: bool) -> None:
+    for rules in (HTML_RULES, HTML_ONLY):
+        assert check_structure(source, answer, rules, joined=joined) == ()
+
+
+def test_tagless_end_opener_mend_passes() -> None:
+    """Re-check control C3, with the rules of a text with no tag."""
+    for joined in (False, True):
+        assert check_structure("w1 and</or w2 w3", "w1 and/or w2 w3", NO_TAGS, joined=joined) == ()
 
 
 # --- a well-formed source: old and new agree --------------------------------------------------
