@@ -34,6 +34,8 @@ async def route(request: Request[Any, Any, Any]) -> Response[Any] | Stream:
     body = await request.body()
     tag = request.query_params.get("tag", "?")
     sleep_s = float(request.query_params.get("sleep", "0.1"))
+    # A module global, set for each request: safe only for serial requests. The tests send
+    # their requests one after the other; two requests at the same time would share one limit.
     streaming.STATS_GRACE_PERIOD_S = float(request.query_params.get("limit", "360"))
     raw = request.receive
     _event(tag, "body-read")

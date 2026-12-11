@@ -90,7 +90,7 @@ failed attempts.
 A request that does not ask gets the response of today. After 1 second with no result, the
 server starts a streamed response and sends spaces to keep the connection open.
 
-A request that asks gets no streamed response. The server waits up to 360 seconds for the
+A request that asks gets no streamed response in the first 360 seconds. The server waits up to 360 seconds for the
 result, and then sends one complete response with the statistics headers. During this wait the
 client gets no byte. The read timeout of the client must therefore be longer than 360 seconds.
 
