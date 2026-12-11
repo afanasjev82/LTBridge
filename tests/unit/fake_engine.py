@@ -266,6 +266,8 @@ async def post_translate(
     response_headers: dict[str, str] | None = None,
     disconnect_after_s: float | None = None,
     model: str = "m",
+    header_lines: list[tuple[str, str]] | None = None,
+    body_delay_s: float = 0.0,
 ) -> tuple[int, bool, list[bytes]]:
     """POST ``/translate`` through ``create_router`` as raw ASGI, ``engine`` as the upstream.
 
@@ -277,6 +279,9 @@ async def post_translate(
     ``headers`` are appended to the request scope. ``response_headers``, when given, is filled
     with the response's header names in lower case. With ``disconnect_after_s`` the client
     reports a disconnect after that many seconds. ``model`` is the model of the ``LLMClient``.
+    ``header_lines``, when given, receives each raw response header line (name in lower case,
+    value) in wire order, so a name sent twice shows twice. With ``body_delay_s`` the request
+    body arrives that many seconds after the handler first reads it.
     """
     app, _llm = translate_app(config, engine, observer=observer, model=model)
     return await post_app(
@@ -286,6 +291,8 @@ async def post_translate(
         headers=headers,
         response_headers=response_headers,
         disconnect_after_s=disconnect_after_s,
+        header_lines=header_lines,
+        body_delay_s=body_delay_s,
     )
 
 
@@ -297,6 +304,8 @@ async def post_app(
     headers: Sequence[tuple[bytes, bytes]] = (),
     response_headers: dict[str, str] | None = None,
     disconnect_after_s: float | None = None,
+    header_lines: list[tuple[str, str]] | None = None,
+    body_delay_s: float = 0.0,
 ) -> tuple[int, bool, list[bytes]]:
     """POST ``/translate`` to ``app`` as raw ASGI; see :func:`post_translate`."""
     raw = json.dumps(payload).encode()
@@ -329,6 +338,8 @@ async def post_app(
         nonlocal delivered
         if not delivered:
             delivered = True
+            if body_delay_s > 0:
+                await asyncio.sleep(body_delay_s)
             return {"type": "http.request", "body": raw, "more_body": False}
         # Litestar's Stream listens for a disconnect until the response is out; a real
         # server reports one only after the last body message, or when the client leaves.
@@ -343,6 +354,11 @@ async def post_app(
             for name, value in message.get("headers", []):
                 response_headers[bytes(name).decode("latin-1").lower()] = bytes(value).decode(
                     "latin-1"
+                )
+        if message["type"] == "http.response.start" and header_lines is not None:
+            for name, value in message.get("headers", []):
+                header_lines.append(
+                    (bytes(name).decode("latin-1").lower(), bytes(value).decode("latin-1"))
                 )
         if message["type"] != "http.response.body":
             return

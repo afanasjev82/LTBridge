@@ -126,7 +126,9 @@ async def test_asked_slow_text_is_one_response(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(streaming, "GRACE_PERIOD_S", 0.05)
 
     def engine() -> FakeEngine:
-        return FakeEngine(reply=lambda unit, payload: Reply(delay_s=0.3))
+        return FakeEngine(
+            reply=lambda unit, payload: Reply(delay_s=0.3, prompt_tokens=11, completion_tokens=7)
+        )
 
     h: dict[str, str] = {}
     status, streamed, chunks = await post_translate(
@@ -138,7 +140,17 @@ async def test_asked_slow_text_is_one_response(monkeypatch: pytest.MonkeyPatch) 
     assert plain_streamed is True
     assert not b"".join(chunks).startswith(b" ")
     assert _body(chunks) == _body(plain)
-    assert stats(h)["x-translate-stats"] == "1"
+    got = stats(h)
+    assert _DIGITS.fullmatch(got.pop("x-translate-time-ms"))
+    assert got == {
+        "x-translate-stats": "1",
+        "x-translate-model": "m",
+        "x-translate-calls": "1",
+        "x-translate-units": "0",
+        "x-translate-repairs": "0",
+        "x-translate-tokens-in": "11",
+        "x-translate-tokens-out": "7",
+    }
 
 
 async def test_asked_cut_text_with_a_repair() -> None:
@@ -324,6 +336,55 @@ async def test_a_request_that_did_not_ask_never_takes_the_asked_branch(
     assert calls == [1]
 
 
+@pytest.mark.parametrize("case", ["fast", "cut_with_repair", "same_language", "late_failure"])
+async def test_each_statistics_name_is_on_the_wire_one_time(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Global Constraint: each ``X-Translate-*`` name is in a response at most one time (Medusa
+    reads two equal lines as ``1, 1`` and drops all worker statistics). ``header_lines`` holds
+    each raw header line, so a name sent twice shows twice.
+
+    MUTATION: add a second ``X-Translate-Stats`` line to the response of ``_stats_response``
+    (``headers=[*built.items(), ("x-translate-stats", "1")]``) -> observed red (the
+    ``fast``, ``cut_with_repair`` and ``late_failure`` cases).
+    """
+    monkeypatch.setattr(streaming, "GRACE_PERIOD_S", 0.05)
+    payload: dict[str, Any] = _SHORT
+    engine = FakeEngine()
+    if case == "cut_with_repair":
+        engine = _cutting_engine(reply=_drop_once())
+        payload = {"q": _long_text(), "source": "en", "target": "ru"}
+    elif case == "same_language":
+        payload = {"q": "Short text.", "source": "en", "target": "en"}
+    elif case == "late_failure":
+        engine = FakeEngine(reply=lambda unit, p: Reply(delay_s=0.3, status=502))
+    lines: list[tuple[str, str]] = []
+    status, streamed, _chunks = await post_translate(
+        _config(), engine, payload, headers=ASK, header_lines=lines
+    )
+    assert status == 200 and not streamed
+    names = [name for name, _value in lines if name.startswith("x-translate-")]
+    assert "x-translate-stats" in names and "x-translate-time-ms" in names
+    assert len(names) == len(set(names)), names
+    if case == "cut_with_repair":
+        assert dict(lines)["x-translate-repairs"] == "1"
+
+
+async def test_time_starts_at_the_first_statement_of_the_handler() -> None:
+    """Design 13.7: ``X-Translate-Time-Ms`` counts from the first statement of the handler,
+    so the time to read a body that arrives 0.3 s late is in it.
+
+    MUTATION: start the clock after ``_parse_translate_payload`` (move ``started =
+    time.monotonic()`` below the parse) -> observed red (this test only).
+    """
+    h: dict[str, str] = {}
+    status, _streamed, _chunks = await post_translate(
+        _config(), FakeEngine(), _SHORT, headers=ASK, response_headers=h, body_delay_s=0.3
+    )
+    assert status == 200
+    assert int(stats(h)["x-translate-time-ms"]) >= 300
+
+
 async def test_not_asked_with_the_split_off_calls_translate_as_v0_3_0() -> None:
     """B: with the split off, a request that did not ask calls ``llm_client.translate()``
     as v0.3.0 did; only an asked request calls ``complete()``. A subclass whose
@@ -444,6 +505,11 @@ async def test_disconnect_during_an_asked_wait_cancels_the_engine_call() -> None
 
 
 async def test_no_header_holds_request_text() -> None:
+    """MUTATION: put a slice of ``q`` in the model value (``model=(llm_client.model or "") +
+    q[:6]`` in the split-on branch of ``headers_for``) -> observed red (this test,
+    ``test_asked_fast_text``, ``test_asked_slow_text_is_one_response``, both
+    ``test_model_name_is_made_safe`` cases and ``test_model_is_read_for_each_request``).
+    """
     token = "ZXQJVK"
     q = _long_text(word=token)
     assert q.count(token) >= 50
