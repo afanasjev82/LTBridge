@@ -182,7 +182,8 @@ def check_structure(
     hold no key other than ``"</"`` (no comment, CDATA, ``<!``, ``<?``, script, style,
     textarea, title or other swallow marker in any position) and whose unterminated start tags
     are all directly followed by ``</`` or by the end of the text (``<td</td>``, no character
-    between the name and the ``</``)), an answer that mends the markup passes: the tags are counted by mended name
+    between the name and the ``</``)), an answer that mends the markup passes: the tags are
+    counted by mended name
     (:func:`~ltbridge.core.html_tree.mended_tag_counts`, ``<tr>`` pays for ``<tr">``), the answer
     may hold more start tags only of names in :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`,
     each added one the bare mend of an unterminated source tag of its name
@@ -262,7 +263,7 @@ def _mended_tags_fail(source: str, answer: str) -> bool:
     :data:`~ltbridge.core.html_tree.MENDABLE_TAGS` (of any name when the source or the answer
     holds a container of :data:`~ltbridge.core.html_tree.NO_ADDED_TAG_CONTAINERS`), more start
     tags of a name than the source holds plus the unterminated source tags of that name that
-    the answer closed (:func:`~ltbridge.core.html_tree.stray_tag_tails`: source strays minus
+    the answer closed (:func:`~ltbridge.core.html_tree.stray_tag_counts`: source strays minus
     answer strays; an added start tag is only the mend of such a tag), more bad
     tags of some browser name, or attribute text that the source does not hold
     (:func:`_new_attributes_fail`)."""
@@ -271,11 +272,11 @@ def _mended_tags_fail(source: str, answer: str) -> bool:
     no_added = html_tree.holds_no_added_tag_container(
         source
     ) or html_tree.holds_no_added_tag_container(answer)
-    source_strays = html_tree.stray_tag_tails(source)
-    answer_strays = html_tree.stray_tag_tails(answer)
+    source_strays = html_tree.stray_tag_counts(source)
+    answer_strays = html_tree.stray_tag_counts(answer)
 
     def closed_strays(name: str) -> int:
-        return len(source_strays.get(name, ())) - len(answer_strays.get(name, ()))
+        return source_strays[name] - answer_strays[name]
 
     return (
         any(answer_starts[name] < n for name, n in source_starts.items())

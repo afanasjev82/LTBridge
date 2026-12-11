@@ -144,7 +144,6 @@ SIMPLE_MALFORMED = [
 def test_simple_malformed_text_is_mendable(text: str) -> None:
     assert is_malformed(text)
     assert set(html_tree.swallow_counts(text)) <= {"</"}
-    assert all(tail == "" for tails in html_tree.stray_tag_tails(text).values() for tail in tails)
     assert html_tree.is_mendable(text)
 
 
@@ -174,7 +173,7 @@ def test_bare_stray_not_before_an_end_tag_is_not_mendable(text: str) -> None:
     token instead of the end of the text -> observed red (5: the strays before a start tag)."""
     assert is_malformed(text)
     assert set(html_tree.swallow_counts(text)) <= {"</"}
-    assert all(tail == "" for tails in html_tree.stray_tag_tails(text).values() for tail in tails)
+    assert html_tree.stray_tag_counts(text)
     assert not html_tree.is_mendable(text)
 
 
@@ -193,11 +192,27 @@ NON_BARE_STRAY = [
 
 @pytest.mark.parametrize("text", NON_BARE_STRAY)
 def test_malformed_text_with_a_non_bare_stray_is_not_mendable(text: str) -> None:
-    """MUTATION: ``is_mendable`` does not check the stray tails -> observed red (all here)."""
+    """MUTATION: ``is_mendable`` does not check the stray followers -> observed red (all here)."""
     assert is_malformed(text)
     assert set(html_tree.swallow_counts(text)) <= {"</"}
-    assert any(tail for tails in html_tree.stray_tag_tails(text).values() for tail in tails)
+    assert html_tree.stray_tag_counts(text)
     assert not html_tree.is_mendable(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("<p>w1 <b>w2</b></p>", {}),
+        ("a < b and <3", {}),
+        ('<td class="x"<b>w1</b>', {"td": 1}),
+        ("<TD</td> w1 <td<b>w2</b> w3 <Span", {"td": 2, "span": 1}),
+        ('<p title="<td">w1</p>', {}),
+    ],
+)
+def test_stray_tag_counts(text: str, expected: dict[str, int]) -> None:
+    """The count per lower-cased name that ``_mended_tags_fail`` reads: strays in text tokens
+    only (not in an attribute value), each one counted once."""
+    assert html_tree.stray_tag_counts(text) == expected
 
 
 #: Markers that a browser or the tokenizer reads in a special way. Each one put into a simple
@@ -1222,7 +1237,7 @@ def test_stray_attribute_attack_fails(source: str, answer: str, rules: CheckRule
     """Each example fails in all 8 html rule sets, unjoined, joined and in ``check_answer``, as
     on v0.4.0: the source is not mendable.
 
-    MUTATION: ``is_mendable`` does not check the stray tails -> observed red (all here)."""
+    MUTATION: ``is_mendable`` does not check the stray followers -> observed red (all here)."""
     assert is_malformed(source)
     assert not html_tree.is_mendable(source)
     for joined in (False, True):
@@ -1299,7 +1314,7 @@ def test_non_bare_stray_gives_the_v040_result(joined: bool, rules: CheckRules) -
     v0.4.0 result, byte for byte: honest closes that keep the tail, bare closes, drops and
     added attributes.
 
-    MUTATION: ``is_mendable`` does not check the stray tails -> observed red (all 16 here)."""
+    MUTATION: ``is_mendable`` does not check the stray followers -> observed red (all 16 here)."""
     for source, answer in NON_BARE_CASES:
         assert is_malformed(source)
         assert not html_tree.is_mendable(source)
