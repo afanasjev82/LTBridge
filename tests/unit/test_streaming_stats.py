@@ -205,6 +205,44 @@ async def test_disconnect_cancels_the_work() -> None:
     assert receive.pending == 0
 
 
+async def test_a_receive_that_raises_cancels_the_work_and_logs_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Ruling 6: the watcher ends because ``receive()`` raised. The work is
+    cancelled, ``CancelledError`` is raised, and one WARNING names the class.
+
+    MUTATION: never call the ``logger.warning`` of the watcher branch
+    (``if isinstance(failure, Exception):`` -> ``if False:``) -> observed red
+    (this test only).
+    """
+    caplog.set_level(logging.DEBUG)
+    builder = Builder()
+    cancelled = asyncio.Event()
+
+    async def receive() -> dict[str, Any]:
+        await asyncio.sleep(0.05)
+        raise OSError("synthetic receive failure")
+
+    async def work() -> dict[str, Any]:
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return dict(_RESULT)
+
+    with pytest.raises(asyncio.CancelledError):
+        await respond_with_stats(work(), _FALLBACK, headers=builder, receive=receive)
+    assert cancelled.is_set()
+    assert builder.calls == []
+    records = [
+        r for r in caplog.records if r.name == _STREAMING_LOGGER and r.levelno == logging.WARNING
+    ]
+    assert len(records) == 1
+    assert "OSError" in records[0].getMessage()
+    assert "synthetic receive failure" not in records[0].getMessage()
+
+
 async def test_a_message_that_is_not_a_disconnect_does_not_cancel() -> None:
     """Granian gives one more empty ``http.request`` after the body is read.
 
@@ -299,12 +337,14 @@ def test_a_watcher_started_after_the_body_read_keeps_the_body() -> None:
     A Litestar route reads a body of 100,000 bytes with ``request.body()``,
     then gives ``request.receive`` to ``respond_with_stats``. The work sees the
     full body, the answer is served with the statistics header, and the
-    watcher gets no message that holds body bytes.
+    watcher did read ``receive`` while it waited. (The ``all(...)`` over the
+    watcher's messages was removed: no message reaches the watcher before the
+    work ends, so it was true for an empty list.)
     """
     from litestar import Litestar, Request, post
     from litestar.testing import TestClient
 
-    seen_by_watcher: list[tuple[str, int]] = []
+    watcher_calls: list[int] = []
     payload = b"a" * 100_000
 
     @post("/t")
@@ -313,9 +353,8 @@ def test_a_watcher_started_after_the_body_read_keeps_the_body() -> None:
         raw_receive = request.receive
 
         async def recording_receive() -> Any:
-            message = await raw_receive()
-            seen_by_watcher.append((message["type"], len(message.get("body", b""))))
-            return message
+            watcher_calls.append(1)
+            return await raw_receive()
 
         async def work() -> dict[str, Any]:
             await asyncio.sleep(0.05)
@@ -331,4 +370,4 @@ def test_a_watcher_started_after_the_body_read_keeps_the_body() -> None:
     assert resp.status_code == 200
     assert resp.json() == {"translatedText": str(len(payload))}
     assert resp.headers["X-Translate-Stats"] == "1"
-    assert all(size == 0 for _kind, size in seen_by_watcher)
+    assert len(watcher_calls) >= 1

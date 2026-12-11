@@ -135,6 +135,9 @@ router = create_router(config, llm_client,
                        observer=PrometheusTranslateObserver(my_registry))
 ```
 
+An embedder maps its own variable to `Config.stats_headers`. `ltbridge.core.stats_headers` holds the names for a component that adds its own header.
+See [Request statistics](#request-statistics).
+
 ## Loss-proof translation
 
 From v0.2.0 every `/translate` answer is checked before it is served. An engine
@@ -322,6 +325,45 @@ requests come last.
 - With `--html-script-texts` on, these strings can still change: a method name in
   quotes, the second argument of a tracking call, a format string with `%s` or
   `:name`, a key of a translation lookup, a font name, path data, a date format.
+
+## Request statistics
+
+From v0.4.0 a client can ask for the numbers of its `/translate` request. The client sends
+the request header `X-Translate-Stats: 1`. Only the exact value `1` asks; each other value,
+and no header, means "no". The JSON body does not change. A request that does not ask gets
+the response of v0.3.0, byte for byte.
+
+The numbers come as response headers on a `200` response (protocol version 1; the full text
+is [docs/stats-headers.md](docs/stats-headers.md)):
+
+| Header | Value |
+|---|---|
+| `X-Translate-Stats` | `1` (protocol version), in each statistics response |
+| `X-Translate-Time-Ms` | whole milliseconds from the start of the `/translate` handler to the response |
+| `X-Translate-Model` | the model name (characters outside `A-Z a-z 0-9 . _ : / @ + -` become `_`) |
+| `X-Translate-Calls` | translation calls to the engine (`0` when source and target are equal) |
+| `X-Translate-Units` | pieces that the text was cut into (`0` = not cut); split on only |
+| `X-Translate-Repairs` | pieces that failed a check and were cut again; split on only |
+| `X-Translate-Tokens-In` | sum of the prompt tokens that the engine counted |
+| `X-Translate-Tokens-Out` | sum of the output tokens that the engine counted |
+
+An absent header means "not known" or "does not apply", never zero. A run that failed after
+the 1 s grace gives the fallback body of today with `X-Translate-Stats` and
+`X-Translate-Time-Ms` only. A failure inside the 1 s grace gives the error of today, with no
+statistics header.
+
+Response headers go out before the body. Thus an asked request gets one complete response:
+LTBridge waits up to **360 seconds** for the result, with no heartbeat in that time. Set the
+read timeout of the client above 360 seconds. After 360 seconds LTBridge starts the heartbeat
+stream of today, and that response has no statistics header.
+
+If the client closes the connection during the wait, LTBridge cancels the engine calls and
+the handler raises `asyncio.CancelledError`. When LTBridge runs alone under Granian, each
+such closed connection writes one `ERROR` line with a traceback in the server log. An
+embedder that wraps the handler can record the case itself.
+
+The switch is `--stats-headers` / `--no-stats-headers` (`LTBRIDGE_STATS_HEADERS`, default on).
+With the switch off, LTBridge ignores the request header.
 
 ## CLI Options
 

@@ -12,7 +12,7 @@ import asyncio
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -238,6 +238,23 @@ async def run(
     return result, engine
 
 
+def translate_app(
+    config: Config,
+    engine: FakeEngine,
+    *,
+    observer: TranslateObserver | None = None,
+    model: str = "m",
+) -> tuple[Litestar, LLMClient]:
+    """A Litestar app of ``create_router`` over ``engine``, and the ``LLMClient`` it holds."""
+    llm = LLMClient(url=config.llm_url, model=model, http_client=cast(httpx.AsyncClient, engine))
+    app = Litestar(
+        route_handlers=[create_router(config, llm, observer=observer)],
+        exception_handlers=exception_handlers(),
+        logging_config=None,
+    )
+    return app, llm
+
+
 async def post_translate(
     config: Config,
     engine: FakeEngine,
@@ -245,6 +262,10 @@ async def post_translate(
     *,
     observer: TranslateObserver | None = None,
     disconnect_after_first_chunk: bool = False,
+    headers: Sequence[tuple[bytes, bytes]] = (),
+    response_headers: dict[str, str] | None = None,
+    disconnect_after_s: float | None = None,
+    model: str = "m",
 ) -> tuple[int, bool, list[bytes]]:
     """POST ``/translate`` through ``create_router`` as raw ASGI, ``engine`` as the upstream.
 
@@ -252,13 +273,32 @@ async def post_translate(
     announced ``more_body`` (the chunked path), ``chunks`` the non-empty body payloads in
     wire order. With ``disconnect_after_first_chunk`` the client reports a disconnect as soon
     as the first chunk of a streamed body is on the wire.
+
+    ``headers`` are appended to the request scope. ``response_headers``, when given, is filled
+    with the response's header names in lower case. With ``disconnect_after_s`` the client
+    reports a disconnect after that many seconds. ``model`` is the model of the ``LLMClient``.
     """
-    llm = LLMClient(url=config.llm_url, model="m", http_client=cast(httpx.AsyncClient, engine))
-    app = Litestar(
-        route_handlers=[create_router(config, llm, observer=observer)],
-        exception_handlers=exception_handlers(),
-        logging_config=None,
+    app, _llm = translate_app(config, engine, observer=observer, model=model)
+    return await post_app(
+        app,
+        payload,
+        disconnect_after_first_chunk=disconnect_after_first_chunk,
+        headers=headers,
+        response_headers=response_headers,
+        disconnect_after_s=disconnect_after_s,
     )
+
+
+async def post_app(
+    app: Litestar,
+    payload: dict[str, Any],
+    *,
+    disconnect_after_first_chunk: bool = False,
+    headers: Sequence[tuple[bytes, bytes]] = (),
+    response_headers: dict[str, str] | None = None,
+    disconnect_after_s: float | None = None,
+) -> tuple[int, bool, list[bytes]]:
+    """POST ``/translate`` to ``app`` as raw ASGI; see :func:`post_translate`."""
     raw = json.dumps(payload).encode()
     scope = {
         "type": "http",
@@ -273,6 +313,7 @@ async def post_translate(
         "headers": [
             (b"content-type", b"application/json"),
             (b"content-length", str(len(raw)).encode()),
+            *headers,
         ],
         "client": ("127.0.0.1", 50000),
         "server": ("127.0.0.1", 5050),
@@ -280,6 +321,9 @@ async def post_translate(
     gone = asyncio.Event()
     delivered = False
     messages: list[dict[str, Any]] = []
+    timer: asyncio.TimerHandle | None = None
+    if disconnect_after_s is not None:
+        timer = asyncio.get_running_loop().call_later(disconnect_after_s, gone.set)
 
     async def receive() -> dict[str, Any]:
         nonlocal delivered
@@ -293,13 +337,24 @@ async def post_translate(
 
     async def send(message: dict[str, Any]) -> None:
         messages.append(message)
+        if message["type"] == "http.response.start" and response_headers is not None:
+            # Filled when the start goes out, so a caller whose request raises later still
+            # sees whether a response was started.
+            for name, value in message.get("headers", []):
+                response_headers[bytes(name).decode("latin-1").lower()] = bytes(value).decode(
+                    "latin-1"
+                )
         if message["type"] != "http.response.body":
             return
         more = message.get("more_body", False)
         if not more or (disconnect_after_first_chunk and message.get("body")):
             gone.set()
 
-    await app(scope, receive, send)  # type: ignore[arg-type]
+    try:
+        await app(scope, receive, send)  # type: ignore[arg-type]
+    finally:
+        if timer is not None:
+            timer.cancel()
     status = next(m["status"] for m in messages if m["type"] == "http.response.start")
     bodies = [m for m in messages if m["type"] == "http.response.body"]
     streamed = any(m.get("more_body", False) for m in bodies)

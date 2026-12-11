@@ -23,6 +23,9 @@ Public embedding surface:
   ``TranslateStats`` (counts only, never text) for every translated request.
   ``PrometheusTranslateObserver(registry)`` counts them on a host's Prometheus
   registry, as ``create_app`` does on its own ``/metrics``.
+* v0.4.0+ — a ``/translate`` request with ``X-Translate-Stats: 1`` gets its
+  statistics as ``X-Translate-*`` response headers (``Config.stats_headers``;
+  names in ``ltbridge.core.stats_headers``; protocol in ``docs/stats-headers.md``).
 """
 
 from ..pipeline import PrometheusTranslateObserver, TranslateObserver, TranslateStats
