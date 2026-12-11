@@ -259,31 +259,31 @@ def _added_attributes_fail(source: str, answer: str) -> bool:
     """True when an added start tag of a malformed source's answer carries attribute text that
     its source does not give it (``<span hidden>``, ``<b title="text">``).
 
-    Per mended name (:func:`~ltbridge.core.html_tree.start_tag_attributes`), the answer's
-    attribute texts that are not ``""`` and that no source start tag holds as is must each be
-    paid: by the attribute text of a source stray of that name that holds it
+    Only a mended name (:func:`~ltbridge.core.html_tree.start_tag_attributes`) for which the
+    answer holds more start tags than the source is checked: for it, each answer attribute text
+    that is not ``""`` and that no source start tag of that name holds (multiset) must be EQUAL
+    to the attribute text of one source stray of that name
     (:func:`~ltbridge.core.html_tree.stray_tag_tails`; ``<td class="x"`` closed as
-    ``<td class="x">``), or by a source start tag of that name whose attribute text the answer
-    does not keep (an attribute value that the engine translated). So a start tag above the
-    source count has no attribute other than one that it mends."""
+    ``<td class="x">``; each tail pays one time). A source attribute that the answer changed,
+    translated or dropped pays nothing for such a name, so a translated ``title`` next to an
+    added tag of its name fails (the request then falls back to smaller units). A name with no
+    added start tag is not checked here: then the answer's new attribute texts are never more
+    than the source texts that it did not keep, so the rule of round 1 could not fail it."""
     answer_attrs = html_tree.start_tag_attributes(answer)
     source_attrs = html_tree.start_tag_attributes(source)
     tails = html_tree.stray_tag_tails(source)
     for name, attrs in answer_attrs.items():
         kept = source_attrs.get(name, Counter())
-        changed = sum((kept - attrs).values())
+        if attrs.total() <= kept.total():
+            continue
         pool = list(tails.get(name, ()))
-        unpaid = 0
         for attr in (attrs - kept).elements():
             if not attr:
                 continue
-            hit = next((i for i, tail in enumerate(pool) if attr in tail), None)
+            hit = next((i for i, tail in enumerate(pool) if attr == tail), None)
             if hit is None:
-                unpaid += 1
-            else:
-                del pool[hit]
-        if unpaid > changed:
-            return True
+                return True
+            del pool[hit]
     return False
 
 
