@@ -546,6 +546,119 @@ def test_mended_entries_join_a_bad_tag_and_its_mend() -> None:
     assert html_attrs.protected_attrs('<i" class="k">b</i>') != good
 
 
+#: ``(id, malformed source, answer)``: the answer adds a ``script`` or ``style`` element whose
+#: raw markers the source holds only in a comment (review round 3, M-1). The marker rule counts
+#: the raw text and so passes; rule T reads no opaque token; only proof C sees the new entry.
+ADDED_RAW_TEXT = [
+    (
+        "style_from_comment",
+        "<!-- <style></style> --><p>w1 and</or w2</p>",
+        "<!-- c --><style>p{display:none}</style><p>w1 and/or w2</p>",
+    ),
+    (
+        "script_from_ie_comment",
+        '<!--[if lt IE 9]><script src="shiv.js"></script><![endif]--><p">w1</p><p>w2 w3</p>',
+        '<!--[if lt IE 9]><![endif]--><script src="shiv.js"></script><p>w1</p><p>w2 w3</p>',
+    ),
+    (
+        "script_with_new_src",
+        '<p">w9</p><!-- <script></script> --><script>w1</script>',
+        '<p>w9</p><!-- c --><script>w1</script><script src="e.js"></script>',
+    ),
+    (
+        "script_hidden",
+        '<p">w9</p><!-- <script hidden></script> --><p>w1</p>',
+        "<p>w9</p><!-- c --><script hidden></script><p>w1</p>",
+    ),
+    (
+        "style_media",
+        '<p">w9</p><!-- <style media="x"></style> --><p>w1</p>',
+        '<p>w9</p><!-- c --><style media="x">b{display:none}</style><p>w1</p>',
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [a[1:] for a in ADDED_RAW_TEXT],
+    ids=[a[0] for a in ADDED_RAW_TEXT],
+)
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY])
+def test_added_script_or_style_on_a_malformed_source_fails(
+    source: str, answer: str, joined: bool, rules: CheckRules
+) -> None:
+    """Proof C compares the ``script`` and ``style`` entries both ways for a malformed source,
+    as v0.4.0 does for every source.
+
+    MUTATION: the added-entry check for ``RAW_TAGS`` removed from ``_mended_attrs_fail`` ->
+    observed red (20: every case here; and 10 in the ``check_answer`` test). MUTATION: the
+    added-entry check for every name -> observed red (13 in other tests: a mend that closes a
+    stray tag adds an entry that only the stray gives)."""
+    assert html_tree.is_malformed(source)
+    assert _old_check_structure(source, answer, rules, joined=joined) == (CHECK_TAGS,)
+    assert check_structure(source, answer, rules, joined=joined) == (CHECK_TAGS,)
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [a[1:] for a in ADDED_RAW_TEXT],
+    ids=[a[0] for a in ADDED_RAW_TEXT],
+)
+@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY])
+def test_added_script_or_style_on_a_malformed_source_fails_check_answer(
+    source: str, answer: str, rules: CheckRules
+) -> None:
+    assert CHECK_TAGS in check_answer(source, answer, "stop", rules)
+
+
+def _well_formed(source: str) -> str:
+    """The source of an :data:`ADDED_RAW_TEXT` case with its defect mended."""
+    return source.replace('<p">', "<p>").replace("and</or", "and/or")
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [(_well_formed(a[1]), a[2]) for a in ADDED_RAW_TEXT],
+    ids=[a[0] for a in ADDED_RAW_TEXT],
+)
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY])
+def test_added_script_or_style_on_a_well_formed_source_fails(
+    source: str, answer: str, joined: bool, rules: CheckRules
+) -> None:
+    assert not html_tree.is_malformed(source)
+    assert _old_check_structure(source, answer, rules, joined=joined) == (CHECK_TAGS,)
+    assert check_structure(source, answer, rules, joined=joined) == (CHECK_TAGS,)
+
+
+#: ``(malformed source, answer)``: honest mends that keep each real ``script`` and ``style``.
+KEPT_RAW_TEXT = [
+    (
+        '<p">w1</p><script src="a.js">var x = 1;</script><p>w2 w3</p>',
+        '<p>v1</p><script src="a.js">var x = 1;</script><p>v2 v3</p>',
+    ),
+    (
+        '<p">w9</p><!-- <script></script> --><script>w1</script>',
+        "<p>v9</p><!-- <script></script> --><script>w1</script>",
+    ),
+    (
+        "<style>p{color:red}</style><p>w1 and</or w2</p>",
+        "<style>p{color:red}</style><p>v1 and/or v2</p>",
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "answer"), KEPT_RAW_TEXT)
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY])
+def test_mend_that_keeps_a_script_or_style_passes(
+    source: str, answer: str, joined: bool, rules: CheckRules
+) -> None:
+    assert html_tree.is_malformed(source)
+    assert check_structure(source, answer, rules, joined=joined) == ()
+
+
 # --- an added start tag only closes an unterminated source tag (round 2) ----------------------
 
 #: ``(id, source, answer)``: the answer adds a start tag of a ``MENDABLE_TAGS`` name that closes
