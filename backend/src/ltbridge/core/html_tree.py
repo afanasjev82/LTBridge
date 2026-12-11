@@ -565,9 +565,11 @@ MENDABLE_TAGS: frozenset[str] = frozenset(
 
 #: Containers in which an added start tag of a :data:`MENDABLE_TAGS` name can hide the text
 #: after it: in ``svg`` or ``math`` (foreign content) a tag such as ``<td>`` or ``<font>`` is
-#: a foreign element, and its text is not drawn. An answer for a text that holds one of these
-#: may add no start tag (:func:`holds_no_added_tag_container`).
-NO_ADDED_TAG_CONTAINERS: tuple[str, ...] = ("svg", "math")
+#: a foreign element, and its text is not drawn; in a ``select`` (the customizable select
+#: parsing of Chrome) an added ``<table>`` keeps the select open past its ``</select>``, and
+#: the text after it is in the select; ``datalist`` content is not shown. An answer for a
+#: text that holds one of these may add no start tag (:func:`holds_no_added_tag_container`).
+NO_ADDED_TAG_CONTAINERS: tuple[str, ...] = ("svg", "math", "select", "datalist")
 _NO_ADDED_TAG = re.compile(
     rf"<(?:{'|'.join(NO_ADDED_TAG_CONTAINERS)})(?![A-Za-z0-9])", re.IGNORECASE | re.ASCII
 )

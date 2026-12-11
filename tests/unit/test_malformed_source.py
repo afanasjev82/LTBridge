@@ -303,6 +303,42 @@ def test_mend_with_no_added_tag_in_a_source_with_svg_passes() -> None:
         assert check_structure(SVG_SOURCE, answer, rules) == ()
 
 
+#: ``(id, source, answer)``: a bare added tag in a source with a ``select`` or a ``datalist``
+#: (review F4). With the select parsing of Chrome 156 an added ``<table>`` in a ``select`` does
+#: not close it, and ``</select>`` does not close it either: the text after it to the end of
+#: the cell is in the select and is not shown.
+SELECT_ATTACKS = [
+    (
+        "select_table",
+        '<td"><select><option>w1</option></select> w2</td><p>w3</p>',
+        "<td><select><option>w1</option><table></select> w2</td><p>w3</p>",
+    ),
+    (
+        "select_div",
+        '<p">w0</p><select><option>w1</option></select> w2',
+        "<p>w0</p><select><option>w1</option><div></select> w2",
+    ),
+    (
+        "datalist_table",
+        '<p">w0</p><datalist><option>w1</option></datalist> w2',
+        "<p>w0</p><datalist><option>w1</option><table></datalist> w2",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"), [a[1:] for a in SELECT_ATTACKS], ids=[a[0] for a in SELECT_ATTACKS]
+)
+@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY])
+def test_added_tag_in_a_source_with_select_or_datalist_fails(
+    source: str, answer: str, rules: CheckRules
+) -> None:
+    """MUTATION: ``select`` and ``datalist`` out of ``NO_ADDED_TAG_CONTAINERS`` -> observed red
+    (all 6 here)."""
+    assert html_tree.is_malformed(source)
+    assert check_structure(source, answer, rules) == (CHECK_TAGS,)
+
+
 #: ``(id, source, answer)``: an added start tag of a ``MENDABLE_TAGS`` name carries an
 #: attribute that hides text or holds it (review F2).
 ADDED_ATTRIBUTES = [
