@@ -594,8 +594,9 @@ def is_malformed(text: str) -> bool:
     """True when ``text`` holds malformed markup that an answer may mend: unterminated markup
     (:func:`stray_markup_count`), a start or end tag whose browser name is not its tokenizer
     name (``<tr">``, ``</i">``, ``<title_>``), or a ``</`` in text (the ``"</"`` key of
-    :func:`swallow_counts`). A source that is not malformed is checked by the v0.2.1 rules,
-    byte for byte (:func:`~ltbridge.core.checks.check_structure`)."""
+    :func:`swallow_counts`). A source that is not malformed is checked by the v0.4.0 rules
+    (the v0.2.1 rules plus proof C), byte for byte
+    (:func:`~ltbridge.core.checks.check_structure`)."""
     tokens = tokenize_html(text)
     for t in tokens:
         if t.kind == "text":
