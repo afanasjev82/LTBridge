@@ -259,6 +259,50 @@ def test_hidden_text_attack_on_a_malformed_source_fails(
     assert check_structure(source, answer, HTML_ONLY, joined=joined) == (CHECK_TAGS,)
 
 
+#: A malformed source with svg content, and a bare added tag of each name that stays in
+#: foreign content (review F3). In svg or math such a tag is a foreign element, and its text is
+#: not drawn.
+SVG_SOURCE = '<p">w1</p><svg><text>w2</text></svg>'
+FOREIGN_NAMES = ("a", "caption", "font", "mark", "tbody", "td", "tfoot", "th", "thead", "tr")
+FOREIGN_ATTACKS = [
+    *(
+        (f"svg_{name}", SVG_SOURCE, f"<p>w1</p><svg><text><{name}>w2</text></svg>")
+        for name in FOREIGN_NAMES
+    ),
+    (
+        "math_td",
+        '<p">w1</p><math><mrow>w2</mrow></math>',
+        "<p>w1</p><math><mrow><td>w2</mrow></math>",
+    ),
+    (
+        "svg_upper",
+        '<p">w1</p><SVG><text>w2</text></SVG>',
+        "<p>w1</p><SVG><text><td>w2</text></SVG>",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"), [a[1:] for a in FOREIGN_ATTACKS], ids=[a[0] for a in FOREIGN_ATTACKS]
+)
+@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY])
+def test_added_tag_in_a_source_with_svg_or_math_fails(
+    source: str, answer: str, rules: CheckRules
+) -> None:
+    """No start tag may be added when the source or the answer holds a container of
+    :data:`~ltbridge.core.html_tree.NO_ADDED_TAG_CONTAINERS`.
+
+    MUTATION: ``holds_no_added_tag_container`` returns False -> observed red (all 24 here)."""
+    assert html_tree.is_malformed(source)
+    assert check_structure(source, answer, rules) == (CHECK_TAGS,)
+
+
+def test_mend_with_no_added_tag_in_a_source_with_svg_passes() -> None:
+    answer = "<p>w1</p><svg><text>w2</text></svg>"
+    for rules in (HTML_RULES, HTML_ONLY):
+        assert check_structure(SVG_SOURCE, answer, rules) == ()
+
+
 #: ``(id, source, answer)``: an added start tag of a ``MENDABLE_TAGS`` name carries an
 #: attribute that hides text or holds it (review F2).
 ADDED_ATTRIBUTES = [
