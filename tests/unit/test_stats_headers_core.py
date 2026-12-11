@@ -118,6 +118,18 @@ def test_builder_omits_a_number_out_of_range() -> None:
     assert got == {"X-Translate-Stats": "1"}
 
 
+def test_builder_omits_a_bool_count() -> None:
+    """A ``bool`` is an ``int`` in Python; the builder never sends ``True`` as ``1``.
+
+    MUTATION: remove the bool guard of ``_number`` (``or isinstance(value, bool)``) ->
+    observed red (this test only).
+    """
+    got = stats_headers(time_ms=1, calls=True)
+    assert "X-Translate-Calls" not in got
+    assert got == {"X-Translate-Stats": "1", "X-Translate-Time-Ms": "1"}
+    assert "X-Translate-Time-Ms" not in stats_headers(time_ms=True)
+
+
 def test_builder_omits_a_cache_word_it_does_not_know() -> None:
     assert "X-Translate-Cache" not in stats_headers(time_ms=1, cache="HIT")
 
