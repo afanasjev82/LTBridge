@@ -294,28 +294,23 @@ def _mended_attrs_fail(source: str, answer: str) -> bool:
     when an entry of the source (:func:`~ltbridge.core.html_attrs.protected_attrs` by mended
     name, so ``<i" class="k">`` and ``<i class="k">`` give one entry) is missing in the answer
     (a dropped ``href``, a dropped or emptied text attribute, an attribute moved to another
-    tag), or when the answer holds more entries of a ``script`` or ``style`` start tag
-    (:data:`~ltbridge.core.html_tree.RAW_TAGS`) than the source.
+    tag).
 
-    So the entries of ``script`` and ``style`` are compared both ways, as v0.4.0 does. Rule T
-    (:func:`_mended_tags_fail`) does not see these tags, because they are opaque tokens, and
-    the marker rule of :func:`check_structure` counts ``<script`` and ``<style`` on the raw
-    text, where a marker in a comment or an attribute value also counts: without this half an
-    answer could make a script that the source holds only in a comment active. A script or a
-    style is never mended, so no stray pays for an added one.
+    An answer entry that the source does not give is attribute text that the source does not
+    hold, which rule T fails (:func:`_new_attributes_fail`, with and without ``structure``);
+    an entry is a function of the mended name and the attribute text. The names are a function
+    of the browser name, so an answer that passes the two-sided comparison of a well-formed
+    source passes here too.
 
-    For every other name an answer entry that the source does not give is attribute text that
-    the source does not hold, which rule T fails (:func:`_new_attributes_fail`, with and
-    without ``structure``); an entry is a function of the mended name and the attribute text.
-    The names are a function of the browser name, so an answer that passes the two-sided
-    comparison of a well-formed source passes here too."""
+    No entry is a ``script`` or ``style`` entry (rule T does not see these opaque tags): such
+    an entry needs a ``<script`` or ``<style`` marker of
+    :func:`~ltbridge.core.html_tree.swallow_counts` in the raw text. A mendable source holds
+    none, and the marker rule of :func:`check_structure` fails an answer that holds one. So a
+    comparison of these entries both ways (round 4, commit 9e05f62) cannot change a result,
+    and is not made."""
     source_entries = html_attrs.protected_attrs(source, mended=True)
     answer_entries = html_attrs.protected_attrs(answer, mended=True)
-    return bool(source_entries - answer_entries) or any(
-        n > source_entries[entry]
-        for entry, n in answer_entries.items()
-        if entry[0] in html_tree.RAW_TAGS
-    )
+    return bool(source_entries - answer_entries)
 
 
 def _new_attributes_fail(source: str, answer: str) -> bool:
