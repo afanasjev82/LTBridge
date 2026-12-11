@@ -28,6 +28,17 @@ v0.1.5 (Python-only): :func:`respond_with_grace` takes an ``on_fallback`` hook,
 which the ``/translate`` route uses to log every slow-failure fallback and,
 behind the opt-in ``--mark-fallback``, to tag the body with a ``"fallback"``
 reason. Without the hook, or with the flag off, the bytes are Rust's.
+
+v0.4.0 (Python-only): the module has two entry points, and the ``/translate``
+route uses exactly one of them for each request.
+
+* :func:`respond_with_grace` is used for each request that does NOT ask for
+  statistics. It is the path of today, described above.
+* :func:`respond_with_stats` is used only for a request that asks for
+  statistics (``X-Translate-Stats: 1``, with the ``stats_headers`` setting on).
+  It waits up to ``STATS_GRACE_PERIOD_S`` for ONE buffered response that
+  carries the statistics headers, watches ``receive`` for a client disconnect
+  meanwhile, and falls back to the heartbeat stream of today after that limit.
 """
 
 from __future__ import annotations
@@ -225,6 +236,9 @@ async def _watch_disconnect(receive: Receive) -> None:
         message = await receive()
         if message["type"] == "http.disconnect":
             return
+        # A `receive` that answers at once never yields: give the loop one step,
+        # so the work (and every other task) still runs.
+        await asyncio.sleep(0)
 
 
 async def _stop(task: asyncio.Task[Any]) -> None:
@@ -279,7 +293,10 @@ async def respond_with_stats(
         headers: ``headers(failed) -> {name: value}``, called once for a
             buffered response; never called for a stream or an exception.
         receive: The ASGI ``receive`` of the request. Only this function reads
-            it while it waits; no reader is left when it returns or raises.
+            it while it waits. No reader is left when it raises or returns the
+            stream; on a buffered return the reader is cancelled (not awaited,
+            so a cancel of the handler cannot lose the response) and ends at
+            the next loop step.
         on_fallback: Optional ``(exc, elapsed_s) -> body`` hook for a slow
             failure, as in :func:`respond_with_grace`.
 
@@ -294,13 +311,19 @@ async def respond_with_stats(
         Exception: The exception of ``work`` when it failed inside
             ``GRACE_PERIOD_S``, so the error handler sets the real status.
         asyncio.CancelledError: The client disconnected (the work is
-            cancelled first), or this handler was cancelled.
+            cancelled first); or ``receive()`` raised (one WARNING names the
+            exception class, and the work is cancelled first); or this handler
+            was cancelled.
     """
     started = time.monotonic()
     task: asyncio.Task[ResultBody] = asyncio.create_task(work)
     task.add_done_callback(_consume)
     watcher: asyncio.Task[None] = asyncio.create_task(_watch_disconnect(receive))
+    # `_consume` reads the end state also of a watcher that is cancelled and not awaited.
     watcher.add_done_callback(_consume)
+    # False on the two buffered paths: there the watcher is cancelled and NOT awaited,
+    # so a cancel of this handler cannot replace a finished response.
+    await_watcher = True
     try:
         try:
             done, _pending = await asyncio.wait(
@@ -324,8 +347,12 @@ async def respond_with_stats(
                     # A fast failure stays an exception (the error handler
                     # renders the real status), as in `respond_with_grace`.
                     raise
+                await_watcher = False
+                watcher.cancel()
                 chunk = _fallback_chunk(exc, fallback_body, on_fallback, elapsed)
                 return _stats_response(chunk, headers, True)
+            await_watcher = False
+            watcher.cancel()
             return _stats_response(body, headers, False)
 
         if watcher in done:
@@ -346,5 +373,7 @@ async def respond_with_stats(
         )
     finally:
         # No reader of `receive` is left: the Stream path has its own
-        # disconnect listener in Litestar.
-        await _stop(watcher)
+        # disconnect listener in Litestar. On a buffered path the watcher was
+        # cancelled above; its pending `receive()` ends at the next loop step.
+        if await_watcher:
+            await _stop(watcher)

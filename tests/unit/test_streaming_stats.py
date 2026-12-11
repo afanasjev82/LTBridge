@@ -94,6 +94,9 @@ async def test_fast_result_is_one_response_with_headers() -> None:
     assert resp.content == {"translatedText": "x"}
     assert resp.headers == {"X-Translate-Stats": "1"}
     assert builder.calls == [False]
+    # A1: on a buffered path the watcher is cancelled, not awaited; its pending
+    # `receive()` ends at the next loop step.
+    await asyncio.sleep(0)
     assert receive.pending == 0
 
 
@@ -260,6 +263,7 @@ async def test_a_message_that_is_not_a_disconnect_does_not_cancel() -> None:
     assert isinstance(resp, Response) and not isinstance(resp, Stream)
     assert resp.content == _RESULT
     assert receive.calls >= 2  # the watcher read past the first message
+    await asyncio.sleep(0)  # A1: the cancelled watcher ends at the next loop step
     assert receive.pending == 0
 
 
@@ -308,6 +312,82 @@ async def test_cancel_of_the_handler_cancels_work_and_watcher() -> None:
     await asyncio.wait_for(cancelled.wait(), timeout=2)
     assert receive.pending == 0
     assert builder.calls == []
+
+
+async def test_a_cancel_after_the_result_does_not_lose_the_response() -> None:
+    """A1: the work is done and the handler is cancelled at the next loop step (a
+    server shutdown, a wrapper's timeout). The handler still returns the
+    ``Response``: on a buffered path the watcher is cancelled, not awaited.
+
+    The fake ``receive`` cancels the handler at the moment the watcher is
+    cancelled, which is one loop step after the result was taken.
+
+    MUTATION: await the stop of the watcher on the result path too (the
+    ``finally`` always calls ``await _stop(watcher)``) -> observed red (this
+    test only: ``CancelledError`` in place of the ``Response``).
+    """
+    handler: asyncio.Task[Any] | None = None
+
+    class CancelsTheHandler(FakeReceive):
+        async def __call__(self) -> dict[str, Any]:
+            try:
+                return await super().__call__()
+            except asyncio.CancelledError:
+                assert handler is not None
+                handler.cancel()
+                raise
+
+    receive = CancelsTheHandler()
+    builder = Builder()
+
+    async def work() -> dict[str, Any]:
+        await asyncio.sleep(0.01)
+        return dict(_RESULT)
+
+    handler = asyncio.create_task(
+        respond_with_stats(work(), _FALLBACK, headers=builder, receive=receive)
+    )
+    resp = await handler
+    assert isinstance(resp, Response) and not isinstance(resp, Stream)
+    assert resp.content == _RESULT
+    assert builder.calls == [False]
+    await asyncio.sleep(0)
+    assert receive.pending == 0
+
+
+async def test_a_receive_that_never_blocks_does_not_stop_the_loop() -> None:
+    """A2: a ``receive`` that answers each call at once with an empty
+    ``http.request`` (never a disconnect) must not starve the work.
+
+    A hot loop never yields, so ``asyncio.wait_for`` alone cannot fire: the
+    fake ``receive`` also raises after 3 s of wall time, which ends the
+    watcher, so a regression fails and does not hang the suite.
+
+    MUTATION: remove the ``await asyncio.sleep(0)`` after a message that is not
+    a disconnect -> observed red (this test only: the guard fires after 3 s).
+    """
+    loop = asyncio.get_running_loop()
+    limit = loop.time() + 3.0
+    builder = Builder()
+
+    async def hot() -> dict[str, Any]:
+        if loop.time() > limit:
+            raise RuntimeError("the event loop made no progress")
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def work() -> dict[str, Any]:
+        await asyncio.sleep(0.2)
+        return dict(_RESULT)
+
+    try:
+        resp = await asyncio.wait_for(
+            respond_with_stats(work(), _FALLBACK, headers=builder, receive=hot), timeout=5
+        )
+    except asyncio.CancelledError:
+        pytest.fail("the watcher starved the work: the event loop made no progress")
+    assert isinstance(resp, Response) and not isinstance(resp, Stream)
+    assert resp.content == _RESULT
+    assert builder.calls == [False]
 
 
 async def test_a_builder_that_raises_does_not_lose_the_answer(
