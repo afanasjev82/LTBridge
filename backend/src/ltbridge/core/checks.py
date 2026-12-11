@@ -177,12 +177,12 @@ def check_structure(
     marker that a text-run repair escaped (``-->`` back as ``--&gt;``) is no risk.
 
     With ``html`` and a mendable source (:func:`~ltbridge.core.html_tree.is_mendable`: a
-    malformed source (:func:`~ltbridge.core.html_tree.is_malformed`: stray markup, a tag such
-    as ``<tr">`` whose browser name is not its tokenizer name, or a ``</`` in text) whose
-    :func:`~ltbridge.core.html_tree.swallow_counts` hold no key other than ``"</"`` (no
-    comment, CDATA, ``<!``, ``<?``, script, style, textarea, title or other swallow marker in
-    any position) and whose unterminated start tags are all bare (``<td<b>``, no text after the
-    name)), an answer that mends the markup passes: the tags are counted by mended name
+    malformed source (stray markup, a tag such as ``<tr">`` whose browser name is not its
+    tokenizer name, or a ``</`` in text) whose :func:`~ltbridge.core.html_tree.swallow_counts`
+    hold no key other than ``"</"`` (no comment, CDATA, ``<!``, ``<?``, script, style,
+    textarea, title or other swallow marker in any position) and whose unterminated start tags
+    are all directly followed by ``</`` or by the end of the text (``<td</td>``, no character
+    between the name and the ``</``)), an answer that mends the markup passes: the tags are counted by mended name
     (:func:`~ltbridge.core.html_tree.mended_tag_counts`, ``<tr>`` pays for ``<tr">``), the answer
     may hold more start tags only of names in :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`,
     each added one the bare mend of an unterminated source tag of its name
@@ -202,7 +202,10 @@ def check_structure(
     tokenizer or a browser reads in a special way (a script or a style that the answer takes
     out of a comment, CDATA, an unknown element or the content of a textarea or a title), and
     proof C gives an unterminated start tag no entry, so the protected attributes of a stray
-    that carries text (``<a href="u0"<b>``) are kept only by the v0.4.0 rule. Known limit:
+    that carries text (``<a href="u0"<b>``) are kept only by the v0.4.0 rule; a browser reads a
+    stray directly followed by a start tag as one tag (``<span<video>`` is an unknown element),
+    and its mend could make a hiding element real, so that source gets the v0.4.0 rule too.
+    Known limit:
     an answer that moves text into a comment, a script or a text attribute and keeps every count
     is not seen by these rules; only the empty and short checks on visible text apply to it.
     """
@@ -222,7 +225,7 @@ def check_structure(
     if (rules.markup or rules.html) and not tags:
         tags = html_tree.stray_markup_count(answer) > html_tree.stray_markup_count(source)
     mendable = rules.html and html_tree.is_mendable(source)
-    if rules.html and not tags and mendable:
+    if mendable and not tags:
         tags = _mended_tags_fail(source, answer)
     elif rules.html and not tags:
         answer_starts, answer_ends = html_tree.tag_counts(answer)
@@ -230,7 +233,7 @@ def check_structure(
         tags = answer_starts != source_starts or any(
             answer_ends[name] < n for name, n in source_ends.items()
         )
-    if rules.html and not rules.structure and not tags and mendable:
+    if mendable and not rules.structure and not tags:
         tags = _mended_attrs_fail(source, answer)
     elif rules.html and not rules.structure and not tags:
         tags = html_attrs.protected_attrs(answer) != html_attrs.protected_attrs(source)
@@ -312,8 +315,8 @@ def _mended_attrs_fail(source: str, answer: str) -> bool:
     and is not made.
 
     No entry is needed for an unterminated source tag (a stray, which the tokenizer reads as
-    text): every stray of a mendable source is bare, so it holds no protected attribute that an
-    answer could drop."""
+    text): every stray of a mendable source is directly followed by ``</`` or by the end of the
+    text, so it holds no protected attribute that an answer could drop."""
     source_entries = html_attrs.protected_attrs(source, mended=True)
     answer_entries = html_attrs.protected_attrs(answer, mended=True)
     return bool(source_entries - answer_entries)
@@ -328,8 +331,9 @@ def _new_attributes_fail(source: str, answer: str) -> bool:
     bad tags included), the attribute texts of the answer start tags that are not ``""`` must
     be contained (multiset, by equality) in the attribute texts of the source start tags of
     that name. Each source text pays one time. No stray tail pays: every stray of a mendable
-    source is bare (:func:`~ltbridge.core.html_tree.is_mendable`), so a tag that closes one
-    holds no attribute text. Every name is checked,
+    source is directly followed by ``</`` or by the end of the text
+    (:func:`~ltbridge.core.html_tree.is_mendable`), so a tag that closes one holds no attribute
+    text. Every name is checked,
     not only a name with an added start tag, so a changed or translated attribute fails (the
     request then falls back to smaller units). A bad tag's text is what follows its browser
     name: ``<i" class="k">`` holds ``class="k"``, but ``<i"class="k">`` holds ``""`` (a browser
@@ -337,11 +341,15 @@ def _new_attributes_fail(source: str, answer: str) -> bool:
 
     KNOWN LIMITS (round 2 attack, not closed by this rule):
 
-    - I2: the rules follow the tokenizer, and a browser can read a stray in another way
-      (``<a<b href="u0">`` is one tag ``a<b`` with ``href`` for a browser, a bare ``<a`` and a
-      ``<b href="u0">`` for the tokenizer). A stray in ``title`` or ``textarea`` is not
-      reached: a source with such a marker is not mendable. (The round 2 part "a tail pays
-      where a browser did not apply it" is closed: a mendable source holds no tail.)
+    - I2: the rules follow the tokenizer, and a browser can read a stray in another way. The
+      parts "a tail pays where a browser did not apply it" (round 2) and "a stray and the start
+      tag after it are one tag for a browser" (``<a<b href="u0">``, ``<span<video>``; bare
+      review m-2) are closed: a stray of a mendable source is directly followed by ``</`` or
+      by the end of the text. What stays: a browser reads ``<td</p>`` as one tag ``td<`` and
+      swallows the ``</p>`` (an empty attribute ``p``); the mend ``<td></p>`` makes that end tag
+      real, so an element can close earlier than in the source. An end tag only closes; it
+      hides no text. A stray in ``title`` or ``textarea`` is not reached: a source with such a
+      marker is not mendable.
     - I3: two tags of one name may swap attribute texts (``hidden`` moves to another span).
     - I4: an added special start tag (``<p>``, ``<li>``) makes a later end tag be ignored, so
       text after it stays in a hidden element, even for a faithful mend.
@@ -351,8 +359,10 @@ def _new_attributes_fail(source: str, answer: str) -> bool:
       tag (``<a" href="u0">`` mended as ``<a>``). The runner sets ``structure`` only for a text
       with no start or end token, and its units are pieces of such a text outside its opaque
       spans, so in production such a source holds no tag to drop (gate review I-A).
-    - A source stray that carries text (``<a href="u0"<b>``) is not mendable: the v0.4.0 rule
-      fails an honest close of it as a whole, and the request falls back to smaller units."""
+    - A source stray that carries text (``<a href="u0"<b>``), or that is followed by a start
+      tag, another stray or a space (``<td<b>``, ``<td </p>``), is not mendable: the v0.4.0
+      rule fails an honest close of it as a whole, and the request falls back to smaller
+      units."""
     answer_attrs = html_tree.start_tag_attributes(answer)
     source_attrs = html_tree.start_tag_attributes(source)
     for name, attrs in answer_attrs.items():
