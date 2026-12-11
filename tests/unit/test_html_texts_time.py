@@ -41,8 +41,9 @@ SCRIPTS = 20
 #: has at least ``SHORT_MIN_CHARS`` (200) characters, so that the length check of
 #: ``check_answer`` runs too: under that length it does not run and the count is 39. The
 #: malformed-source fix adds no pass for this text: ``is_mendable`` finds the ``<script``
-#: marker with a regular expression first and makes no ``is_malformed`` pass (a text with no
-#: special marker gets one more pass for each of the three ``check_structure`` calls).
+#: marker with a regular expression first and makes no tokenizer pass (a text with no special
+#: marker gets one more pass, the one tokenizer pass of ``is_mendable``, for each of the three
+#: ``check_structure`` calls).
 SHORT_REQUEST_PASSES = 41
 
 #: Each module that calls ``tokenize_html`` by its own name.
