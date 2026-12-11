@@ -523,9 +523,10 @@ def swallow_counts(text: str) -> Counter[str]:
     return counts
 
 
-#: Elements whose start tag cannot hide the text after it: an answer to a malformed source may
-#: add a start tag of one of these names when it mends the markup (``<tr>`` for ``<tr">``, a
-#: ``<td`` with no ``>`` closed as ``<td>``). No name of :data:`SWALLOW_TAGS`, and no element
+#: Elements whose bare start tag cannot hide the text after it, outside the containers of
+#: :data:`NO_ADDED_TAG_CONTAINERS`: an answer to a malformed source may add a start tag of one
+#: of these names when it mends the markup (``<tr>`` for ``<tr">``, a ``<td`` with no ``>``
+#: closed as ``<td>``), except in a text that holds such a container. No name of :data:`SWALLOW_TAGS`, and no element
 #: that a browser does not show as text (``svg``, ``math``, ``select``, ``details``, ...).
 MENDABLE_TAGS: frozenset[str] = frozenset(
     {
@@ -536,6 +537,23 @@ MENDABLE_TAGS: frozenset[str] = frozenset(
         *("blockquote", "pre", "code", "center", "mark"),
     }
 )
+
+
+#: Containers in which an added start tag of a :data:`MENDABLE_TAGS` name can hide the text
+#: after it: in ``svg`` or ``math`` (foreign content) a tag such as ``<td>`` or ``<font>`` is
+#: a foreign element, and its text is not drawn. An answer for a text that holds one of these
+#: may add no start tag (:func:`holds_no_added_tag_container`).
+NO_ADDED_TAG_CONTAINERS: tuple[str, ...] = ("svg", "math")
+_NO_ADDED_TAG = re.compile(
+    rf"<(?:{'|'.join(NO_ADDED_TAG_CONTAINERS)})(?![A-Za-z0-9])", re.IGNORECASE | re.ASCII
+)
+
+
+def holds_no_added_tag_container(text: str) -> bool:
+    """True when the raw ``text`` holds ``<`` and a name of :data:`NO_ADDED_TAG_CONTAINERS`
+    (any case, not followed by an ASCII letter or digit), in a tag, in unterminated markup or
+    in opaque markup: the reading is on the raw text, so it errs to True."""
+    return _NO_ADDED_TAG.search(text) is not None
 
 
 def _is_bad_tag(text: str, tok: Token) -> bool:
