@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from litestar import Request, Response, Router, get, post
@@ -25,17 +26,17 @@ from litestar.status_codes import (
 )
 
 from ..config import Config
-from ..core import errors
+from ..core import errors, stats_headers
 from ..core.formatting import improve_formatting
 from ..core.languages import LANGUAGES, DetectionResult, detect_language, get_language_by_code
 from ..core.prompt import PromptBuilder
 from ..core.token_budget import output_cap
-from ..llm_client import LLMClient
+from ..llm_client import Completion, LLMClient
 from ..pipeline.engine import EngineInfo
-from ..pipeline.observer import TranslateObserver
+from ..pipeline.observer import TranslateObserver, TranslateStats
 from ..pipeline.runner import make_job, run_translation
 from .streaming import logger as _fallback_logger
-from .streaming import respond_with_grace
+from .streaming import respond_with_grace, respond_with_stats
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -399,6 +400,18 @@ def _translate_response_body(
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class _RunCounts:
+    """The counts of one ``/translate`` run, filled by its ``work()`` (v0.4.0).
+
+    ``stats``: the split runner's statistics (split on). ``completion``: the one engine call
+    (split off). Both stay None when the run raised.
+    """
+
+    stats: TranslateStats | None = None
+    completion: Completion | None = None
+
+
 def create_router(
     config: Config, llm_client: LLMClient, *, observer: TranslateObserver | None = None
 ) -> Router:
@@ -472,6 +485,7 @@ def create_router(
 
     @post("/translate", name="translate")
     async def translate(request: Request[Any, Any, State]) -> Response:
+        started = time.monotonic()
         parsed = await _parse_translate_payload(request)
         if isinstance(parsed, Response):
             return parsed
@@ -525,6 +539,15 @@ def create_router(
             return _json_400(f"{target} is not supported")
         pb.set_target_language(tgt_lang.name)
 
+        # v0.4.0: statistics in response headers (docs/stats-headers.md). Decided once, after
+        # the body was read (the watcher of `respond_with_stats` reads `request.receive`).
+        asked = config.stats_headers and stats_headers.asked(
+            request.headers.get(stats_headers.REQUEST_HEADER)
+        )
+
+        def _elapsed_ms() -> int:
+            return stats_headers.whole_ms(time.monotonic() - started)
+
         # Rust builds EVERY /translate 200 body — identity, fast success, and
         # the slow-failure fallback alike — through one function,
         # `translate_response_json(q, translated_text, source, alternatives)`,
@@ -560,9 +583,18 @@ def create_router(
         # (`improve_formatting(&q, &q)`), so the response is not the raw
         # untouched q; it trims and re-applies q's own whitespace rules.
         if source == target:
+            if asked:
+                return Response(
+                    content=_result_body(q),
+                    status_code=HTTP_200_OK,
+                    media_type="application/json",
+                    headers=stats_headers.stats_headers(time_ms=_elapsed_ms(), calls=0),
+                )
             return Response(
                 content=_result_body(q), status_code=HTTP_200_OK, media_type="application/json"
             )
+
+        counts = _RunCounts()
 
         if engine is None:
             prompt = pb.build(q)
@@ -575,8 +607,10 @@ def create_router(
             )
 
             async def work() -> dict[str, Any]:
-                raw = await llm_client.translate(prompt.system, prompt.user, max_tokens=cap)
-                return _result_body(raw)
+                # `complete` sends the engine request of `translate` and keeps the counts.
+                done = await llm_client.complete(prompt.system, prompt.user, cap)
+                counts.completion = done
+                return _result_body(done.text)
 
             fallback_body = _result_body(q)
         else:
@@ -605,6 +639,7 @@ def create_router(
                     observer=observer,
                     started=time.monotonic(),
                 )
+                counts.stats = result.stats
                 return _result_body(
                     result.translated,
                     fallback=result.fallback,
@@ -649,6 +684,40 @@ def create_router(
                 return _result_body(q, fallback=reason, untranslated_chars=len(q))
             # Opt-in marker (Python-only); off = the body Rust builds, byte for byte.
             return _result_body(q, fallback=reason if config.mark_fallback else None)
+
+        if asked:
+
+            def headers_for(raised: bool) -> dict[str, str]:
+                # `llm_client.model` is read here, per request: an embedder can fill it in
+                # after `create_router`. Never `q` or the translation.
+                run, done = counts.stats, counts.completion
+                if not raised and run is not None:
+                    return stats_headers.stats_headers(
+                        time_ms=_elapsed_ms(),
+                        model=llm_client.model,
+                        calls=run.calls,
+                        units=run.units_cut,
+                        repairs=run.repairs,
+                        tokens_in=run.prompt_tokens,
+                        tokens_out=run.completion_tokens,
+                    )
+                if not raised and done is not None:
+                    return stats_headers.stats_headers(
+                        time_ms=_elapsed_ms(),
+                        model=llm_client.model,
+                        calls=1,
+                        tokens_in=done.prompt_tokens,
+                        tokens_out=done.completion_tokens,
+                    )
+                return stats_headers.stats_headers(time_ms=_elapsed_ms())
+
+            return await respond_with_stats(
+                work(),
+                fallback_body,
+                headers=headers_for,
+                receive=request.receive,
+                on_fallback=_on_fallback,
+            )
 
         return await respond_with_grace(
             work(), fallback_body=fallback_body, on_fallback=_on_fallback

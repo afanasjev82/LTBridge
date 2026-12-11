@@ -329,7 +329,13 @@ async def respond_with_stats(
             return _stats_response(body, headers, False)
 
         if watcher in done:
-            # The client disconnected: abort the upstream call.
+            # The client disconnected (or `receive()` raised): abort the upstream call.
+            failure = None if watcher.cancelled() else watcher.exception()
+            if isinstance(failure, Exception):
+                logger.warning(
+                    "statistics wait: receive() raised (error=%s); cancelling the work",
+                    type(failure).__name__,
+                )
             await _stop(task)
             raise asyncio.CancelledError
 
