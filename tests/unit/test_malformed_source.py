@@ -20,6 +20,13 @@ from tests.unit.fake_engine import FakeEngine, Reply, run
 
 HTML_RULES = CheckRules(structure=False, markup=True, cut=False, dense=False, html=True)
 HTML_ONLY = CheckRules(structure=False, markup=False, cut=False, dense=False, html=True)
+#: Every rule set with ``html``: ``structure`` (proof C off), ``markup`` and ``cut`` both ways.
+ALL_HTML_RULES = [
+    CheckRules(structure=s, markup=m, cut=c, dense=False, html=True)
+    for s in (False, True)
+    for m in (False, True)
+    for c in (False, True)
+]
 
 #: A malformed table: ``<tr">``/``<th">``/``</th">`` tags, a ``<td`` with no ``>``, a ``</``
 #: in text, an ``<i">`` and ``</i">``; every ``<td>`` is good.
@@ -40,8 +47,8 @@ def _old_check_structure(
     source: str, answer: str, rules: CheckRules, *, joined: bool = False
 ) -> tuple[str, ...]:
     """The tags part of ``check_structure`` as tagged v0.4.0 (``git show v0.4.0:backend/src/
-    ltbridge/core/checks.py``; the v0.2.1 rule plus proof C), copied for the equivalence test;
-    ``rules.structure`` is False in every case here."""
+    ltbridge/core/checks.py``; the v0.2.1 rule plus proof C), copied for the equivalence tests.
+    The paragraphs and lines checks of ``structure`` are not part of it (unchanged code)."""
     tags = False
     if rules.markup:
         answer_counts = html_tree.opening_tag_counts(answer)
@@ -103,6 +110,85 @@ def test_malformed_text(text: str) -> None:
     assert html_tree.is_malformed(text)
 
 
+#: Simple malformed texts: no marker of :func:`~ltbridge.core.html_tree.swallow_counts` other
+#: than ``"</"``.
+SIMPLE_MALFORMED = [
+    '<p">w1</p>',
+    "w1 and</or w2",
+    "<p>a <b class='x'<i>c</i></p>",
+    'x</i">',
+    "x </ y> z",
+    '<p">w1</p><svg><text>w2</text></svg>',
+    MALFORMED,
+]
+
+
+@pytest.mark.parametrize("text", SIMPLE_MALFORMED)
+def test_simple_malformed_text_is_mendable(text: str) -> None:
+    assert html_tree.is_malformed(text)
+    assert set(html_tree.swallow_counts(text)) <= {"</"}
+    assert html_tree.is_mendable(text)
+
+
+#: Markers that a browser or the tokenizer reads in a special way. Each one put into a simple
+#: malformed text makes it not mendable, in any position (a comment and an attribute value
+#: included).
+SPECIAL_MARKERS = [
+    "<!-- c -->",
+    "-->",
+    "<!--[if IE]><p>w9</p><![endif]-->",
+    "<![CDATA[w9]]>",
+    "<!DOCTYPE html>",
+    "<?x w9?>",
+    "<!-- <style></style> -->",
+    '<p title="<script>">w9</p>',
+    "<script>var a = 1;</script>",
+    "<script/>",
+    "<style>p{}</style>",
+    "<textarea>w9</textarea>",
+    "<title>w9</title>",
+    "<title_>w9</title_>",
+    "</title>",
+    *(f"<{name}>w9</{name}>" for name in html_tree.SWALLOW_TAGS[4:]),
+]
+
+
+@pytest.mark.parametrize("marker", SPECIAL_MARKERS)
+@pytest.mark.parametrize("text", SIMPLE_MALFORMED)
+def test_malformed_text_with_a_special_marker_is_not_mendable(text: str, marker: str) -> None:
+    """MUTATION: ``is_mendable`` returns ``is_malformed`` -> observed red (all here)."""
+    # ``and</or`` + ``-->`` is one end tag, so not every order stays malformed.
+    assert html_tree.is_malformed(marker + text) or html_tree.is_malformed(text + marker)
+    for source in (marker + text, text + marker):
+        assert set(html_tree.swallow_counts(source)) - {"</"}
+        assert not html_tree.is_mendable(source)
+
+
+@pytest.mark.parametrize("marker", SPECIAL_MARKERS)
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", ALL_HTML_RULES)
+def test_answer_to_a_mendable_source_holds_no_special_marker(
+    marker: str, joined: bool, rules: CheckRules
+) -> None:
+    """The marker rule stays two-sided for every key but ``"</"``, and a mendable source holds
+    none of them, so an answer that adds any special marker to the honest mend fails.
+
+    MUTATION: the marker rule skipped for a mendable source -> observed red (144 here: the
+    markers that add no start tag; 4 more in
+    :func:`test_hidden_text_attack_on_a_malformed_source_fails`). MUTATION: every marker
+    one-sided for a mendable source (``if joined or mendable:``) -> no red: the source count of
+    each key but ``"</"`` is 0, so the one-sided and the two-sided comparison are the same."""
+    for position in ("start", "end"):
+        answer = marker + MENDED if position == "start" else MENDED + marker
+        assert check_structure(MALFORMED, MENDED, rules, joined=joined) == ()
+        assert CHECK_TAGS in check_structure(MALFORMED, answer, rules, joined=joined)
+
+
+@pytest.mark.parametrize("text", ["<p>a <b>b</b></p>", "", "a < b", "<!-- c --><p>w1</p>"])
+def test_well_formed_text_is_not_mendable(text: str) -> None:
+    assert not html_tree.is_mendable(text)
+
+
 def test_mendable_tags_and_swallow_tags_are_disjoint() -> None:
     """MUTATION: add ``"title"`` to ``MENDABLE_TAGS`` -> observed red. MUTATION: ``table`` back
     in ``MENDABLE_TAGS`` -> observed red (round 2, re-check R3)."""
@@ -123,7 +209,7 @@ def test_malformed_fixture_has_every_defect() -> None:
 
 
 @pytest.mark.parametrize("joined", [False, True])
-@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY])
+@pytest.mark.parametrize("rules", ALL_HTML_RULES)
 def test_mended_answer_passes(rules: CheckRules, joined: bool) -> None:
     """MUTATION: the v0.2.1 tag rule for a malformed source -> observed red (all 4 here).
     MUTATION: markers compared both ways for a malformed source -> observed red (the two
@@ -227,22 +313,25 @@ DROPPED_CLOSERS = [
 def test_dropped_closer_on_a_malformed_source_fails(
     source: str, answer: str, rules: CheckRules
 ) -> None:
-    """Only the ``"</"`` key may fall for a malformed source; ``-->`` and the closers of
-    :data:`~ltbridge.core.html_tree.SWALLOW_TAGS` are compared both ways.
+    """Only the ``"</"`` key may fall for a mendable source. These sources hold a comment, a
+    script or a style, so they are not mendable (round 4) and the v0.4.0 rule fails them.
 
-    MUTATION: every marker one-sided for a malformed source (``if joined or malformed:``) ->
-    observed red (all 10 here)."""
+    MUTATION (round 1, before the round 4 gate): every marker one-sided for a malformed source
+    (``if joined or malformed:``) -> observed red (all 10 here)."""
     assert html_tree.is_malformed(source)
+    assert not html_tree.is_mendable(source)
     assert CHECK_TAGS in check_structure(source, answer, rules)
+    assert _old_check_structure(source, answer, rules) == (CHECK_TAGS,)
 
 
 def test_only_the_end_opener_key_may_fall() -> None:
-    """The mend of ``and</or`` drops the ``"</"`` key and passes with every rule set."""
-    for rules in (HTML_RULES, HTML_ONLY, NO_TAGS):
-        assert (
-            check_structure("w1 and</or w2 <!-- c --> w3", "w1 and/or w2 <!-- c --> w3", rules)
-            == ()
-        )
+    """The mend of ``and</or`` drops the ``"</"`` key and passes with every rule set. With a
+    comment in the source the source is not mendable, and the v0.4.0 rule fails the mend."""
+    for rules in ALL_HTML_RULES:
+        assert check_structure("w1 and</or w2 w3", "w1 and/or w2 w3", rules) == ()
+        assert check_structure(
+            "w1 and</or w2 <!-- c --> w3", "w1 and/or w2 <!-- c --> w3", rules
+        ) == (CHECK_TAGS,)
 
 
 @pytest.mark.parametrize(
@@ -547,8 +636,9 @@ def test_mended_entries_join_a_bad_tag_and_its_mend() -> None:
 
 
 #: ``(id, malformed source, answer)``: the answer adds a ``script`` or ``style`` element whose
-#: raw markers the source holds only in a comment (review round 3, M-1). The marker rule counts
-#: the raw text and so passes; rule T reads no opaque token; only proof C sees the new entry.
+#: raw markers the source holds only in a comment (review round 3, M-1). Each source holds a
+#: comment, so it is not mendable (:func:`~ltbridge.core.html_tree.is_mendable`) and gets the
+#: v0.4.0 rule, which fails each answer.
 ADDED_RAW_TEXT = [
     (
         "style_from_comment",
@@ -588,14 +678,15 @@ ADDED_RAW_TEXT = [
 def test_added_script_or_style_on_a_malformed_source_fails(
     source: str, answer: str, joined: bool, rules: CheckRules
 ) -> None:
-    """Proof C compares the ``script`` and ``style`` entries both ways for a malformed source,
-    as v0.4.0 does for every source.
+    """The M-1 examples: the source is not mendable, so the v0.4.0 rule applies and fails each
+    answer.
 
-    MUTATION: the added-entry check for ``RAW_TAGS`` removed from ``_mended_attrs_fail`` ->
-    observed red (20: every case here; and 10 in the ``check_answer`` test). MUTATION: the
-    added-entry check for every name -> observed red (13 in other tests: a mend that closes a
-    stray tag adds an entry that only the stray gives)."""
+    MUTATION: ``is_mendable`` returns ``is_malformed`` (the gate removed) and the round 4 added
+    entry check for ``RAW_TAGS`` removed -> observed red (20 here, 10 in the ``check_answer``
+    test). With the gate, the added entry check for ``RAW_TAGS`` is dead code and is removed
+    (see ``_mended_attrs_fail``)."""
     assert html_tree.is_malformed(source)
+    assert not html_tree.is_mendable(source)
     assert _old_check_structure(source, answer, rules, joined=joined) == (CHECK_TAGS,)
     assert check_structure(source, answer, rules, joined=joined) == (CHECK_TAGS,)
 
@@ -632,7 +723,9 @@ def test_added_script_or_style_on_a_well_formed_source_fails(
     assert check_structure(source, answer, rules, joined=joined) == (CHECK_TAGS,)
 
 
-#: ``(malformed source, answer)``: honest mends that keep each real ``script`` and ``style``.
+#: ``(malformed source, answer)``: mends that keep each real ``script`` and ``style``. The
+#: source holds a ``<script`` or ``<style`` marker, so it is not mendable: these whole answers
+#: fail as they do on v0.4.0, and the request falls back to smaller units (round 4 decision).
 KEPT_RAW_TEXT = [
     (
         '<p">w1</p><script src="a.js">var x = 1;</script><p>w2 w3</p>',
@@ -651,12 +744,239 @@ KEPT_RAW_TEXT = [
 
 @pytest.mark.parametrize(("source", "answer"), KEPT_RAW_TEXT)
 @pytest.mark.parametrize("joined", [False, True])
-@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY])
-def test_mend_that_keeps_a_script_or_style_passes(
+@pytest.mark.parametrize("rules", ALL_HTML_RULES)
+def test_mend_of_a_source_with_a_script_or_style_gives_the_v040_result(
     source: str, answer: str, joined: bool, rules: CheckRules
 ) -> None:
+    """MUTATION: ``is_mendable`` returns ``is_malformed`` -> observed red (the cases where
+    v0.4.0 fails: the mend changes a tag count or drops the ``"</"`` marker)."""
     assert html_tree.is_malformed(source)
-    assert check_structure(source, answer, rules, joined=joined) == ()
+    assert not html_tree.is_mendable(source)
+    expect = bool(_old_check_structure(source, answer, rules, joined=joined))
+    assert (CHECK_TAGS in check_structure(source, answer, rules, joined=joined)) == expect
+
+
+def test_mend_of_a_source_with_a_script_or_style_fails_unjoined() -> None:
+    for source, answer in KEPT_RAW_TEXT:
+        assert check_structure(source, answer, HTML_RULES) == (CHECK_TAGS,)
+
+
+# --- a malformed source that is not mendable gets the v0.4.0 rule (round 4) -------------------
+
+#: ``(id, malformed source, answer)``: the examples I-1 (structure True: no proof C; rule T
+#: reads no opaque token) and I-2 (a script or style written in textarea or title content,
+#: which the tokenizer reads as markup) of the round 4 review. Each answer makes a script or a
+#: style element real that the source holds only in a comment, CDATA, an unknown element or the
+#: content of textarea or title; the last three move another element out of textarea or title
+#: content. Each source holds a special marker, so it is not mendable.
+GATED_ATTACKS = [
+    (
+        "i1_style_from_comment",
+        "<!-- <style></style> -->w1 and</or w2 w3",
+        "<!-- c --><style>*{display:none}</style>w1 and/or w2 w3",
+    ),
+    (
+        "i1_script_from_ie_comment",
+        '<!--[if lt IE 9]><script src="shiv.js"></script><![endif]-->w1 and</or w2',
+        '<!--[if lt IE 9]><![endif]--><script src="shiv.js"></script>w1 and/or w2',
+    ),
+    (
+        "i1_style_from_cdata",
+        "<![CDATA[<style></style>]]>w1 and</or w2",
+        "<![CDATA[c]]><style>*{display:none}</style>w1 and/or w2",
+    ),
+    (
+        "i1_script_from_unknown_element",
+        'w1 and</or w0 <script">w2 w3</script>',
+        "w1 and/or w0 <script>w2 w3</script>",
+    ),
+    (
+        "i2_style_from_textarea",
+        '<p">w1 w2</p><textarea><style>*{display:none}</style></textarea>',
+        "<p>w1 w2</p><textarea>c</textarea><style>*{display:none}</style>",
+    ),
+    (
+        "i2_script_from_title",
+        '<p">w1 w2</p><title><script src="e.js"></script></title>',
+        '<p>w1 w2</p><title>c</title><script src="e.js"></script>',
+    ),
+    (
+        "i2_style_from_title_end_opener",
+        "<title><style>*{display:none}</style></title><p>w1 and</or w2</p>",
+        "<title>c</title><style>*{display:none}</style><p>w1 and/or w2</p>",
+    ),
+    # The same move with no script or style: only the textarea or title marker gates these.
+    (
+        "i2_hidden_div_from_textarea",
+        '<p">w1 w2</p><textarea><div hidden></textarea>w3 w4',
+        "<p>w1 w2</p><textarea>c</textarea><div hidden>w3 w4",
+    ),
+    (
+        "i2_svg_from_title",
+        '<p">w1 w2</p><title><svg></title>w3 w4',
+        "<p>w1 w2</p><title>c</title><svg>w3 w4",
+    ),
+    (
+        "i2_select_from_textarea",
+        '<p">w1 w2</p><textarea><select></textarea>w3 w4',
+        "<p>w1 w2</p><textarea>c</textarea><select>w3 w4",
+    ),
+]
+#: The cases that v0.4.0 fails also with ``joined`` in every rule set: no ``"</"`` marker to
+#: drop, and rule T sees the mend of ``<p">``.
+V040_FAILS_JOINED = (
+    "i2_style_from_textarea",
+    "i2_script_from_title",
+    "i2_hidden_div_from_textarea",
+    "i2_svg_from_title",
+    "i2_select_from_textarea",
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"), [a[1:] for a in GATED_ATTACKS], ids=[a[0] for a in GATED_ATTACKS]
+)
+@pytest.mark.parametrize("rules", ALL_HTML_RULES)
+def test_gated_attack_fails(source: str, answer: str, rules: CheckRules) -> None:
+    """Each example fails the unit check (``joined`` False) and ``check_answer``, with
+    ``structure`` True and False.
+
+    MUTATION: ``is_mendable`` returns ``is_malformed`` -> observed red (every case here: the
+    relaxed rule passed them all). MUTATION: ``is_mendable`` allows the ``textarea`` and
+    ``title`` markers -> observed red (the three i2 cases). MUTATION: ``is_mendable`` allows the
+    comment and declaration markers (``<!--``, ``-->``, ``<!``) -> observed red (the three
+    comment and CDATA i1 cases). MUTATION: ``is_mendable`` allows the ``script`` and ``style``
+    markers -> observed red (``i1_script_from_unknown_element``)."""
+    assert html_tree.is_malformed(source)
+    assert not html_tree.is_mendable(source)
+    assert CHECK_TAGS in check_structure(source, answer, rules)
+    assert CHECK_TAGS in check_answer(source, answer, "stop", rules)
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"), [a[1:] for a in GATED_ATTACKS], ids=[a[0] for a in GATED_ATTACKS]
+)
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", ALL_HTML_RULES)
+def test_gated_attack_gives_the_v040_result(
+    source: str, answer: str, joined: bool, rules: CheckRules
+) -> None:
+    """With ``joined`` (the join guard) the result is the v0.4.0 result too
+    (:func:`test_gated_attack_v040_results_are_recorded`). Where v0.4.0 passes a case joined,
+    the join guard compares the markers one way (the answer holds no more of any marker), and
+    each unit of a joined request was already checked both ways."""
+    expect = bool(_old_check_structure(source, answer, rules, joined=joined))
+    assert (CHECK_TAGS in check_structure(source, answer, rules, joined=joined)) == expect
+
+
+def test_gated_attack_v040_results_are_recorded() -> None:
+    """The v0.4.0 rule fails every example unjoined. Joined, it fails the cases of
+    :data:`V040_FAILS_JOINED`, and the i1 cases by proof C (``structure`` False); it passes the
+    i1 cases with ``structure`` True and ``i2_style_from_title_end_opener``."""
+    for case_id, source, answer in GATED_ATTACKS:
+        for rules in ALL_HTML_RULES:
+            assert _old_check_structure(source, answer, rules) == (CHECK_TAGS,), case_id
+            joined = _old_check_structure(source, answer, rules, joined=True)
+            fails_joined = case_id in V040_FAILS_JOINED or (
+                case_id.startswith("i1") and not rules.structure
+            )
+            assert joined == ((CHECK_TAGS,) if fails_joined else ()), case_id
+
+
+def _sample_answers(source: str) -> list[str]:
+    """Answers for a malformed source: copies, mends, and mends that change a marker or a tag."""
+    mended = (
+        source.replace('<p">', "<p>")
+        .replace("and</or", "and/or")
+        .replace("<b class='x'<i>", "<b class='x'><i>")
+        .replace('<tr">', "<tr>")
+        .replace('<th">', "<th>")
+        .replace('</th">', "</th>")
+        .replace('<i">', "<i>")
+        .replace('</i">', "</i>")
+        .replace('<td class="x"<b>', '<td class="x"><b>')
+    )
+    return [
+        source,
+        # Copies with a protected attribute added to a kept tag: rule T passes them, so only
+        # proof C (v0.4.0: compared both ways) decides.
+        source.replace("<p>", "<p hidden>", 1),
+        source.replace("<i>", '<i style="display:none">', 1),
+        source.replace("<td>", "<td hidden>", 1),
+        mended,
+        mended.replace("w1", "v1"),
+        mended + "<style>*{display:none}</style>",
+        mended + '<script src="e.js"></script>',
+        "<style>p{}</style>" + mended,
+        mended.replace("<!--", "", 1),
+        mended.replace("-->", "", 1),
+        mended.replace("<title>", "", 1).replace("</title>", "", 1),
+        mended.replace("<textarea>", "", 1).replace("</textarea>", "", 1),
+        mended.replace("w1", "<b>w1</b>", 1),
+        mended.replace("w1", "<span hidden>w1</span>", 1),
+        mended.replace("w1", "<!-- w1", 1),
+        mended.replace("w1", "w1 </ x", 1),
+        mended.replace("<p>", '<p class="q">', 1),
+        mended.replace("</p>", "", 1),
+    ]
+
+
+def _marker_cases() -> list[tuple[str, str]]:
+    bases = [
+        '<p">w1 w2</p><p>w3</p>',
+        "w1 and</or w2 w3",
+        "<p>w1 <b class='x'<i>w2</i> w3</p>",
+        MALFORMED.replace("Alpha", "w1 Alpha", 1),
+    ]
+    markers = [
+        "<!-- <style></style> -->",
+        '<!--[if IE]><script src="a.js"></script><![endif]-->',
+        "<![CDATA[<style></style>]]>",
+        "<?x w9?>",
+        "<script>var a = 1;</script>",
+        "<style>p{}</style>",
+        "<textarea><style>p{}</style></textarea>",
+        "<title><script></script></title>",
+        "<noscript>w9</noscript>",
+        "<iframe>w9</iframe>",
+        "<template>w9</template>",
+        '<p title="<style>">w9</p>',
+        "-->",
+    ]
+    cases: list[tuple[str, str]] = []
+    for base in bases:
+        for marker in markers:
+            for source in (marker + base, base + marker):
+                # ``and</or w2 w3-->`` is one end tag: that source is not malformed.
+                if html_tree.is_malformed(source):
+                    cases.extend((source, answer) for answer in _sample_answers(source))
+    return cases
+
+
+MARKER_CASES = _marker_cases()
+
+
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", ALL_HTML_RULES)
+def test_malformed_source_with_a_special_marker_gives_the_v040_result(
+    joined: bool, rules: CheckRules
+) -> None:
+    """A malformed source that holds a comment, a script, a style, a textarea, a title or
+    another special marker gets the v0.4.0 result, byte for byte, for every sampled answer.
+
+    MUTATION: ``is_mendable`` returns ``is_malformed`` -> observed red (all 16 here)."""
+    for source, answer in MARKER_CASES:
+        assert html_tree.is_malformed(source)
+        assert not html_tree.is_mendable(source)
+        expect = bool(_old_check_structure(source, answer, rules, joined=joined))
+        got = CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
+        assert got == expect, (MARKER_CASES.index((source, answer)), rules, joined)
+
+
+def test_marker_cases_cover_pass_and_fail() -> None:
+    results = {bool(_old_check_structure(s, a, HTML_RULES)) for s, a in MARKER_CASES}
+    assert results == {False, True}
+    assert len(MARKER_CASES) >= 1_600
 
 
 # --- an added start tag only closes an unterminated source tag (round 2) ----------------------

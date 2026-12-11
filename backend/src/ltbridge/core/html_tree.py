@@ -548,7 +548,7 @@ def swallow_counts(text: str) -> Counter[str]:
 
 
 #: Elements whose bare start tag cannot hide the text after it, outside the containers of
-#: :data:`NO_ADDED_TAG_CONTAINERS`: an answer to a malformed source may add a start tag of one
+#: :data:`NO_ADDED_TAG_CONTAINERS`: an answer to a mendable source may add a start tag of one
 #: of these names when it mends the markup (``<tr>`` for ``<tr">``, a ``<td`` with no ``>``
 #: closed as ``<td>``), except in a text that holds such a container. No name of :data:`SWALLOW_TAGS`, and no element
 #: that a browser does not show as text (``svg``, ``math``, ``select``, ``details``, ...).
@@ -594,9 +594,9 @@ def is_malformed(text: str) -> bool:
     """True when ``text`` holds malformed markup that an answer may mend: unterminated markup
     (:func:`stray_markup_count`), a start or end tag whose browser name is not its tokenizer
     name (``<tr">``, ``</i">``, ``<title_>``), or a ``</`` in text (the ``"</"`` key of
-    :func:`swallow_counts`). A source that is not malformed is checked by the v0.4.0 rules
-    (the v0.2.1 rules plus proof C), byte for byte
-    (:func:`~ltbridge.core.checks.check_structure`)."""
+    :func:`swallow_counts`). Only a malformed source that is also :func:`is_mendable` gets the
+    relaxed rules; every other source is checked by the v0.4.0 rules (the v0.2.1 rules plus
+    proof C), byte for byte (:func:`~ltbridge.core.checks.check_structure`)."""
     tokens = tokenize_html(text)
     for t in tokens:
         if t.kind == "text":
@@ -607,6 +607,26 @@ def is_malformed(text: str) -> bool:
         elif t.kind in ("start", "end") and _is_bad_tag(text, t):
             return True
     return False
+
+
+def is_mendable(text: str) -> bool:
+    """True when ``text`` is a simple malformed source: :func:`is_malformed`, and its
+    :func:`swallow_counts` hold no key other than ``"</"``. So the raw text holds no comment
+    opener or closer, no ``<!``, no ``<?``, and no ``<script``, ``<style``, ``<textarea``,
+    ``<title`` or other :data:`SWALLOW_TAGS` marker, in any position (in a comment, an
+    attribute value or the content of an element included).
+
+    Only such a source gets the relaxed rules for a malformed source in
+    :func:`~ltbridge.core.checks.check_structure`. Markup that the tokenizer or a browser reads
+    in a special way (a comment, CDATA, a script, a style, the content of a textarea or a title)
+    can make a script or a style real in the answer that the relaxed rules do not count (round
+    4 review, I-1 and I-2). A malformed source that holds such a marker gets the v0.4.0 rules,
+    as a well-formed source does.
+
+    The keys of :func:`swallow_counts` other than ``"</"`` are the matches of one regular
+    expression on the raw text, so this test needs no tokenizer pass for them, and it is made
+    first: a text with a special marker costs no :func:`is_malformed` pass."""
+    return _SWALLOW.search(text) is None and is_malformed(text)
 
 
 def _mended_name(text: str, tok: Token) -> str:
@@ -620,8 +640,8 @@ def _mended_name(text: str, tok: Token) -> str:
 
 
 def mended_tag_counts(text: str) -> tuple[Counter[str], Counter[str], Counter[str]]:
-    """``(start tags, end tags, bad tags)`` of ``text``, for a comparison with a malformed
-    source (:func:`is_malformed`).
+    """``(start tags, end tags, bad tags)`` of ``text``, for a comparison with a mendable
+    source (:func:`is_mendable`).
 
     The start and end tags are counted as in :func:`tag_counts`, but under the mended name
     (:func:`_mended_name`), so the ``<tr>`` of an answer pays for the ``<tr">`` of its source;
