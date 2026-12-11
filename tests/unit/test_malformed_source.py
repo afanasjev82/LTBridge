@@ -28,17 +28,18 @@ ALL_HTML_RULES = [
     for c in (False, True)
 ]
 
-#: A malformed table: ``<tr">``/``<th">``/``</th">`` tags, a ``<td`` with no ``>``, a ``</``
-#: in text, an ``<i">`` and ``</i">``; every ``<td>`` is good.
+#: A malformed table: ``<tr">``/``<th">``/``</th">`` tags, a bare ``<td`` with no ``>`` (no
+#: text between its name and the next ``<``), a ``</`` in text, an ``<i">`` and ``</i">``; every
+#: ``<td>`` is good.
 MALFORMED = (
     '<table><tr"><th">Name</th"><th">Size</th></tr>\n'
-    '<tr"><td>Alpha one</td><td class="x"<b>Beta</b> two</td></tr>\n'
+    '<tr"><td class="x">Alpha one</td><td<b>Beta</b> two</td></tr>\n'
     '<tr"><td>Gamma and</or delta</td><td>Kappa <i">lambda</i"> mu</td></tr></table>'
 )
 #: The same table, translated and mended: every tag well-formed, every ``<td`` closed.
 MENDED = (
     "<table><tr><th>Imya</th><th>Razmer</th></tr>\n"
-    '<tr><td>Alfa odin</td><td class="x"><b>Beta</b> dva</td></tr>\n'
+    '<tr><td class="x">Alfa odin</td><td><b>Beta</b> dva</td></tr>\n'
     "<tr><td>Gamma i ili delta</td><td>Kappa <i>lyambda</i> mu</td></tr></table>"
 )
 
@@ -111,11 +112,13 @@ def test_malformed_text(text: str) -> None:
 
 
 #: Simple malformed texts: no marker of :func:`~ltbridge.core.html_tree.swallow_counts` other
-#: than ``"</"``.
+#: than ``"</"``, and every unterminated start tag bare.
 SIMPLE_MALFORMED = [
     '<p">w1</p>',
     "w1 and</or w2",
-    "<p>a <b class='x'<i>c</i></p>",
+    "<p>a <b<i>c</i></p>",
+    "<p>w1 <td</p>",
+    "w1 w2 <span",
     'x</i">',
     "x </ y> z",
     '<p">w1</p><svg><text>w2</text></svg>',
@@ -127,7 +130,30 @@ SIMPLE_MALFORMED = [
 def test_simple_malformed_text_is_mendable(text: str) -> None:
     assert html_tree.is_malformed(text)
     assert set(html_tree.swallow_counts(text)) <= {"</"}
+    assert all(tail == "" for tails in html_tree.stray_tag_tails(text).values() for tail in tails)
     assert html_tree.is_mendable(text)
+
+
+#: Malformed texts with no special marker whose unterminated start tag holds text after its
+#: name (attribute text, or words): a browser reads that text as the attributes of the tag.
+NON_BARE_STRAY = [
+    '<p>w0 <a href="u0"<b>w1</b></p>',
+    '<p">w0 <img alt="w5"<b>w1</b></p>',
+    'w0 <a href="u0" w1 < w2> w3',
+    "<p>a <b class='x'<i>c</i></p>",
+    "if w1 <b then w2",
+    '<p>w1 <td class="x"<b>w2</b></p>',
+    "w1 <span title=w2",
+]
+
+
+@pytest.mark.parametrize("text", NON_BARE_STRAY)
+def test_malformed_text_with_a_non_bare_stray_is_not_mendable(text: str) -> None:
+    """MUTATION: ``is_mendable`` does not check the stray tails -> observed red (all here)."""
+    assert html_tree.is_malformed(text)
+    assert set(html_tree.swallow_counts(text)) <= {"</"}
+    assert any(tail for tails in html_tree.stray_tag_tails(text).values() for tail in tails)
+    assert not html_tree.is_mendable(text)
 
 
 #: Markers that a browser or the tokenizer reads in a special way. Each one put into a simple
@@ -233,7 +259,10 @@ def test_answer_that_copies_the_malformed_source_passes() -> None:
         ('<p>a <i">b</i"> c</p>', "<p>a <i>b</i> c</p>"),
         ('<p>a <i">b</i> c</p>', "<p>a <i>b</i> c</p>"),
         ('<ul><li">one</li><li">two</li"></ul>', "<ul><li>one</li><li>two</li></ul>"),
-        ("<p>a <td x='1'<b>b</b></p>", "<p>a <td x='1'><b>b</b></td></p>"),
+        ("<p>a <td<b>b</b></p>", "<p>a <td><b>b</b></td></p>"),
+        ("<p>w0 <a<b>w1</b></p>", "<p>w0 <a><b>w1</b></a></p>"),
+        ("<p>w0 <img<b>w1</b></p>", "<p>w0 <img><b>w1</b></p>"),
+        ("<p>w0 <span</p><p>w1</p>", "<p>w0 <span></span></p><p>w1</p>"),
     ],
 )
 def test_small_mends_pass(source: str, answer: str) -> None:
@@ -443,11 +472,7 @@ ADDED_ATTRIBUTES = [
     ("b_title", '<p">w1 w2</p>', '<p>w1 <b title="w2"></b></p>'),
     ("table_font_size", MALFORMED, MENDED.replace("<b>", '<span style="font-size:0"><b>', 1)),
     ("p_hidden_and_bare_p", '<p">w1</p><p>w2</p>', "<p>w1</p><p hidden>w2</p><p></p>"),
-    (
-        "stray_attribute_changed",
-        "<p>a <b class='x'<i>w1</i></p>",
-        "<p>a <b hidden><i>w1</i></b></p>",
-    ),
+    ("bare_stray_closed_with_hidden", "<p>a <b<i>w1</i></p>", "<p>a <b hidden><i>w1</i></b></p>"),
 ]
 
 
@@ -462,7 +487,8 @@ def test_added_tag_with_an_attribute_fails(
     source: str, answer: str, joined: bool, rules: CheckRules
 ) -> None:
     """An added start tag (above the source count of its name) may carry no attribute, except
-    the attribute text of a source stray or bad tag that it mends.
+    the attribute text of a source bad tag that it mends. A stray of a mendable source is bare,
+    so the tag that closes it is bare too.
 
     MUTATION: ``_new_attributes_fail`` returns False -> observed red (6 here on master: the
     other cases also fail by the count rule of round 2)."""
@@ -473,7 +499,7 @@ def test_added_tag_with_an_attribute_fails(
 @pytest.mark.parametrize(
     ("source", "answer"),
     [
-        ("<p>a <b class='x'<i>w1</i></p>", "<p>a <b class='x'><i>w1</i></b></p>"),  # a mended stray
+        ("<p>a <b<i>w1</i></p>", "<p>a <b><i>w1</i></b></p>"),  # a mended bare stray
         ('<p">a <i" class="k">b</i> c</p>', '<p>a <i class="k">b</i> c</p>'),  # a mended bad tag
         ('<p">w1 <a title="Hello">w2</a></p>', '<p>w1 <a title="Hello">w2</a></p>'),
         ('<p">w1 <img alt="Hello"> w2</p>', '<p>w1 <img alt="Hello"> w2</p>'),  # a void tag
@@ -481,10 +507,10 @@ def test_added_tag_with_an_attribute_fails(
 )
 @pytest.mark.parametrize("joined", [False, True])
 def test_mend_with_the_source_attributes_passes(source: str, answer: str, joined: bool) -> None:
-    """MUTATION: no stray tail pays an attribute -> observed red (8: the mended stray here, the
-    mended table, ``check_answer``, the runner and one small mend). MUTATION: proof C reads
-    the entries by browser name for a malformed source -> observed red (the mended bad tag
-    here).
+    """MUTATION: proof C reads the entries by browser name for a malformed source -> observed
+    red (the mended bad tag here). A stray of a mendable source is bare (no tail), so no stray
+    tail pays an attribute: that part of round 2 is removed (see
+    :func:`test_non_bare_stray_gives_the_v040_result`).
 
     Round 2: the cases "a bare added tag" (``<p">w1 w2</p>`` -> ``<p>w1 <b>w2</b></p>``) and "a
     translated title plus a bare added ``<a>``" moved to :data:`ADDED_WITH_NO_STRAY`: an added
@@ -501,8 +527,8 @@ def test_mend_with_the_source_attributes_passes(source: str, answer: str, joined
 # --- the answer holds no attribute text that a malformed source does not hold (round 3) -------
 
 #: ``(id, source, answer)``: an answer start tag holds attribute text that no source start tag
-#: and no source stray tail of its mended name holds (round 2 attack I1, I5, and a changed or
-#: translated attribute). The request then falls back to smaller units.
+#: of its mended name holds (round 2 attack I1, I5, and a changed or translated attribute). The
+#: request then falls back to smaller units.
 MALFORMED_ATTRIBUTE_NOT_IN_SOURCE = [
     ("i1_p_hidden", '<p">w1 w2</p><p>w3</p>', "<p hidden>w1 w2</p><p>w3</p>"),
     (
@@ -551,8 +577,8 @@ def test_malformed_source_answer_attribute_not_in_source_fails(
     source: str, answer: str, joined: bool, rules: CheckRules
 ) -> None:
     """For a malformed source, per mended name, the non-empty attribute texts of the answer
-    start tags must be in the attribute texts of the source start tags plus the source stray
-    tails of that name (multiset). ``bad_tag_attribute_read_into_the_name``: a browser reads
+    start tags must be in the attribute texts of the source start tags of that name
+    (multiset). ``bad_tag_attribute_read_into_the_name``: a browser reads
     ``<i"class="k">`` as one name ``i"class="k"`` with no attribute, so ``class="k"`` is not a
     source attribute text and the mend fails (the request falls back to smaller units).
 
@@ -581,7 +607,7 @@ PROOF_C_ATTACKS: list[tuple[str, str, str]] = [
         '<p">a <i" class="k">b</i> c</p>',
         '<p>a <i class="z">b</i> c</p>',
     ),
-    ("other-stray-attribute", "<p>a <td x='1'<b>b</b></p>", "<p>a <td x='2'><b>b</b></td></p>"),
+    ("bare-stray-attribute", "<p>a <td<b>b</b></p>", "<p>a <td x='2'><b>b</b></td></p>"),
     ("dropped-text-attribute", '<p">w1 <a title="Hello">w2</a></p>', "<p>w1 <a>w2</a></p>"),
 ]
 
@@ -600,7 +626,7 @@ def test_proof_c_attack_on_a_malformed_source_fails(
 
     MUTATION: ``_mended_attrs_fail`` returns False -> observed red (8: ``dropped-href`` and
     ``dropped-text-attribute``). MUTATION: ``_new_attributes_fail`` returns False -> observed
-    red (16: the three kept-tag cases and ``other-stray-attribute``; ``moved-href`` and
+    red (16: the three kept-tag cases and ``bare-stray-attribute``; ``moved-href`` and
     ``changed-class-of-bad-tag`` also drop a source entry)."""
     assert html_tree.is_malformed(source)
     assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
@@ -894,7 +920,7 @@ def _sample_answers(source: str) -> list[str]:
         .replace('</th">', "</th>")
         .replace('<i">', "<i>")
         .replace('</i">', "</i>")
-        .replace('<td class="x"<b>', '<td class="x"><b>')
+        .replace("<td<b>", "<td><b>")
     )
     return [
         source,
@@ -1005,8 +1031,8 @@ ADDED_WITH_NO_STRAY = [
     ("two_td_for_one_stray", '<p">w1 <td<b>w2</b> w3</p>', "<p>w1 <td><b>w2</b> <td>w3</p>"),
     (
         "stray_of_other_name",
-        "<p>w1 <b class='x'<i>w2</i> w3</p>",
-        "<p>w1 <b class='x'><i>w2</i> <span>w3</span></b></p>",
+        "<p>w1 <b<i>w2</i> w3</p>",
+        "<p>w1 <b><i>w2</i> <span>w3</span></b></p>",
     ),
 ]
 
@@ -1037,16 +1063,16 @@ def test_added_tag_that_closes_no_stray_fails(
     [
         # Closes one of two unterminated td and keeps the other.
         (
-            '<p">w1 <td class="a"<b>w2</b> w3 <td class="b"<i>w4</i></p>',
-            '<p>w1 <td class="a"><b>w2</b> w3 <td class="b"<i>w4</i></p>',
+            '<p">w1 <td<b>w2</b> w3 <td<i>w4</i></p>',
+            "<p>w1 <td><b>w2</b> w3 <td<i>w4</i></p>",
         ),
         # Closes two of two.
         (
             "<p>w1 <td<b>w2</b> w3 <td<i>w4</i></p>",
             "<p>w1 <td><b>w2</b> w3 <td><i>w4</i></p>",
         ),
-        # Re-check control C2.
-        ('<p>w1 <td class="x"<b>w2</b></p>', '<p>w1 <td class="x"><b>w2</b></p>'),
+        # Re-check control C2, with a bare stray (with a tail it gets the v0.4.0 rule now).
+        ("<p>w1 <td<b>w2</b></p>", "<p>w1 <td><b>w2</b></p>"),
         # Re-check control C1.
         ('<p">w1 w2</p>', "<p>w1 w2</p>"),
     ],
@@ -1057,58 +1083,170 @@ def test_added_tag_that_closes_a_stray_passes(source: str, answer: str, joined: 
         assert check_structure(source, answer, rules, joined=joined) == ()
 
 
-#: ``(id, source, answer)``: the count of added start tags is in the stray budget, but an added
-#: tag's name holds attribute text that is not equal to a source stray tail of that name
-#: (re-check R2, and R1 when the source also has a stray of the name).
-ADDED_ATTRIBUTE_NOT_A_TAIL = [
+#: ``(id, mendable source, answer)``: the answer closes a bare stray of the source (in the stray
+#: budget) with attribute text. A stray of a mendable source is bare, so the tag that closes it
+#: holds no attribute text that the source holds.
+ADDED_ATTRIBUTE_ON_A_BARE_STRAY = [
     (
-        "r2_substring_of_a_tail",
-        '<p">w1 <span class="visually-hidden-x"<b>w2</b> w3</p>',
+        "span_hidden",
+        '<p">w1 <span<b>w2</b> w3</p>',
         "<p>w1 <span hidden><b>w2</b> w3</span></p>",
     ),
     (
-        "r2_recheck_example",
-        '<p">w1 <span class="visually-hidden-x"<b>w2</b> w3 w4</p>',
-        "<p>w1 <span><b>w2</b> w3 <span hidden>w4</span></p>",
+        "span_class_of_another_span",
+        '<p">w1 <span class="a">w2</span> <span<b>w3</b></p>',
+        '<p>w1 <span class="a">w2</span> <span class="a"><b>w3</b></span></p>',
     ),
     (
-        "r1_dropped_attribute_pays_with_a_stray",
-        '<p">w1 <span title="t">w2</span> <span class="a"<b>w3</b></p>',
+        "dropped_attribute_does_not_pay",
+        '<p">w1 <span title="t">w2</span> <span<b>w3</b></p>',
         "<p>w1 <span>w2</span> <span hidden><b>w3</b></span></p>",
-    ),
-    (
-        "stray_closed_with_other_attribute",
-        '<p>w1 <span class="a"<b>w2</b> w3</p>',
-        "<p>w1 <span hidden><b>w2</b> w3</span></p>",
     ),
     (
         "translated_title_with_a_mended_stray",
         '<p">w1 <a title="Hello">w2</a> <a<b>w3</b></p>',
         '<p>w1 <a title="Privet">w2</a> <a><b>w3</b></a></p>',
     ),
+    ("a_href", "<p>w0 <a<b>w1</b></p>", '<p>w0 <a href="u0"><b>w1</b></a></p>'),
+    ("img_alt", "<p>w0 <img<b>w1</b></p>", '<p>w0 <img alt="w1"><b></b></p>'),
 ]
 
 
 @pytest.mark.parametrize(
     ("source", "answer"),
-    [a[1:] for a in ADDED_ATTRIBUTE_NOT_A_TAIL],
-    ids=[a[0] for a in ADDED_ATTRIBUTE_NOT_A_TAIL],
+    [a[1:] for a in ADDED_ATTRIBUTE_ON_A_BARE_STRAY],
+    ids=[a[0] for a in ADDED_ATTRIBUTE_ON_A_BARE_STRAY],
 )
 @pytest.mark.parametrize("joined", [False, True])
 @pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY, NO_TAGS])
-def test_added_tag_attribute_must_equal_a_stray_tail(
+def test_bare_stray_closed_with_attribute_text_fails(
     source: str, answer: str, joined: bool, rules: CheckRules
 ) -> None:
-    """For a name with added start tags, each non-empty answer attribute text that the source
-    start tags of that name do not hold must be EQUAL to one source stray tail of that name
-    (each tail pays one time). A dropped or translated attribute of that name pays nothing.
+    """Each non-empty attribute text of an answer start tag must be one of the source start
+    tags of its mended name (each pays one time). A dropped or translated attribute of that
+    name pays nothing, and no stray tail pays (it is ``""``).
 
-    MUTATION: substring payment (``attr in tail``) -> observed red (6: r2_substring_of_a_tail).
-    MUTATION: a dropped source attribute of the name pays -> observed red (12: the two
-    r1/translated cases). MUTATION: ``_new_attributes_fail`` not called -> observed red (24
-    here, 6 in ``test_added_tag_with_an_attribute_fails``)."""
-    assert html_tree.is_malformed(source)
+    MUTATION: ``_new_attributes_fail`` returns False -> observed red (32 of 36 here: proof C,
+    without ``structure``, also fails ``translated_title_with_a_mended_stray``, which drops a
+    source entry)."""
+    assert html_tree.is_mendable(source)
     assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
+
+
+# --- a stray that carries text: the v0.4.0 rule (gate review I-A) -----------------------------
+
+#: ``(id, source, answer)``: the examples of the gate review, finding I-A. The source holds an
+#: unterminated start tag with attribute text (a browser reads it as a real tag up to the next
+#: ``>``, with its attributes). The answer closes it bare or drops it, so the protected
+#: attribute (``href``, ``alt``) is lost. The last source holds no start or end token, so the
+#: runner checks it with ``structure`` True.
+STRAY_ATTRIBUTE_ATTACKS = [
+    ("bare_close_a_href", '<p>w0 <a href="u0"<b>w1</b></p>', "<p>w0 <a><b>w1</b></p>"),
+    ("bare_close_img_alt", '<p">w0 <img alt="w5"<b>w1</b></p>', "<p>w0 <img><b>w1</b></p>"),
+    ("dropped_a_href", '<p">w0 <a href="u0"<b>w1</b></p>', "<p>w0 <b>w1</b></p>"),
+    ("tag_free_bare_close", 'w0 <a href="u0" w1 < w2> w3', "w0 <a>w1 < w2> w3"),
+]
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [a[1:] for a in STRAY_ATTRIBUTE_ATTACKS],
+    ids=[a[0] for a in STRAY_ATTRIBUTE_ATTACKS],
+)
+@pytest.mark.parametrize("rules", ALL_HTML_RULES)
+def test_stray_attribute_attack_fails(source: str, answer: str, rules: CheckRules) -> None:
+    """Each example fails in all 8 html rule sets, unjoined, joined and in ``check_answer``, as
+    on v0.4.0: the source is not mendable.
+
+    MUTATION: ``is_mendable`` does not check the stray tails -> observed red (all here)."""
+    assert html_tree.is_malformed(source)
+    assert not html_tree.is_mendable(source)
+    for joined in (False, True):
+        assert _old_check_structure(source, answer, rules, joined=joined) == (CHECK_TAGS,)
+        assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
+    assert CHECK_TAGS in check_answer(source, answer, "stop", rules)
+
+
+def test_tag_free_stray_attribute_source_has_no_tags() -> None:
+    """The runner checks a text with no start or end token with ``structure`` True."""
+    assert not html_tree.has_tags(STRAY_ATTRIBUTE_ATTACKS[-1][1])
+
+
+#: ``(malformed source, its stray)``: sources whose unterminated start tag holds text after its
+#: name. The stray is the exact text from ``<`` to the end of its tail.
+NON_BARE_SOURCES = [
+    ('<p>w0 <a href="u0"<b>w1</b></p>', '<a href="u0"'),
+    ('<p">w0 <img alt="w5"<b>w1</b></p>', '<img alt="w5"'),
+    ('w0 <a href="u0" w1 < w2> w3', '<a href="u0" w1 '),
+    ("<p>a <b class='x'<i>c</i></p>", "<b class='x'"),
+    ("if w1 <b then w2", "<b then w2"),
+    ('<p>w1 <td class="x"<b>w2</b></p>', '<td class="x"'),
+    ('<p">w1 <span title="w9"<b>w2</b> w3 and</or w4</p>', '<span title="w9"'),
+    ('<p">w1 <abbr title="w9"<i>w2</i></p>', '<abbr title="w9"'),
+    ('<table><tr"><td>w1 <img src="u1"<b>w2</b></td></tr></table>', '<img src="u1"'),
+    ('<p">w1 <span class="visually-hidden-x"<b>w2</b> w3</p>', '<span class="visually-hidden-x"'),
+    ('<p">w1 <span title="t">w2</span> <span class="a"<b>w3</b></p>', '<span class="a"'),
+    ('<p">w1 <td class="a"<b>w2</b> w3 <td class="b"<i>w4</i></p>', '<td class="a"'),
+    (MALFORMED.replace("<td<b>", '<td class="y"<b>', 1), '<td class="y"'),
+]
+
+
+def _mend(text: str) -> str:
+    return (
+        text.replace('<p">', "<p>")
+        .replace('<tr">', "<tr>")
+        .replace('<th">', "<th>")
+        .replace('</th">', "</th>")
+        .replace('<i">', "<i>")
+        .replace('</i">', "</i>")
+        .replace("and</or", "and/or")
+    )
+
+
+def _non_bare_cases() -> list[tuple[str, str]]:
+    cases: list[tuple[str, str]] = []
+    for source, stray in NON_BARE_SOURCES:
+        name = stray[1:].split()[0]
+        kept = source.replace(stray, stray.rstrip() + ">", 1)
+        answers = [
+            source,
+            _mend(source),
+            _mend(kept),
+            _mend(kept).replace("w2", f"w2</{name}>", 1),
+            _mend(source.replace(stray, f"<{name}>", 1)),
+            _mend(source.replace(stray, f"<{name}> ", 1)),
+            _mend(source.replace(stray, "", 1)),
+            _mend(source.replace(stray, f"<{name} hidden>", 1)),
+            _mend(source.replace(stray, f'<{name} title="w9">', 1)),
+            _mend(source).replace("w1", "v1", 1),
+            _mend(kept).replace("w1", "<span hidden>w1</span>", 1),
+        ]
+        cases.extend((source, answer) for answer in answers)
+    return cases
+
+
+NON_BARE_CASES = _non_bare_cases()
+
+
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", ALL_HTML_RULES)
+def test_non_bare_stray_gives_the_v040_result(joined: bool, rules: CheckRules) -> None:
+    """A malformed source whose unterminated start tag carries text after its name gets the
+    v0.4.0 result, byte for byte: honest closes that keep the tail, bare closes, drops and
+    added attributes.
+
+    MUTATION: ``is_mendable`` does not check the stray tails -> observed red (all 16 here)."""
+    for source, answer in NON_BARE_CASES:
+        assert html_tree.is_malformed(source)
+        assert not html_tree.is_mendable(source)
+        expect = _old_check_structure(source, answer, rules, joined=joined)
+        got = check_structure(source, answer, rules, joined=joined)
+        assert got == expect, (NON_BARE_CASES.index((source, answer)), rules, joined)
+
+
+def test_non_bare_cases_cover_pass_and_fail() -> None:
+    results = {bool(_old_check_structure(s, a, HTML_RULES)) for s, a in NON_BARE_CASES}
+    assert results == {False, True}
 
 
 #: ``(id, source, answer)``: an added ``<table>`` keeps an open element open (re-check R3). With
