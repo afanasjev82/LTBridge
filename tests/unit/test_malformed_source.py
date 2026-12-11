@@ -413,7 +413,10 @@ def test_added_tag_in_a_source_with_svg_or_math_fails(
     """No start tag may be added when the source or the answer holds a container of
     :data:`~ltbridge.core.html_tree.NO_ADDED_TAG_CONTAINERS`.
 
-    MUTATION: ``holds_no_added_tag_container`` returns False -> observed red (all 24 here)."""
+    MUTATION: ``holds_no_added_tag_container`` returns False -> observed red (all 24 here
+    before round 2). Since round 2 the stray budget fails these answers first (the sources hold
+    no stray): no red here; :func:`test_stray_closed_in_a_no_added_tag_container_fails` pins the
+    guard (gate review m-3)."""
     assert html_tree.is_malformed(source)
     assert check_structure(source, answer, rules) == (CHECK_TAGS,)
 
@@ -1247,6 +1250,47 @@ def test_non_bare_stray_gives_the_v040_result(joined: bool, rules: CheckRules) -
 def test_non_bare_cases_cover_pass_and_fail() -> None:
     results = {bool(_old_check_structure(s, a, HTML_RULES)) for s, a in NON_BARE_CASES}
     assert results == {False, True}
+
+
+# --- no added start tag in a source with svg, math, select or datalist (gate review m-3) ------
+
+#: ``(id, mendable source, answer)``: the answer closes a bare stray inside a container of
+#: :data:`~ltbridge.core.html_tree.NO_ADDED_TAG_CONTAINERS`. The stray budget pays for the
+#: added start tag, so only :func:`~ltbridge.core.html_tree.holds_no_added_tag_container`
+#: fails these answers.
+CONTAINER_STRAY_CLOSES = [
+    (
+        "svg_td",
+        '<p">w0</p><svg><text>w1 <td</text>w2</svg>',
+        "<p>w0</p><svg><text>w1 <td></text>w2</svg>",
+    ),
+    (
+        "math_font",
+        '<p">w0</p><math><mi>w1 <font</mi></math> w2',
+        "<p>w0</p><math><mi>w1 <font></mi></math> w2",
+    ),
+    (
+        "select_div",
+        '<p">w0</p><select><option>w1 <div</option></select> w2',
+        "<p>w0</p><select><option>w1 <div></option></select> w2",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [a[1:] for a in CONTAINER_STRAY_CLOSES],
+    ids=[a[0] for a in CONTAINER_STRAY_CLOSES],
+)
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY, NO_TAGS])
+def test_stray_closed_in_a_no_added_tag_container_fails(
+    source: str, answer: str, joined: bool, rules: CheckRules
+) -> None:
+    """MUTATION: ``holds_no_added_tag_container`` returns False -> observed red (all here)."""
+    assert html_tree.is_mendable(source)
+    assert check_structure(source, _mend(source), rules, joined=joined) == ()
+    assert check_structure(source, answer, rules, joined=joined) == (CHECK_TAGS,)
 
 
 #: ``(id, source, answer)``: an added ``<table>`` keeps an open element open (re-check R3). With
