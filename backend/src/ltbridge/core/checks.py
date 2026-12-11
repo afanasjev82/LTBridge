@@ -187,8 +187,9 @@ def check_structure(
     the source, and the answer may hold fewer ``"</"`` markers than the source (the mend of
     ``and</or``) but not more; every other marker (``-->``, ``</script``, ...) is compared both
     ways, because a dropped closer hides the text after its opener. Proof C (without
-    ``structure``) counts the entries by mended name too (:func:`_mended_attrs_fail`) and is
-    one-sided: no entry of the source may be missing in the answer. An answer entry that the
+    ``structure``) counts the entries by mended name too (:func:`_mended_attrs_fail`): no entry
+    of the source may be missing in the answer, and the entries of ``script`` and ``style`` are
+    compared both ways (rule T does not see these opaque tags). Any other answer entry that the
     source does not give is attribute text that the source does not hold, so rule T fails it
     with and without ``structure``. A source that is not malformed is checked as above.
     Known limit:
@@ -283,22 +284,30 @@ def _mended_tags_fail(source: str, answer: str) -> bool:
 def _mended_attrs_fail(source: str, answer: str) -> bool:
     """Proof C for a malformed source (:func:`~ltbridge.core.html_tree.is_malformed`): True
     when an entry of the source (:func:`~ltbridge.core.html_attrs.protected_attrs` by mended
-    name, so ``<i" class="k">`` and ``<i class="k">`` give one entry) is missing in the answer:
-    a dropped ``href``, a dropped or emptied text attribute, an attribute moved to another tag.
+    name, so ``<i" class="k">`` and ``<i class="k">`` give one entry) is missing in the answer
+    (a dropped ``href``, a dropped or emptied text attribute, an attribute moved to another
+    tag), or when the answer holds more entries of a ``script`` or ``style`` start tag
+    (:data:`~ltbridge.core.html_tree.RAW_TAGS`) than the source.
 
-    This is the one-sided half of proof C. The other half (no answer entry that the source does
-    not give) has one owner, rule T (:func:`_mended_tags_fail`), which runs first: an answer
-    start tag may hold only attribute text that a source start tag or a source stray tail of its
-    mended name holds (:func:`_new_attributes_fail`); and the marker rule of
-    :func:`check_structure` lets no answer hold more ``<script`` or ``<style`` markers than the
-    source (:func:`~ltbridge.core.html_tree.swallow_counts`). An entry is a function of the mended name
-    and the attribute text, and each ``script`` or ``style`` start tag has one entry, so an
-    answer that passes rule T and this half holds no entry that the source and its strays do
-    not give. The names are a function of the browser name, so an answer that passes the
-    two-sided comparison of a well-formed source passes here too."""
+    So the entries of ``script`` and ``style`` are compared both ways, as v0.4.0 does. Rule T
+    (:func:`_mended_tags_fail`) does not see these tags, because they are opaque tokens, and
+    the marker rule of :func:`check_structure` counts ``<script`` and ``<style`` on the raw
+    text, where a marker in a comment or an attribute value also counts: without this half an
+    answer could make a script that the source holds only in a comment active. A script or a
+    style is never mended, so no stray pays for an added one.
+
+    For every other name an answer entry that the source does not give is attribute text that
+    the source does not hold, which rule T fails (:func:`_new_attributes_fail`, with and
+    without ``structure``); an entry is a function of the mended name and the attribute text.
+    The names are a function of the browser name, so an answer that passes the two-sided
+    comparison of a well-formed source passes here too."""
     source_entries = html_attrs.protected_attrs(source, mended=True)
     answer_entries = html_attrs.protected_attrs(answer, mended=True)
-    return bool(source_entries - answer_entries)
+    return bool(source_entries - answer_entries) or any(
+        n > source_entries[entry]
+        for entry, n in answer_entries.items()
+        if entry[0] in html_tree.RAW_TAGS
+    )
 
 
 def _new_attributes_fail(source: str, answer: str) -> bool:
