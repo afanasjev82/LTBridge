@@ -104,10 +104,11 @@ def test_malformed_text(text: str) -> None:
 
 
 def test_mendable_tags_and_swallow_tags_are_disjoint() -> None:
-    """MUTATION: add ``"title"`` to ``MENDABLE_TAGS`` -> observed red."""
+    """MUTATION: add ``"title"`` to ``MENDABLE_TAGS`` -> observed red. MUTATION: ``table`` back
+    in ``MENDABLE_TAGS`` -> observed red (round 2, re-check R3)."""
     assert not html_tree.MENDABLE_TAGS & set(html_tree.SWALLOW_TAGS)
     banned = {"svg", "math", "select", "option", "details", "dialog", "object", "audio"}
-    banned |= {"video", "canvas", "head", "template"}
+    banned |= {"video", "canvas", "head", "template", "table"}
     assert not html_tree.MENDABLE_TAGS & banned
 
 
@@ -515,7 +516,8 @@ def test_added_tag_that_closes_no_stray_fails(
     strays).
 
     MUTATION: no stray budget for an added start tag (round 1 count rule) -> observed red (all
-    48 here)."""
+    48 here before the round 2 attribute rule; 30 after it, which also fails the r1 and
+    translated-title cases)."""
     assert html_tree.is_malformed(source)
     assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
 
@@ -595,6 +597,60 @@ def test_added_tag_attribute_must_equal_a_stray_tail(
     MUTATION: a dropped source attribute of the name pays -> observed red (12: the two
     r1/translated cases). MUTATION: ``_added_attributes_fail`` not called -> observed red (24
     here, 6 in ``test_added_tag_with_an_attribute_fails``)."""
+    assert html_tree.is_malformed(source)
+    assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
+
+
+#: ``(id, source, answer)``: an added ``<table>`` keeps an open element open (re-check R3). With
+#: a table in scope the parser ignores an end tag such as ``</div>``, and the text after it
+#: moves into the open element; when that element hides its content, the text is lost.
+ADDED_TABLE = [
+    (
+        "r3_div_hidden",
+        '<p">w1</p><div hidden>w9</div> w2 <p>w3</p>',
+        "<p>w1</p><div hidden>w9<table></div> w2 <p>w3</p>",
+    ),
+    (
+        "r3_div_display_none",
+        '<p">w1</p><div style="display:none">w9</div> w2 <p>w3</p>',
+        '<p>w1</p><div style="display:none">w9<table></div> w2 <p>w3</p>',
+    ),
+    (
+        "r3_details",
+        '<p">w1</p><details><summary>w8</summary>w9</details> w2 <p>w3</p>',
+        "<p>w1</p><details><summary>w8</summary>w9<table></details> w2 <p>w3</p>",
+    ),
+    (
+        "r3_video",
+        '<p">w1</p><video>w9</video> w2 <p>w3</p>',
+        "<p>w1</p><video>w9<table></video> w2 <p>w3</p>",
+    ),
+    (
+        "r3_dialog",
+        '<p">w1</p><dialog>w9</dialog> w2 <p>w3</p>',
+        "<p>w1</p><dialog>w9<table></dialog> w2 <p>w3</p>",
+    ),
+    ("stray_table_closed", '<p">w1 <table<b>w2</b> w3</p>', "<p>w1 <table><b>w2</b> w3</p>"),
+    (
+        "stray_table_closed_in_hidden_div",
+        '<p">w1</p><div hidden>w9 <table</div> w2 <p>w3</p>',
+        "<p>w1</p><div hidden>w9 <table></div> w2 <p>w3</p>",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"), [a[1:] for a in ADDED_TABLE], ids=[a[0] for a in ADDED_TABLE]
+)
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY, NO_TAGS])
+def test_added_table_fails(source: str, answer: str, joined: bool, rules: CheckRules) -> None:
+    """``table`` is not in :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`: an answer may add
+    no ``<table>``, not even to close an unterminated source ``<table``.
+
+    MUTATION: ``table`` back in ``MENDABLE_TAGS`` -> observed red (12 here: the two stray
+    cases; the five r3 cases also fail by the count rule, as their source has no stray
+    ``<table``)."""
     assert html_tree.is_malformed(source)
     assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
 
