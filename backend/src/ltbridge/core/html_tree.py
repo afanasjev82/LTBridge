@@ -17,7 +17,6 @@ from __future__ import annotations
 import html
 import re
 from collections import Counter
-from collections.abc import Iterator
 from dataclasses import dataclass
 
 #: Block elements: a text may be cut after one of them.
@@ -595,16 +594,6 @@ def _is_bad_tag(text: str, tok: Token) -> bool:
 _STRAY_START = re.compile(r"<([A-Za-z][A-Za-z0-9:-]*)")
 
 
-def _stray_tails(text: str, tok: Token) -> Iterator[tuple[str, str]]:
-    """``(lower-cased tokenizer name, tail)`` of each unterminated start tag in the text token
-    ``tok``: the tail is the text after the name up to the next ``<`` or the end of the token,
-    without HTML whitespace and ``/`` at the two ends (``""`` for a bare ``<td</td>``)."""
-    for m in _STRAY_START.finditer(text, tok.start, tok.end):
-        nxt = text.find("<", m.end(), tok.end)
-        tail = text[m.end() : tok.end if nxt < 0 else nxt].strip(_HTML_SPACE + "/")
-        yield m.group(1).translate(_ASCII_LOWER), tail
-
-
 def _strays_end_closed(text: str, tok: Token) -> bool:
     """True when each unterminated start tag in the text token ``tok`` is directly followed by
     ``</`` (no character between its name and them) or by the end of ``text``: ``<td</td>``,
@@ -731,19 +720,18 @@ def start_tag_attributes(text: str) -> dict[str, Counter[str]]:
     return attrs
 
 
-def stray_tag_tails(text: str) -> dict[str, list[str]]:
-    """The unterminated start tags in the text tokens of ``text`` (see :func:`stray_markup_count`),
-    per lower-cased tokenizer name: the text after the name up to the next ``<`` or the end of
-    the text token, without HTML whitespace and ``/`` at the two ends. ``<td class="x"<b>``
-    gives ``{"td": ['class="x"']}``, ``<td<b>`` gives ``{"td": [""]}``. A mendable source
-    (:func:`is_mendable`) holds only ``""`` tails: each of its strays is directly followed by
-    ``</`` or by the end of the text."""
-    tails: dict[str, list[str]] = {}
+def stray_tag_counts(text: str) -> Counter[str]:
+    """The number of unterminated start tags in the text tokens of ``text`` (see
+    :func:`stray_markup_count`), per lower-cased tokenizer name: ``<td class="x"<b>`` and
+    ``<TD</td>`` each give ``Counter({"td": 1})``."""
+    counts: Counter[str] = Counter()
     for t in tokenize_html(text):
         if t.kind == "text":
-            for name, tail in _stray_tails(text, t):
-                tails.setdefault(name, []).append(tail)
-    return tails
+            counts.update(
+                m.group(1).translate(_ASCII_LOWER)
+                for m in _STRAY_START.finditer(text, t.start, t.end)
+            )
+    return counts
 
 
 def visible_alnum(text: str) -> int:
