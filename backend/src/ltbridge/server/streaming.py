@@ -41,6 +41,7 @@ from typing import Any
 from litestar.response import Response, Stream
 from litestar.serialization import default_serializer, encode_json
 from litestar.status_codes import HTTP_200_OK
+from litestar.types import Receive
 
 #: ``ltbridge.server.streaming`` — the route's fallback WARNING is logged here
 #: too, so one logger name covers every slow-failure event.
@@ -50,6 +51,10 @@ logger = logging.getLogger(__name__)
 GRACE_PERIOD_S = 1.0
 #: main.rs: ``const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1)``.
 HEARTBEAT_INTERVAL_S = 1.0
+#: v0.4.0: how long a request that asks for statistics (``X-Translate-Stats: 1``)
+#: waits for one buffered response before it falls back to the heartbeat stream.
+#: Read at call time, so a test can set it on the module.
+STATS_GRACE_PERIOD_S = 360.0
 
 _JSON_MEDIA_TYPE = "application/json"
 _HEARTBEAT = b" "
@@ -60,6 +65,10 @@ ResultBody = dict[str, Any]
 #: ``on_fallback(exc, elapsed_s) -> body``: builds the body served when a slow
 #: ``work`` fails; ``elapsed_s`` is measured from when ``work`` was started.
 FallbackHook = Callable[[Exception, float], ResultBody]
+
+#: ``headers(failed) -> {name: value}``: builds the statistics headers of one
+#: buffered response; ``failed`` is True when the work raised.
+StatsHeaders = Callable[[bool], dict[str, str]]
 
 
 def _encode(body: ResultBody) -> bytes:
@@ -196,3 +205,140 @@ async def respond_with_grace(
         status_code=HTTP_200_OK,
         media_type=_JSON_MEDIA_TYPE,
     )
+
+
+def _consume(task: asyncio.Task[Any]) -> None:
+    """Done callback: read the terminal state, so asyncio logs no
+    "Task exception was never retrieved" line."""
+    if not task.cancelled():
+        task.exception()
+
+
+async def _watch_disconnect(receive: Receive) -> None:
+    """Return when the client disconnects.
+
+    Each other message is ignored: after the body is read, Granian gives one
+    more empty ``http.request`` before the ``http.disconnect`` of a client
+    that goes away.
+    """
+    while True:
+        message = await receive()
+        if message["type"] == "http.disconnect":
+            return
+
+
+async def _stop(task: asyncio.Task[Any]) -> None:
+    """Cancel ``task`` and wait until it is done. Never raises its result."""
+    task.cancel()
+    await asyncio.wait({task})
+
+
+def _stats_response(content: Any, headers: StatsHeaders, failed: bool) -> Response[Any]:
+    """One buffered ``200`` with the statistics headers from ``headers(failed)``.
+
+    A builder that raises must not lose the answer: the response is sent with
+    no statistics header, and one ERROR line names the exception CLASS only.
+    """
+    built: dict[str, str] | None
+    try:
+        built = headers(failed)
+    except Exception as exc:  # noqa: BLE001 — the statistics are optional; the answer is not
+        logger.error(
+            "statistics header builder raised (error=%s); serving the response "
+            "with no statistics header",
+            type(exc).__name__,
+        )
+        built = None
+    return Response(
+        content=content,
+        status_code=HTTP_200_OK,
+        media_type=_JSON_MEDIA_TYPE,
+        headers=built,
+    )
+
+
+async def respond_with_stats(
+    work: Coroutine[Any, Any, ResultBody],
+    fallback_body: ResultBody,
+    *,
+    headers: StatsHeaders,
+    receive: Receive,
+    on_fallback: FallbackHook | None = None,
+) -> Response[Any] | Stream:
+    """Wait for ``work`` and send ONE buffered response with statistics headers.
+
+    The path of a request that asks for statistics. Response headers go out
+    before the body, so the statistics of a finished request can only ride a
+    buffered response: this function waits up to ``STATS_GRACE_PERIOD_S``
+    (not the 1 s ``GRACE_PERIOD_S`` of :func:`respond_with_grace`), and
+    watches ``receive`` for a client disconnect in the meantime.
+
+    Args:
+        work: Coroutine producing the finished response body.
+        fallback_body: The body to serve if a slow ``work`` fails.
+        headers: ``headers(failed) -> {name: value}``, called once for a
+            buffered response; never called for a stream or an exception.
+        receive: The ASGI ``receive`` of the request. Only this function reads
+            it while it waits; no reader is left when it returns or raises.
+        on_fallback: Optional ``(exc, elapsed_s) -> body`` hook for a slow
+            failure, as in :func:`respond_with_grace`.
+
+    Returns:
+        A buffered :class:`~litestar.response.Response` with the statistics
+        headers: the result, or the fallback body of a failure that came
+        after ``GRACE_PERIOD_S``. After ``STATS_GRACE_PERIOD_S`` it returns
+        the heartbeat :class:`~litestar.response.Stream` of today, with no
+        statistics header.
+
+    Raises:
+        Exception: The exception of ``work`` when it failed inside
+            ``GRACE_PERIOD_S``, so the error handler sets the real status.
+        asyncio.CancelledError: The client disconnected (the work is
+            cancelled first), or this handler was cancelled.
+    """
+    started = time.monotonic()
+    task: asyncio.Task[ResultBody] = asyncio.create_task(work)
+    task.add_done_callback(_consume)
+    watcher: asyncio.Task[None] = asyncio.create_task(_watch_disconnect(receive))
+    watcher.add_done_callback(_consume)
+    try:
+        try:
+            done, _pending = await asyncio.wait(
+                {task, watcher},
+                timeout=STATS_GRACE_PERIOD_S,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        except BaseException:
+            # This handler was cancelled during the wait: don't orphan the
+            # upstream call (as in `respond_with_grace`).
+            task.cancel()
+            raise
+
+        if task in done:
+            # A result wins also when the disconnect came in the same wake-up.
+            try:
+                body = task.result()
+            except Exception as exc:
+                elapsed = time.monotonic() - started
+                if elapsed < GRACE_PERIOD_S:
+                    # A fast failure stays an exception (the error handler
+                    # renders the real status), as in `respond_with_grace`.
+                    raise
+                chunk = _fallback_chunk(exc, fallback_body, on_fallback, elapsed)
+                return _stats_response(chunk, headers, True)
+            return _stats_response(body, headers, False)
+
+        if watcher in done:
+            # The client disconnected: abort the upstream call.
+            await _stop(task)
+            raise asyncio.CancelledError
+
+        return Stream(
+            _heartbeat_stream(task, fallback_body, on_fallback, started),
+            status_code=HTTP_200_OK,
+            media_type=_JSON_MEDIA_TYPE,
+        )
+    finally:
+        # No reader of `receive` is left: the Stream path has its own
+        # disconnect listener in Litestar.
+        await _stop(watcher)
