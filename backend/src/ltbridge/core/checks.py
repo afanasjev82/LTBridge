@@ -165,8 +165,10 @@ def check_structure(
     markup, a tag such as ``<tr">`` whose browser name is not its tokenizer name, or a ``</`` in
     text), an answer that mends the markup passes: the tags are counted by mended name
     (:func:`~ltbridge.core.html_tree.mended_tag_counts`, ``<tr>`` pays for ``<tr">``), the answer
-    may hold more start tags only of names in :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`
-    and fewer start or end tags of no name, it may not hold more bad tags of a browser name than
+    may hold more start tags only of names in :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`,
+    each added one the mend of an unterminated source tag of its name with no attribute text
+    other than that tag's own (:func:`_mended_tags_fail`), and fewer start or end tags of no
+    name, it may not hold more bad tags of a browser name than
     the source, and the answer may hold fewer ``"</"`` markers than the source (the mend of
     ``and</or``) but not more; every other marker (``-->``, ``</script``, ...) is compared both
     ways, because a dropped closer hides the text after its opener. A source that is not
