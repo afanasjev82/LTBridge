@@ -242,7 +242,10 @@ def _mended_tags_fail(source: str, answer: str) -> bool:
     name (:func:`~ltbridge.core.html_tree.mended_tag_counts`): True when the answer holds fewer
     start or end tags of some name than the source, more start tags of a name outside
     :data:`~ltbridge.core.html_tree.MENDABLE_TAGS` (of any name when the source or the answer
-    holds a container of :data:`~ltbridge.core.html_tree.NO_ADDED_TAG_CONTAINERS`), more bad
+    holds a container of :data:`~ltbridge.core.html_tree.NO_ADDED_TAG_CONTAINERS`), more start
+    tags of a name than the source holds plus the unterminated source tags of that name that
+    the answer closed (:func:`~ltbridge.core.html_tree.stray_tag_tails`: source strays minus
+    answer strays; an added start tag is only the mend of such a tag), more bad
     tags of some browser name, or an added start tag with an attribute that it does not mend
     (:func:`_added_attributes_fail`)."""
     answer_starts, answer_ends, answer_bad = html_tree.mended_tag_counts(answer)
@@ -250,10 +253,21 @@ def _mended_tags_fail(source: str, answer: str) -> bool:
     no_added = html_tree.holds_no_added_tag_container(
         source
     ) or html_tree.holds_no_added_tag_container(answer)
+    source_strays = html_tree.stray_tag_tails(source)
+    answer_strays = html_tree.stray_tag_tails(answer)
+
+    def closed_strays(name: str) -> int:
+        return len(source_strays.get(name, ())) - len(answer_strays.get(name, ()))
+
     return (
         any(answer_starts[name] < n for name, n in source_starts.items())
         or any(
-            n > source_starts[name] and (no_added or name not in html_tree.MENDABLE_TAGS)
+            n > source_starts[name]
+            and (
+                no_added
+                or name not in html_tree.MENDABLE_TAGS
+                or n - source_starts[name] > closed_strays(name)
+            )
             for name, n in answer_starts.items()
         )
         or any(answer_ends[name] < n for name, n in source_ends.items())
