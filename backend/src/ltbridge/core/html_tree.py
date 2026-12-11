@@ -598,15 +598,29 @@ _STRAY_START = re.compile(r"<([A-Za-z][A-Za-z0-9:-]*)")
 def _stray_tails(text: str, tok: Token) -> Iterator[tuple[str, str]]:
     """``(lower-cased tokenizer name, tail)`` of each unterminated start tag in the text token
     ``tok``: the tail is the text after the name up to the next ``<`` or the end of the token,
-    without HTML whitespace and ``/`` at the two ends (``""`` for a bare ``<td<b>``)."""
+    without HTML whitespace and ``/`` at the two ends (``""`` for a bare ``<td</td>``)."""
     for m in _STRAY_START.finditer(text, tok.start, tok.end):
         nxt = text.find("<", m.end(), tok.end)
         tail = text[m.end() : tok.end if nxt < 0 else nxt].strip(_HTML_SPACE + "/")
         yield m.group(1).translate(_ASCII_LOWER), tail
 
 
+def _strays_end_closed(text: str, tok: Token) -> bool:
+    """True when each unterminated start tag in the text token ``tok`` is directly followed by
+    ``</`` (no character between its name and them) or by the end of ``text``: ``<td</td>``,
+    ``<span`` at the end. ``<td<b>``, ``<span<video>``, ``<td </p>`` and ``<a href="u0"</a>``
+    give False."""
+    return all(
+        text.startswith("</", m.end()) or m.end() == len(text)
+        for m in _STRAY_START.finditer(text, tok.start, tok.end)
+    )
+
+
 def _malformed_token(text: str, tok: Token) -> bool:
-    """True when the token ``tok`` makes ``text`` malformed (:func:`is_malformed`)."""
+    """True when the token ``tok`` makes ``text`` malformed: a text token that holds
+    unterminated markup (:func:`stray_markup_count`) or a ``</`` (the ``"</"`` key of
+    :func:`swallow_counts`), or a start or end tag whose browser name is not its tokenizer
+    name (``<tr">``, ``</i">``, ``<title_>``)."""
     if tok.kind == "text":
         return bool(
             _MARKUP_OPEN.search(text, tok.start, tok.end)
@@ -615,20 +629,12 @@ def _malformed_token(text: str, tok: Token) -> bool:
     return tok.kind in ("start", "end") and _is_bad_tag(text, tok)
 
 
-def is_malformed(text: str) -> bool:
-    """True when ``text`` holds malformed markup that an answer may mend: unterminated markup
-    (:func:`stray_markup_count`), a start or end tag whose browser name is not its tokenizer
-    name (``<tr">``, ``</i">``, ``<title_>``), or a ``</`` in text (the ``"</"`` key of
-    :func:`swallow_counts`). Only a malformed source that is also :func:`is_mendable` gets the
-    relaxed rules; every other source is checked by the v0.4.0 rules (the v0.2.1 rules plus
-    proof C), byte for byte (:func:`~ltbridge.core.checks.check_structure`)."""
-    return any(_malformed_token(text, t) for t in tokenize_html(text))
-
-
 def is_mendable(text: str) -> bool:
-    """True when ``text`` is a simple malformed source: :func:`is_malformed`, its
-    :func:`swallow_counts` hold no key other than ``"</"``, and each unterminated start tag is
-    bare (each tail of :func:`stray_tag_tails` is ``""``: ``<td<b>``, ``<span`` at the end).
+    """True when ``text`` is a simple malformed source: a token of ``text`` makes it malformed
+    (unterminated markup, a start or end tag whose browser name is not its tokenizer name such
+    as ``<tr">``, ``</i">`` or ``<title_>``, or a ``</`` in text), its :func:`swallow_counts`
+    hold no key other than ``"</"``, and each unterminated start tag is directly followed by
+    ``</`` or by the end of the text (``<td</td>``, ``<span`` at the end).
 
     So the raw text holds no comment opener or closer, no ``<!``, no ``<?``, and no
     ``<script``, ``<style``, ``<textarea``, ``<title`` or other :data:`SWALLOW_TAGS` marker, in
@@ -638,14 +644,22 @@ def is_mendable(text: str) -> bool:
     answer that the relaxed rules do not count (round 4 review, I-1 and I-2).
 
     A browser reads an unterminated start tag as a real tag up to the next ``>``, with the text
-    after its name as its attributes (``<a href="u0"<b>`` is an ``a`` with ``href``). The
-    tokenizer reads it as text, so proof C gives it no entry, and an answer that closes it bare
-    or drops it would lose a protected attribute (gate review I-A). A bare stray holds no
-    attribute, so nothing is lost when it is closed bare or dropped.
+    after its name as its name or its attributes. The tokenizer reads it as text, so the
+    relaxed rules see neither. With text after the name (``<a href="u0"<b>``) an answer that
+    closes it bare or drops it loses a protected attribute (gate review I-A). With a start tag
+    after the name (``<span<video>`` is one unknown element ``span<video`` for a browser, and
+    the source shows ``w2`` of ``<span<video>w2</video>``) the honest-looking mend
+    ``<span><video>`` makes a real element that hides text (bare review m-2). A stray directly
+    followed by ``</`` holds no protected attribute and makes no start tag real: the browser
+    reads ``<td</td>`` as one tag ``td<`` with an empty attribute ``td`` (the name of the end
+    tag, which the browser swallows), and the mend ``<td></td>`` adds
+    only a start tag of its own name, which the relaxed rules count (a name of
+    :data:`MENDABLE_TAGS`, in the stray budget). In the real sources that need the mend, each
+    stray is followed by an end tag.
 
     Only a source of this test gets the relaxed rules for a malformed source in
-    :func:`~ltbridge.core.checks.check_structure`; every other malformed source gets the v0.4.0
-    rules, as a well-formed source does.
+    :func:`~ltbridge.core.checks.check_structure`; every other source, malformed or not, gets
+    the v0.4.0 rules, byte for byte.
 
     The keys of :func:`swallow_counts` other than ``"</"`` are the matches of one regular
     expression on the raw text, so this test needs no tokenizer pass for them, and it is made
@@ -655,7 +669,7 @@ def is_mendable(text: str) -> bool:
         return False
     malformed = False
     for t in tokenize_html(text):
-        if t.kind == "text" and any(tail for _, tail in _stray_tails(text, t)):
+        if t.kind == "text" and not _strays_end_closed(text, t):
             return False
         malformed = malformed or _malformed_token(text, t)
     return malformed
@@ -722,7 +736,8 @@ def stray_tag_tails(text: str) -> dict[str, list[str]]:
     per lower-cased tokenizer name: the text after the name up to the next ``<`` or the end of
     the text token, without HTML whitespace and ``/`` at the two ends. ``<td class="x"<b>``
     gives ``{"td": ['class="x"']}``, ``<td<b>`` gives ``{"td": [""]}``. A mendable source
-    (:func:`is_mendable`) holds only ``""`` tails."""
+    (:func:`is_mendable`) holds only ``""`` tails: each of its strays is directly followed by
+    ``</`` or by the end of the text."""
     tails: dict[str, list[str]] = {}
     for t in tokenize_html(text):
         if t.kind == "text":
