@@ -183,8 +183,11 @@ def check_structure(
     and fewer start or end tags of no name, it may not hold more bad tags of a browser name than
     the source, and the answer may hold fewer ``"</"`` markers than the source (the mend of
     ``and</or``) but not more; every other marker (``-->``, ``</script``, ...) is compared both
-    ways, because a dropped closer hides the text after its opener. A source that is not
-    malformed is checked as above. Known limit:
+    ways, because a dropped closer hides the text after its opener. Proof C (without
+    ``structure``) counts the entries by mended name too (:func:`_mended_attrs_fail`): no entry
+    of the source may be missing in the answer, and an added entry must be the entry of a
+    source stray that the answer closed. A source that is not malformed is checked as above.
+    Known limit:
     an answer that moves text into a comment, a script or a text attribute and keeps every count
     is not seen by these rules; only the empty and short checks on visible text apply to it.
     """
@@ -212,7 +215,9 @@ def check_structure(
         tags = answer_starts != source_starts or any(
             answer_ends[name] < n for name, n in source_ends.items()
         )
-    if rules.html and not rules.structure and not tags:
+    if rules.html and not rules.structure and not tags and malformed:
+        tags = _mended_attrs_fail(source, answer)
+    elif rules.html and not rules.structure and not tags:
         tags = html_attrs.protected_attrs(answer) != html_attrs.protected_attrs(source)
     if rules.html and not tags:
         answer_markers = html_tree.swallow_counts(answer)
@@ -255,6 +260,21 @@ def _mended_tags_fail(source: str, answer: str) -> bool:
         or any(n > source_bad[key] for key, n in answer_bad.items())
         or _added_attributes_fail(source, answer)
     )
+
+
+def _mended_attrs_fail(source: str, answer: str) -> bool:
+    """Proof C for a malformed source (:func:`~ltbridge.core.html_tree.is_malformed`): True
+    when an entry of the source (:func:`~ltbridge.core.html_attrs.protected_attrs` by mended
+    name, so ``<i" class="k">`` and ``<i class="k">`` give one entry) is missing in the answer,
+    or when the answer holds an entry above the source count that no stray of the source gives
+    (:func:`~ltbridge.core.html_attrs.stray_entries`: ``<td x='1'`` closed as ``<td x='1'>``).
+    The names are a function of the browser name, so an answer that passes the two-sided
+    comparison of a well-formed source passes here too."""
+    source_entries = html_attrs.protected_attrs(source, mended=True)
+    answer_entries = html_attrs.protected_attrs(answer, mended=True)
+    if source_entries - answer_entries:
+        return True
+    return bool((answer_entries - source_entries) - html_attrs.stray_entries(source))
 
 
 def _added_attributes_fail(source: str, answer: str) -> bool:

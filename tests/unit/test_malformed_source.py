@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from ltbridge.core import html_tree
+from ltbridge.core import html_attrs, html_tree
 from ltbridge.core.checks import CHECK_TAGS, CheckRules, check_answer, check_structure
 
 from tests.unit.fake_engine import FakeEngine, Reply, run
@@ -39,9 +39,9 @@ MENDED = (
 def _old_check_structure(
     source: str, answer: str, rules: CheckRules, *, joined: bool = False
 ) -> tuple[str, ...]:
-    """The tags part of ``check_structure`` as tagged v0.2.1 (``git show v0.2.1:backend/src/
-    ltbridge/core/checks.py``), copied for the equivalence test; ``rules.structure`` is False in
-    every case here."""
+    """The tags part of ``check_structure`` as tagged v0.4.0 (``git show v0.4.0:backend/src/
+    ltbridge/core/checks.py``; the v0.2.1 rule plus proof C), copied for the equivalence test;
+    ``rules.structure`` is False in every case here."""
     tags = False
     if rules.markup:
         answer_counts = html_tree.opening_tag_counts(answer)
@@ -55,6 +55,8 @@ def _old_check_structure(
         tags = answer_starts != source_starts or any(
             answer_ends[name] < n for name, n in source_ends.items()
         )
+    if rules.html and not rules.structure and not tags:
+        tags = html_attrs.protected_attrs(answer) != html_attrs.protected_attrs(source)
     if rules.html and not tags:
         answer_markers = html_tree.swallow_counts(answer)
         source_markers = html_tree.swallow_counts(source)
@@ -390,9 +392,78 @@ def test_added_tag_with_an_attribute_fails(
 def test_mend_with_the_source_attributes_passes(source: str, answer: str) -> None:
     """MUTATION: no stray tail pays an attribute -> observed red (8: the mended stray here, the
     mended table, ``check_answer``, the runner and one small mend). MUTATION: a translated
-    attribute pays nothing -> observed red (the two ``title`` cases here)."""
+    attribute pays nothing -> observed red (the two ``title`` cases here). MUTATION: proof C
+    reads the entries by browser name for a malformed source -> observed red (the mended bad
+    tag here). MUTATION: no ``stray_entries`` entry pays an added proof C entry -> observed red
+    (8: the mended stray here, the mended table, ``check_answer``, the runner and one small
+    mend)."""
     for rules in (HTML_RULES, HTML_ONLY):
         assert check_structure(source, answer, rules) == ()
+
+
+# --- proof C (html, not structure) for a malformed source ---------------------------------------
+
+#: ``(id, malformed source, answer)``: answers that pass the mended tag rule but change the
+#: protected attributes of a tag; proof C by mended name fails each one.
+PROOF_C_ATTACKS: list[tuple[str, str, str]] = [
+    ("hidden-on-kept-tag", '<p">a <b>w</b></p>', "<p>a <b hidden>w</b></p>"),
+    ("id-on-kept-tag", '<p">a <b>w</b></p>', '<p>a <b id="z">w</b></p>'),
+    ("style-on-kept-tag", '<p">a <b>w</b></p>', '<p>a <b style="display:none">w</b></p>'),
+    ("dropped-href", '<p">a <a href="u">w</a></p>', "<p>a <a>w</a></p>"),
+    ("moved-href", '<p">a <a href="u">w</a> <b>x</b></p>', '<p>a <a>w</a> <b href="u">x</b></p>'),
+    (
+        "changed-class-of-bad-tag",
+        '<p">a <i" class="k">b</i> c</p>',
+        '<p>a <i class="z">b</i> c</p>',
+    ),
+    ("other-stray-attribute", "<p>a <td x='1'<b>b</b></p>", "<p>a <td x='2'><b>b</b></td></p>"),
+    ("dropped-text-attribute", '<p">w1 <a title="Hello">w2</a></p>', "<p>w1 <a>w2</a></p>"),
+]
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [a[1:] for a in PROOF_C_ATTACKS],
+    ids=[a[0] for a in PROOF_C_ATTACKS],
+)
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY])
+def test_proof_c_attack_on_a_malformed_source_fails(
+    source: str, answer: str, joined: bool, rules: CheckRules
+) -> None:
+    """Proof C stays for a malformed source; it reads the entries by mended name.
+
+    MUTATION: ``_mended_attrs_fail`` returns False -> observed red (28: every case here but
+    ``other-stray-attribute``, which the mended tag rule also fails)."""
+    assert html_tree.is_malformed(source)
+    assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
+
+
+def test_proof_c_attack_needs_proof_c() -> None:
+    """The kept-tag attacks pass every other rule: only proof C fails them."""
+    no_attrs = CheckRules(structure=True, markup=False, cut=False, dense=False, html=True)
+    for case_id, source, answer in PROOF_C_ATTACKS[:3]:
+        assert check_structure(source, answer, no_attrs) == (), case_id
+
+
+@pytest.mark.parametrize(
+    ("text", "expect"),
+    [
+        ("<p>a <td x='1'<b>b</b></p>", {("td", (("x", "1"),), ()): 1}),
+        ('<p>a <b class="k" title="T"<i>w</i></p>', {("b", (("class", "k"),), ("title",)): 1}),
+        ("<p>a <td<b>b</b></p>", {}),
+        ("<p>a <b>b</b></p>", {}),
+    ],
+)
+def test_stray_entries(text: str, expect: dict[object, int]) -> None:
+    assert dict(html_attrs.stray_entries(text)) == expect
+
+
+def test_mended_entries_join_a_bad_tag_and_its_mend() -> None:
+    bad = html_attrs.protected_attrs('<i" class="k">b</i>', mended=True)
+    good = html_attrs.protected_attrs('<i class="k">b</i>', mended=True)
+    assert bad == good
+    assert html_attrs.protected_attrs('<i" class="k">b</i>') != good
 
 
 # --- a well-formed source: old and new agree --------------------------------------------------
@@ -432,6 +503,9 @@ def _well_cases() -> list[tuple[str, str]]:
         lambda a: a.replace("<tr>", '<tr">', 1),
         lambda a: a.replace("mu", "mu<br>", 1),
         lambda a: a.replace("mu", "mu <!-- x -->", 1),
+        lambda a: a.replace("<b>", "<b hidden>", 1),
+        lambda a: a.replace("<b>", '<b id="z">', 1),
+        lambda a: a.replace("<td>", '<td class="q">', 1),
     ]
     sources = [WELL, "<p>Hello <b>world</b> and <i>more</i>.</p>", "a < b, <3 and plain text"]
     cases: list[tuple[str, str]] = []
@@ -444,7 +518,7 @@ def _well_cases() -> list[tuple[str, str]]:
 @pytest.mark.parametrize(("source", "answer"), _well_cases())
 @pytest.mark.parametrize("joined", [False, True])
 @pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY])
-def test_well_formed_source_gives_the_v021_result(
+def test_well_formed_source_gives_the_v040_result(
     source: str, answer: str, joined: bool, rules: CheckRules
 ) -> None:
     """MUTATION: ``is_malformed`` returns True -> observed red (259 failed in the file; here,

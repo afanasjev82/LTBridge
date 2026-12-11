@@ -22,9 +22,13 @@ from dataclasses import dataclass
 
 from ltbridge.core.html_tree import (
     _ASCII_LOWER,
+    _BROWSER_NAME_END,
     _HTML_SPACE,
+    _STRAY_START,
     _TAG_NAME,
+    MENDABLE_TAGS,
     RAW_TAGS,
+    _mended_name,
     browser_name,
     raw_bounds,
     tokenize_html,
@@ -214,16 +218,21 @@ def tag_attrs(text: str, start: int, end: int) -> list[Attr]:
     return attrs
 
 
-def start_tags(text: str) -> Iterator[tuple[str, int, int]]:
+def start_tags(text: str, *, mended: bool = False) -> Iterator[tuple[str, int, int]]:
     """``(browser name, start, end)`` of each start tag of ``text``, in text order: each
-    ``start`` token, and the start tag of each opaque ``script``/``style`` token."""
+    ``start`` token, and the start tag of each opaque ``script``/``style`` token. With
+    ``mended`` the name is the mended name
+    (:func:`~ltbridge.core.html_tree.mended_tag_counts`: ``<tr">`` is a ``tr``; ``script`` and
+    ``style`` are not in :data:`~ltbridge.core.html_tree.MENDABLE_TAGS` and keep their browser
+    name)."""
+    name_of = _mended_name if mended else browser_name
     for tok in tokenize_html(text):
         if tok.kind == "start":
-            yield browser_name(text, tok), tok.start, tok.end
+            yield name_of(text, tok), tok.start, tok.end
         elif tok.kind == "opaque" and tok.name in RAW_TAGS:
             bounds = raw_bounds(text, tok)
             if bounds is not None:
-                yield browser_name(text, tok), tok.start, bounds[0]
+                yield name_of(text, tok), tok.start, bounds[0]
 
 
 def _keyword(text: str, attrs: Sequence[Attr], name: str) -> str:
@@ -292,16 +301,43 @@ def tag_entry(text: str, name: str, start: int, end: int) -> TagEntry | None:
     return name, tuple(protected), tuple(named)
 
 
-def protected_attrs(text: str) -> Counter[TagEntry]:
+def protected_attrs(text: str, *, mended: bool = False) -> Counter[TagEntry]:
     """Count the :func:`tag_entry` of each :func:`start_tags` tag of ``text`` that has one.
 
     Proof C compares these counts tag by tag: an attribute that moves to another tag, two
     values that change places between tags, a dropped or emptied text attribute and a
     ``script`` start tag that gets another name all change them; whole tags that change places
-    and attributes that change order inside one tag do not."""
+    and attributes that change order inside one tag do not. With ``mended`` each entry has the
+    mended name of its tag (:func:`start_tags`), for a comparison with a malformed source
+    (:func:`~ltbridge.core.html_tree.is_malformed`)."""
     counts: Counter[TagEntry] = Counter()
-    for name, start, end in start_tags(text):
+    for name, start, end in start_tags(text, mended=mended):
         entry = tag_entry(text, name, start, end)
         if entry is not None:
             counts[entry] += 1
+    return counts
+
+
+def stray_entries(text: str) -> Counter[TagEntry]:
+    """Count the proof C entries of the unterminated start tags in the text tokens of ``text``
+    (see :func:`~ltbridge.core.html_tree.stray_markup_count`), each read as if a ``>`` closed
+    it where the next ``<`` or the end of its text token is: ``<td x='1'<b>`` gives the entry
+    of ``<td x='1'>``. The name is the mended name: the tokenizer name when it is in
+    :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`, else the browser name. An answer to a
+    malformed source that closes such a tag may hold this entry (proof C of
+    :func:`~ltbridge.core.checks.check_structure`)."""
+    counts: Counter[TagEntry] = Counter()
+    for t in tokenize_html(text):
+        if t.kind != "text":
+            continue
+        for m in _STRAY_START.finditer(text, t.start, t.end):
+            nxt = text.find("<", m.end(), t.end)
+            tag = text[m.start() : t.end if nxt < 0 else nxt] + ">"
+            name = m.group(1).translate(_ASCII_LOWER)
+            if name not in MENDABLE_TAGS:
+                end = _BROWSER_NAME_END.search(tag, 1)
+                name = tag[1 : end.start() if end else len(tag)].translate(_ASCII_LOWER)
+            entry = tag_entry(tag, name, 0, len(tag))
+            if entry is not None:
+                counts[entry] += 1
     return counts
