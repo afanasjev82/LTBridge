@@ -186,6 +186,61 @@ def _attacks() -> list[tuple[str, str, str]]:
 
 ATTACKS = _attacks()
 
+#: The rules of the runner for an html text with no start or end tag (``structure = not
+#: has_tags(q)``): ``opening_tag_counts`` is not compared.
+NO_TAGS = CheckRules(structure=True, markup=False, cut=False, dense=False, html=True)
+
+#: ``(id, source, answer)``: a malformed source with no tag; the answer mends the stray and
+#: drops a closer, so the text after the opener is hidden (review F1).
+DROPPED_CLOSERS = [
+    (
+        "comment",
+        "Alpha <b class='x' beta <!-- note --> gamma delta epsilon",
+        "Alfa <b class='x'>beta <!-- note gamma delta epsilon",
+    ),
+    (
+        "script",
+        "Alpha <b class='x' beta <script>var a=1;</script> gamma delta",
+        "Alfa <b class='x'>beta <script>var a=1; gamma delta",
+    ),
+    (
+        "style",
+        "<p>Alpha <i class='x' beta <style>p{}</style> gamma delta</p>",
+        "<p>Alfa <i class='x'>beta <style>p{} gamma delta</p>",
+    ),
+    ("end_opener", "w1 and</or w2 <!-- c --> w3 w4", "w1 and/or w2 <!-- c  w3 w4"),
+    (
+        "script_end_opener",
+        "w1 and</or w2 <script>x=1</script> w3 w4",
+        "w1 and/or w2 <script>x=1 w3 w4",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"), [a[1:] for a in DROPPED_CLOSERS], ids=[a[0] for a in DROPPED_CLOSERS]
+)
+@pytest.mark.parametrize("rules", [HTML_ONLY, NO_TAGS])
+def test_dropped_closer_on_a_malformed_source_fails(
+    source: str, answer: str, rules: CheckRules
+) -> None:
+    """Only the ``"</"`` key may fall for a malformed source; ``-->`` and the closers of
+    :data:`~ltbridge.core.html_tree.SWALLOW_TAGS` are compared both ways.
+
+    MUTATION: every marker one-sided for a malformed source (``if joined or malformed:``) ->
+    observed red (all 10 here)."""
+    assert html_tree.is_malformed(source)
+    assert CHECK_TAGS in check_structure(source, answer, rules)
+
+
+def test_only_the_end_opener_key_may_fall() -> None:
+    """The mend of ``and</or`` drops the ``"</"`` key and passes with every rule set."""
+    for rules in (HTML_RULES, HTML_ONLY, NO_TAGS):
+        assert (
+            check_structure("w1 and</or w2 <!-- c --> w3", "w1 and/or w2 <!-- c --> w3", rules)
+            == ()
+        )
+
 
 @pytest.mark.parametrize(
     ("source", "answer"), [a[1:] for a in ATTACKS], ids=[a[0] for a in ATTACKS]
@@ -282,3 +337,22 @@ async def test_runner_whole_answer_mending_a_malformed_source_is_one_call() -> N
     assert len(fake.chats) == 1
     assert res.fallback is None
     assert res.translated == MENDED
+
+
+async def test_runner_no_tag_text_answer_that_drops_a_comment_closer_is_not_returned() -> None:
+    """An html text with no tag takes the rules :data:`NO_TAGS`; a whole answer that mends the
+    stray and drops ``-->`` is not the result (review F1).
+
+    MUTATION: every marker one-sided for a malformed source -> observed red (1 call, the
+    hiding answer returned)."""
+    source = "Alpha <b class='x' beta <!-- note --> gamma delta epsilon zeta eta theta"
+    hiding = "Alfa <b class='x'>beta <!-- note gamma delta epsilon zeta eta theta"
+    assert not html_tree.has_tags(source)
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content=hiding if unit == source else unit)
+
+    res, fake = await run(source, fmt="html", engine=FakeEngine(reply=reply))
+    assert len(fake.chats) > 1
+    assert res.translated != hiding
+    assert "-->" in res.translated
