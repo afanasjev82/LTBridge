@@ -1,0 +1,293 @@
+"""Unit coverage for ``respond_with_stats``: the one-response path of a
+request that asks for statistics (``X-Translate-Stats: 1``).
+
+The function waits for the work or a client disconnect, for at most
+``STATS_GRACE_PERIOD_S``. A result (or a slow failure) is one buffered
+``Response`` with the statistics headers; after the limit it falls back to the
+heartbeat stream of today, with no statistics header. A disconnect cancels the
+work. Each test uses the direct style of ``test_streaming_cancel.py``: it calls
+the function with a fake ASGI ``receive`` and checks the returned object.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+import pytest
+from litestar.response import Response, Stream
+from litestar.serialization import default_serializer, encode_json
+from ltbridge.core.errors import LlmError
+from ltbridge.server import streaming
+from ltbridge.server.streaming import _fallback_chunk, respond_with_stats
+
+_STREAMING_LOGGER = "ltbridge.server.streaming"
+_FALLBACK: dict[str, Any] = {"translatedText": "orig"}
+_RESULT: dict[str, Any] = {"translatedText": "x"}
+
+
+@pytest.fixture(autouse=True)
+def _short_periods(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(streaming, "GRACE_PERIOD_S", 0.05)
+    monkeypatch.setattr(streaming, "STATS_GRACE_PERIOD_S", 2.0)
+
+
+class FakeReceive:
+    """An ASGI ``receive`` that counts its pending calls.
+
+    It first gives each message of ``messages``, one per call. Then it blocks
+    until ``disconnect`` is set, and gives ``http.disconnect``.
+    """
+
+    def __init__(
+        self,
+        messages: list[dict[str, Any]] | None = None,
+        *,
+        disconnect_after: float | None = None,
+        disconnect: asyncio.Event | None = None,
+    ) -> None:
+        self._messages = list(messages or [])
+        self.disconnect = disconnect or asyncio.Event()
+        self.pending = 0
+        self.calls = 0
+        if disconnect_after is not None:
+            asyncio.get_running_loop().call_later(disconnect_after, self.disconnect.set)
+
+    async def __call__(self) -> dict[str, Any]:
+        self.calls += 1
+        self.pending += 1
+        try:
+            if self._messages:
+                await asyncio.sleep(0)
+                return self._messages.pop(0)
+            await self.disconnect.wait()
+            return {"type": "http.disconnect"}
+        finally:
+            self.pending -= 1
+
+
+class Builder:
+    """A statistics header builder that records each ``failed`` argument."""
+
+    def __init__(self, *, raises: Exception | None = None) -> None:
+        self.calls: list[bool] = []
+        self._raises = raises
+
+    def __call__(self, failed: bool) -> dict[str, str]:
+        self.calls.append(failed)
+        if self._raises is not None:
+            raise self._raises
+        return {"X-Translate-Stats": "1"}
+
+
+async def test_fast_result_is_one_response_with_headers() -> None:
+    receive = FakeReceive()
+    builder = Builder()
+
+    async def work() -> dict[str, Any]:
+        return dict(_RESULT)
+
+    resp = await respond_with_stats(work(), _FALLBACK, headers=builder, receive=receive)
+    assert isinstance(resp, Response) and not isinstance(resp, Stream)
+    assert resp.status_code == 200
+    assert resp.content == {"translatedText": "x"}
+    assert resp.headers == {"X-Translate-Stats": "1"}
+    assert builder.calls == [False]
+    assert receive.pending == 0
+
+
+async def test_slow_result_is_still_one_response() -> None:
+    """Past ``GRACE_PERIOD_S`` but inside ``STATS_GRACE_PERIOD_S``: no stream."""
+    receive = FakeReceive()
+    builder = Builder()
+
+    async def work() -> dict[str, Any]:
+        await asyncio.sleep(0.2)
+        return dict(_RESULT)
+
+    resp = await respond_with_stats(work(), _FALLBACK, headers=builder, receive=receive)
+    assert isinstance(resp, Response) and not isinstance(resp, Stream)
+    assert resp.content == _RESULT
+    assert builder.calls == [False]
+
+
+async def test_failure_inside_the_first_grace_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fast failure stays an exception, so the error handler sets the status.
+
+    ``GRACE_PERIOD_S`` is 1.0 here (not 0.05): the work raises at once, and the
+    wide margin keeps the test stable on a loaded machine.
+
+    MUTATION: remove the ``GRACE_PERIOD_S`` branch (always the fallback body)
+    -> observed red (this test only).
+    """
+    monkeypatch.setattr(streaming, "GRACE_PERIOD_S", 1.0)
+    receive = FakeReceive()
+    builder = Builder()
+
+    async def work() -> dict[str, Any]:
+        raise LlmError(502, "synthetic upstream failure")
+
+    with pytest.raises(LlmError):
+        await respond_with_stats(work(), _FALLBACK, headers=builder, receive=receive)
+    assert builder.calls == []
+    assert receive.pending == 0
+
+
+async def test_failure_after_the_first_grace_is_the_fallback_body() -> None:
+    receive = FakeReceive()
+    builder = Builder()
+    exc = RuntimeError("synthetic slow failure")
+
+    def hook(_exc: Exception, _elapsed: float) -> dict[str, Any]:
+        return {"fallback": "llm_error", "translatedText": "orig"}
+
+    async def work() -> dict[str, Any]:
+        await asyncio.sleep(0.2)
+        raise exc
+
+    resp = await respond_with_stats(
+        work(), _FALLBACK, headers=builder, receive=receive, on_fallback=hook
+    )
+    assert isinstance(resp, Response) and not isinstance(resp, Stream)
+    assert resp.status_code == 200
+    assert resp.content == _fallback_chunk(exc, _FALLBACK, hook, 0.0)
+    assert resp.content == b'{"fallback":"llm_error","translatedText":"orig"}'
+    assert builder.calls == [True]
+
+
+async def test_after_the_limit_the_stream_of_today_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MUTATION: do not cancel the watcher before the ``Stream`` return (stop
+    it only when the work or the watcher is done) -> observed red (this test
+    and ``test_cancel_of_the_handler_cancels_work_and_watcher``: 1 pending
+    ``receive`` call).
+    """
+    monkeypatch.setattr(streaming, "STATS_GRACE_PERIOD_S", 0.05)
+    monkeypatch.setattr(streaming, "HEARTBEAT_INTERVAL_S", 0.05)
+    receive = FakeReceive()
+    builder = Builder()
+
+    async def work() -> dict[str, Any]:
+        await asyncio.sleep(0.3)
+        return dict(_RESULT)
+
+    resp = await respond_with_stats(work(), _FALLBACK, headers=builder, receive=receive)
+    pending_at_return = receive.pending
+    assert isinstance(resp, Stream)
+    assert resp.status_code == 200
+    assert pending_at_return == 0
+    chunks = [chunk async for chunk in resp.iterator]
+    assert len(chunks) >= 2
+    assert chunks[:-1] == [b" "] * (len(chunks) - 1)
+    assert chunks[-1] == encode_json(_RESULT, default_serializer)
+    assert builder.calls == []
+
+
+async def test_disconnect_cancels_the_work() -> None:
+    receive = FakeReceive(disconnect_after=0.1)
+    builder = Builder()
+    cancelled = asyncio.Event()
+
+    async def work() -> dict[str, Any]:
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return dict(_RESULT)
+
+    with pytest.raises(asyncio.CancelledError):
+        await respond_with_stats(work(), _FALLBACK, headers=builder, receive=receive)
+    assert cancelled.is_set()
+    assert builder.calls == []
+    assert receive.pending == 0
+
+
+async def test_a_message_that_is_not_a_disconnect_does_not_cancel() -> None:
+    """Granian gives one more empty ``http.request`` after the body is read.
+
+    MUTATION: let the watcher end on each message -> observed red (this test
+    only: the work is cancelled and ``CancelledError`` is raised).
+    """
+    receive = FakeReceive([{"type": "http.request", "body": b"", "more_body": False}])
+    builder = Builder()
+
+    async def work() -> dict[str, Any]:
+        await asyncio.sleep(0.1)
+        return dict(_RESULT)
+
+    resp = await respond_with_stats(work(), _FALLBACK, headers=builder, receive=receive)
+    assert isinstance(resp, Response) and not isinstance(resp, Stream)
+    assert resp.content == _RESULT
+    assert receive.calls >= 2  # the watcher read past the first message
+    assert receive.pending == 0
+
+
+async def test_result_and_disconnect_together_serve_the_result() -> None:
+    go = asyncio.Event()
+    receive = FakeReceive(disconnect=go)
+    builder = Builder()
+
+    async def work() -> dict[str, Any]:
+        await go.wait()
+        return dict(_RESULT)
+
+    asyncio.get_running_loop().call_later(0.1, go.set)
+    resp = await respond_with_stats(work(), _FALLBACK, headers=builder, receive=receive)
+    assert isinstance(resp, Response) and not isinstance(resp, Stream)
+    assert resp.content == _RESULT
+    assert builder.calls == [False]
+
+
+async def test_cancel_of_the_handler_cancels_work_and_watcher() -> None:
+    """MUTATION: stop the watcher only when the work or the watcher is done
+    -> observed red (1 pending ``receive`` call after the cancel).
+    """
+    receive = FakeReceive()
+    builder = Builder()
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def work() -> dict[str, Any]:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return dict(_RESULT)
+
+    handler = asyncio.create_task(
+        respond_with_stats(work(), _FALLBACK, headers=builder, receive=receive)
+    )
+    await asyncio.wait_for(started.wait(), timeout=2)
+    await asyncio.sleep(0.05)
+    handler.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await handler
+    await asyncio.wait_for(cancelled.wait(), timeout=2)
+    assert receive.pending == 0
+    assert builder.calls == []
+
+
+async def test_a_builder_that_raises_does_not_lose_the_answer(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    receive = FakeReceive()
+    builder = Builder(raises=RuntimeError("synthetic builder failure"))
+
+    async def work() -> dict[str, Any]:
+        return dict(_RESULT)
+
+    resp = await respond_with_stats(work(), _FALLBACK, headers=builder, receive=receive)
+    assert isinstance(resp, Response) and not isinstance(resp, Stream)
+    assert resp.content == _RESULT
+    assert resp.headers == {}
+    records = [
+        r for r in caplog.records if r.name == _STREAMING_LOGGER and r.levelno == logging.ERROR
+    ]
+    assert len(records) == 1
+    assert "RuntimeError" in records[0].getMessage()
