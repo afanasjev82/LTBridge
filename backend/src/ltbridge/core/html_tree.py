@@ -599,6 +599,46 @@ def mended_tag_counts(text: str) -> tuple[Counter[str], Counter[str], Counter[st
     return starts, ends, bad
 
 
+def _attribute_text(text: str, tok: Token) -> str:
+    """The attribute text of the start tag ``tok``: what follows its browser name up to the
+    closing ``>``, without HTML whitespace and ``/`` at the two ends (``""`` for ``<b>``,
+    ``<tr">`` and ``<br/>``)."""
+    pos = tok.start + 1 + len(_browser_name(text, tok))
+    return text[pos : tok.end - 1].strip(_HTML_SPACE + "/")
+
+
+def start_tag_attributes(text: str) -> dict[str, Counter[str]]:
+    """The attribute texts of the start tags of ``text``, per mended name (:func:`_mended_name`),
+    void tags included: ``<a title="x">`` gives ``{"a": Counter({'title="x"': 1})}``."""
+    attrs: dict[str, Counter[str]] = {}
+    for tok in tokenize_html(text):
+        if tok.kind == "start":
+            name = _mended_name(text, tok)
+            attrs.setdefault(name, Counter())[_attribute_text(text, tok)] += 1
+    return attrs
+
+
+#: An unterminated start tag in a text token: ``<`` and a tokenizer tag name.
+_STRAY_START = re.compile(r"<([A-Za-z][A-Za-z0-9:-]*)")
+
+
+def stray_tag_tails(text: str) -> dict[str, list[str]]:
+    """The unterminated start tags in the text tokens of ``text`` (see :func:`stray_markup_count`),
+    per lower-cased tokenizer name: the text after the name up to the next ``<`` or the end of
+    the text token, without HTML whitespace and ``/`` at the two ends. ``<td class="x"<b>``
+    gives ``{"td": ['class="x"']}``. An answer that closes such a tag may keep attribute text
+    that this tail holds."""
+    tails: dict[str, list[str]] = {}
+    for t in tokenize_html(text):
+        if t.kind != "text":
+            continue
+        for m in _STRAY_START.finditer(text, t.start, t.end):
+            nxt = text.find("<", m.end(), t.end)
+            tail = text[m.end() : t.end if nxt < 0 else nxt].strip(_HTML_SPACE + "/")
+            tails.setdefault(m.group(1).translate(_ASCII_LOWER), []).append(tail)
+    return tails
+
+
 def visible_alnum(text: str) -> int:
     """The letters and digits (``str.isalnum``) in the text tokens of :func:`tokenize_html`:
     what a reader of the rendered text sees. Entities are not decoded, so a cut inside
