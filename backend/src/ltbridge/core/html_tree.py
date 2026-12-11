@@ -523,6 +523,82 @@ def swallow_counts(text: str) -> Counter[str]:
     return counts
 
 
+#: Elements whose start tag cannot hide the text after it: an answer to a malformed source may
+#: add a start tag of one of these names when it mends the markup (``<tr>`` for ``<tr">``, a
+#: ``<td`` with no ``>`` closed as ``<td>``). No name of :data:`SWALLOW_TAGS`, and no element
+#: that a browser does not show as text (``svg``, ``math``, ``select``, ``details``, ...).
+MENDABLE_TAGS: frozenset[str] = frozenset(
+    {
+        *("table", "thead", "tbody", "tfoot", "tr", "th", "td", "caption"),
+        *("p", "div", "span", "ul", "ol", "li", "dl", "dt", "dd"),
+        *("h1", "h2", "h3", "h4", "h5", "h6"),
+        *("b", "i", "u", "s", "em", "strong", "small", "sub", "sup", "a", "font"),
+        *("blockquote", "pre", "code", "center", "mark"),
+    }
+)
+
+
+def _is_bad_tag(text: str, tok: Token) -> bool:
+    """True when the start or end tag ``tok`` has a browser name (:func:`_browser_name`) that
+    is not its tokenizer name (``<tr">``, ``</i">``, ``<title_>``)."""
+    return _browser_name(text, tok) != tok.name
+
+
+def is_malformed(text: str) -> bool:
+    """True when ``text`` holds malformed markup that an answer may mend: unterminated markup
+    (:func:`stray_markup_count`), a start or end tag whose browser name is not its tokenizer
+    name (``<tr">``, ``</i">``, ``<title_>``), or a ``</`` in text (the ``"</"`` key of
+    :func:`swallow_counts`). A source that is not malformed is checked by the v0.2.1 rules,
+    byte for byte (:func:`~ltbridge.core.checks.check_structure`)."""
+    tokens = tokenize_html(text)
+    for t in tokens:
+        if t.kind == "text":
+            if _MARKUP_OPEN.search(text, t.start, t.end) or _TEXT_END_OPENER.search(
+                text, t.start, t.end
+            ):
+                return True
+        elif t.kind in ("start", "end") and _is_bad_tag(text, t):
+            return True
+    return False
+
+
+def _mended_name(text: str, tok: Token) -> str:
+    """The browser name of ``tok``; its tokenizer name instead when the two differ and the
+    tokenizer name is in :data:`MENDABLE_TAGS` (``<tr">`` is a ``tr``, ``<title_>`` stays a
+    ``title_``)."""
+    name = _browser_name(text, tok)
+    if name != tok.name and tok.name in MENDABLE_TAGS:
+        return tok.name
+    return name
+
+
+def mended_tag_counts(text: str) -> tuple[Counter[str], Counter[str], Counter[str]]:
+    """``(start tags, end tags, bad tags)`` of ``text``, for a comparison with a malformed
+    source (:func:`is_malformed`).
+
+    The start and end tags are counted as in :func:`tag_counts`, but under the mended name
+    (:func:`_mended_name`), so the ``<tr>`` of an answer pays for the ``<tr">`` of its source;
+    names in :data:`VOID_TAGS` are left out. The bad tags are the start and end tags whose
+    browser name is not the tokenizer name, counted under ``"<"`` or ``"</"`` and the browser
+    name (``'<tr"'``): an answer may not turn a good tag into a bad one."""
+    starts: Counter[str] = Counter()
+    ends: Counter[str] = Counter()
+    bad: Counter[str] = Counter()
+    for tok in tokenize_html(text):
+        if tok.kind not in ("start", "end"):
+            continue
+        if _is_bad_tag(text, tok):
+            bad[("<" if tok.kind == "start" else "</") + _browser_name(text, tok)] += 1
+        name = _mended_name(text, tok)
+        if name in VOID_TAGS:
+            continue
+        if tok.kind == "start":
+            starts[name] += 1
+        else:
+            ends[name] += 1
+    return starts, ends, bad
+
+
 def visible_alnum(text: str) -> int:
     """The letters and digits (``str.isalnum``) in the text tokens of :func:`tokenize_html`:
     what a reader of the rendered text sees. Entities are not decoded, so a cut inside
