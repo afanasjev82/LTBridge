@@ -12,12 +12,15 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from typing import Any
+from typing import Any, cast
 
+import httpx
 import pytest
+from litestar import Litestar
 from ltbridge.config import Config
+from ltbridge.llm_client import LLMClient
 from ltbridge.pipeline import TranslateStats
-from ltbridge.server import routes, streaming
+from ltbridge.server import create_router, exception_handlers, routes, streaming
 
 from tests.unit.fake_engine import (
     FakeEngine,
@@ -319,6 +322,49 @@ async def test_a_request_that_did_not_ask_never_takes_the_asked_branch(
     assert calls == []
     await post_translate(_config(), FakeEngine(), _SHORT, headers=ASK)
     assert calls == [1]
+
+
+async def test_not_asked_with_the_split_off_calls_translate_as_v0_3_0() -> None:
+    """B: with the split off, a request that did not ask calls ``llm_client.translate()``
+    as v0.3.0 did; only an asked request calls ``complete()``. A subclass whose
+    ``translate()`` adds a marker shows which method was called.
+
+    MUTATION: call ``llm_client.complete()`` for both (the not-asked ``work()`` uses
+    ``complete``) -> observed red (this test only).
+    """
+
+    class Marked(LLMClient):
+        calls: list[int | None]  # set by app(), for each client
+
+        async def translate(self, system: str, user: str, max_tokens: int | None = None) -> str:
+            self.calls.append(max_tokens)
+            return "MARKED " + await super().translate(system, user, max_tokens)
+
+    config = _config(split_enabled=False)
+
+    def app() -> tuple[Litestar, Marked]:
+        llm = Marked(url="http://e", model="m", http_client=cast(httpx.AsyncClient, FakeEngine()))
+        llm.calls = []
+        return (
+            Litestar(
+                route_handlers=[create_router(config, llm)],
+                exception_handlers=exception_handlers(),
+                logging_config=None,
+            ),
+            llm,
+        )
+
+    plain_app, plain_llm = app()
+    status, _streamed, chunks = await post_app(plain_app, _SHORT)
+    assert status == 200
+    assert _body(chunks)["translatedText"].startswith("MARKED ")
+    assert len(plain_llm.calls) == 1
+
+    asked_app, asked_llm = app()
+    status, _streamed, chunks = await post_app(asked_app, _SHORT, headers=ASK)
+    assert status == 200
+    assert not _body(chunks)["translatedText"].startswith("MARKED")
+    assert asked_llm.calls == []
 
 
 async def test_no_token_count_gives_no_token_header() -> None:

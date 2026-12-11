@@ -606,11 +606,20 @@ def create_router(
                 config.llm_max_tokens_floor,
             )
 
-            async def work() -> dict[str, Any]:
-                # `complete` sends the engine request of `translate` and keeps the counts.
-                done = await llm_client.complete(prompt.system, prompt.user, cap)
-                counts.completion = done
-                return _result_body(done.text)
+            if asked:
+
+                async def work() -> dict[str, Any]:
+                    # `complete` sends the engine request of `translate` and keeps the counts.
+                    done = await llm_client.complete(prompt.system, prompt.user, cap)
+                    counts.completion = done
+                    return _result_body(done.text)
+
+            else:
+                # A request that did not ask: the call of v0.3.0, unchanged (an embedder
+                # can override `translate`).
+                async def work() -> dict[str, Any]:
+                    raw = await llm_client.translate(prompt.system, prompt.user, max_tokens=cap)
+                    return _result_body(raw)
 
             fallback_body = _result_body(q)
         else:
