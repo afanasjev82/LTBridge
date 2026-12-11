@@ -61,11 +61,12 @@ def asked(value: str | None) -> bool:
 
 
 def whole_ms(seconds: float) -> int:
-    """Return whole milliseconds, ``int(seconds * 1000)``; 0 for a negative input.
+    """Return whole milliseconds, ``int(seconds * 1000)``; 0 for a negative finite input.
 
-    The test for a finite value comes after the multiplication. A time whose milliseconds are
-    not finite (NaN, an infinity, or a finite time so large that it overflows) gives
-    ``MAX_NUMBER + 1``, so ``stats_headers`` omits it.
+    For an input that is not finite (NaN, ``inf`` or ``-inf``) it returns ``MAX_NUMBER + 1``.
+    It returns the same value for a finite time so large that its milliseconds overflow to an
+    infinity: the test for a finite value comes after the multiplication. ``stats_headers``
+    omits ``MAX_NUMBER + 1``, so such a time gives no ``X-Translate-Time-Ms`` header.
     """
     ms = seconds * 1000
     if not math.isfinite(ms):
