@@ -387,7 +387,8 @@ def test_added_tag_with_an_attribute_fails(
 )
 def test_mend_with_the_source_attributes_passes(source: str, answer: str) -> None:
     """MUTATION: no stray tail pays an attribute -> observed red (8: the mended stray here, the
-    mended table, ``check_answer``, the runner and one small mend).
+    mended table, ``check_answer``, the runner and one small mend). MUTATION: the attribute
+    rule checks also a name with no added start tag -> observed red (the translated title).
 
     Round 2: the cases "a bare added tag" (``<p">w1 w2</p>`` -> ``<p>w1 <b>w2</b></p>``) and "a
     translated title plus a bare added ``<a>``" moved to :data:`ADDED_WITH_NO_STRAY`: an added
@@ -471,6 +472,60 @@ def test_added_tag_that_closes_no_stray_fails(
 def test_added_tag_that_closes_a_stray_passes(source: str, answer: str, joined: bool) -> None:
     for rules in (HTML_RULES, HTML_ONLY):
         assert check_structure(source, answer, rules, joined=joined) == ()
+
+
+#: ``(id, source, answer)``: the count of added start tags is in the stray budget, but an added
+#: tag's name holds attribute text that is not equal to a source stray tail of that name
+#: (re-check R2, and R1 when the source also has a stray of the name).
+ADDED_ATTRIBUTE_NOT_A_TAIL = [
+    (
+        "r2_substring_of_a_tail",
+        '<p">w1 <span class="visually-hidden-x"<b>w2</b> w3</p>',
+        "<p>w1 <span hidden><b>w2</b> w3</span></p>",
+    ),
+    (
+        "r2_recheck_example",
+        '<p">w1 <span class="visually-hidden-x"<b>w2</b> w3 w4</p>',
+        "<p>w1 <span><b>w2</b> w3 <span hidden>w4</span></p>",
+    ),
+    (
+        "r1_dropped_attribute_pays_with_a_stray",
+        '<p">w1 <span title="t">w2</span> <span class="a"<b>w3</b></p>',
+        "<p>w1 <span>w2</span> <span hidden><b>w3</b></span></p>",
+    ),
+    (
+        "stray_closed_with_other_attribute",
+        '<p>w1 <span class="a"<b>w2</b> w3</p>',
+        "<p>w1 <span hidden><b>w2</b> w3</span></p>",
+    ),
+    (
+        "translated_title_with_a_mended_stray",
+        '<p">w1 <a title="Hello">w2</a> <a<b>w3</b></p>',
+        '<p>w1 <a title="Privet">w2</a> <a><b>w3</b></a></p>',
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("source", "answer"),
+    [a[1:] for a in ADDED_ATTRIBUTE_NOT_A_TAIL],
+    ids=[a[0] for a in ADDED_ATTRIBUTE_NOT_A_TAIL],
+)
+@pytest.mark.parametrize("joined", [False, True])
+@pytest.mark.parametrize("rules", [HTML_RULES, HTML_ONLY, NO_TAGS])
+def test_added_tag_attribute_must_equal_a_stray_tail(
+    source: str, answer: str, joined: bool, rules: CheckRules
+) -> None:
+    """For a name with added start tags, each non-empty answer attribute text that the source
+    start tags of that name do not hold must be EQUAL to one source stray tail of that name
+    (each tail pays one time). A dropped or translated attribute of that name pays nothing.
+
+    MUTATION: substring payment (``attr in tail``) -> observed red (6: r2_substring_of_a_tail).
+    MUTATION: a dropped source attribute of the name pays -> observed red (12: the two
+    r1/translated cases). MUTATION: ``_added_attributes_fail`` not called -> observed red (24
+    here, 6 in ``test_added_tag_with_an_attribute_fails``)."""
+    assert html_tree.is_malformed(source)
+    assert CHECK_TAGS in check_structure(source, answer, rules, joined=joined)
 
 
 def test_tagless_end_opener_mend_passes() -> None:
