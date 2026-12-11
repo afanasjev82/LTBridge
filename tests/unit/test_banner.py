@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_package_version_is_0_4_0() -> None:
-    assert importlib.metadata.version("ltbridge") == "0.4.0"
+    assert importlib.metadata.version("ltbridge") == "0.4.1"
 
 
 def _free_port() -> int:
