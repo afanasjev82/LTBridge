@@ -166,8 +166,9 @@ def check_structure(
     text), an answer that mends the markup passes: the tags are counted by mended name
     (:func:`~ltbridge.core.html_tree.mended_tag_counts`, ``<tr>`` pays for ``<tr">``), the answer
     may hold more start tags only of names in :data:`~ltbridge.core.html_tree.MENDABLE_TAGS`,
-    each added one the mend of an unterminated source tag of its name with no attribute text
-    other than that tag's own (:func:`_mended_tags_fail`), and fewer start or end tags of no
+    each added one the mend of an unterminated source tag of its name (:func:`_mended_tags_fail`),
+    no start tag may hold attribute text that the source does not hold
+    (:func:`_new_attributes_fail`), and fewer start or end tags of no
     name, it may not hold more bad tags of a browser name than
     the source, and the answer may hold fewer ``"</"`` markers than the source (the mend of
     ``and</or``) but not more; every other marker (``-->``, ``</script``, ...) is compared both
@@ -227,8 +228,8 @@ def _mended_tags_fail(source: str, answer: str) -> bool:
     tags of a name than the source holds plus the unterminated source tags of that name that
     the answer closed (:func:`~ltbridge.core.html_tree.stray_tag_tails`: source strays minus
     answer strays; an added start tag is only the mend of such a tag), more bad
-    tags of some browser name, or an added start tag with an attribute that it does not mend
-    (:func:`_added_attributes_fail`)."""
+    tags of some browser name, or attribute text that the source does not hold
+    (:func:`_new_attributes_fail`)."""
     answer_starts, answer_ends, answer_bad = html_tree.mended_tag_counts(answer)
     source_starts, source_ends, source_bad = html_tree.mended_tag_counts(source)
     no_added = html_tree.holds_no_added_tag_container(
@@ -253,39 +254,42 @@ def _mended_tags_fail(source: str, answer: str) -> bool:
         )
         or any(answer_ends[name] < n for name, n in source_ends.items())
         or any(n > source_bad[key] for key, n in answer_bad.items())
-        or _added_attributes_fail(source, answer)
+        or _new_attributes_fail(source, answer)
     )
 
 
-def _added_attributes_fail(source: str, answer: str) -> bool:
-    """True when an added start tag of a malformed source's answer carries attribute text that
-    its source does not give it (``<span hidden>``, ``<b title="text">``).
+def _new_attributes_fail(source: str, answer: str) -> bool:
+    """True when the answer to a malformed source holds attribute text that the source does not
+    hold (``<p hidden>`` for ``<p">``, ``<a style="display:none">`` for ``<a>``, a translated
+    ``title``).
 
-    Only a mended name (:func:`~ltbridge.core.html_tree.start_tag_attributes`) for which the
-    answer holds more start tags than the source is checked: for it, each answer attribute text
-    that is not ``""`` and that no source start tag of that name holds (multiset) must be EQUAL
-    to the attribute text of one source stray of that name
+    For each mended name (:func:`~ltbridge.core.html_tree.start_tag_attributes`, void tags and
+    bad tags included), the attribute texts of the answer start tags that are not ``""`` must
+    be contained (multiset, by equality) in the attribute texts of the source start tags of
+    that name plus the source stray tails of that name
     (:func:`~ltbridge.core.html_tree.stray_tag_tails`; ``<td class="x"`` closed as
-    ``<td class="x">``; each tail pays one time). A source attribute that the answer changed,
-    translated or dropped pays nothing for such a name, so a translated ``title`` next to an
-    added tag of its name fails (the request then falls back to smaller units). A name with no
-    added start tag is not checked here: then the answer's new attribute texts are never more
-    than the source texts that it did not keep, so the rule of round 1 could not fail it."""
+    ``<td class="x">``). Each source text and each tail pays one time. Every name is checked,
+    not only a name with an added start tag, so a changed or translated attribute fails (the
+    request then falls back to smaller units). A bad tag's text is what follows its browser
+    name: ``<i" class="k">`` holds ``class="k"``, but ``<i"class="k">`` holds ``""`` (a browser
+    reads one name ``i"class="k"``), so its mend ``<i class="k">`` fails.
+
+    KNOWN LIMITS (round 2 attack, not closed by this rule):
+
+    - I2: a tail pays even where a browser did not apply it to the source (no space before the
+      next ``<``, a stray at the end of the text, a stray in ``title`` or ``textarea``).
+    - I3: two tags of one name may swap attribute texts (``hidden`` moves to another span).
+    - I4: an added special start tag (``<p>``, ``<li>``) makes a later end tag be ignored, so
+      text after it stays in a hidden element, even for a faithful mend.
+    - I6: the freed ``"</"`` or stray budget pays for new hiding markup (a new ``</`` or an
+      unterminated ``<div hidden``)."""
     answer_attrs = html_tree.start_tag_attributes(answer)
     source_attrs = html_tree.start_tag_attributes(source)
     tails = html_tree.stray_tag_tails(source)
     for name, attrs in answer_attrs.items():
-        kept = source_attrs.get(name, Counter())
-        if attrs.total() <= kept.total():
-            continue
-        pool = list(tails.get(name, ()))
-        for attr in (attrs - kept).elements():
-            if not attr:
-                continue
-            hit = next((i for i, tail in enumerate(pool) if attr == tail), None)
-            if hit is None:
-                return True
-            del pool[hit]
+        pool = source_attrs.get(name, Counter()) + Counter(tails.get(name, ()))
+        if any(n > pool[attr] for attr, n in attrs.items() if attr):
+            return True
     return False
 
 
