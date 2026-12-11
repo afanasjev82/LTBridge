@@ -583,9 +583,9 @@ def holds_no_added_tag_container(text: str) -> bool:
 
 
 def _is_bad_tag(text: str, tok: Token) -> bool:
-    """True when the start or end tag ``tok`` has a browser name (:func:`_browser_name`) that
+    """True when the start or end tag ``tok`` has a browser name (:func:`browser_name`) that
     is not its tokenizer name (``<tr">``, ``</i">``, ``<title_>``)."""
-    return _browser_name(text, tok) != tok.name
+    return browser_name(text, tok) != tok.name
 
 
 def is_malformed(text: str) -> bool:
@@ -610,7 +610,7 @@ def _mended_name(text: str, tok: Token) -> str:
     """The browser name of ``tok``; its tokenizer name instead when the two differ and the
     tokenizer name is in :data:`MENDABLE_TAGS` (``<tr">`` is a ``tr``, ``<title_>`` stays a
     ``title_``)."""
-    name = _browser_name(text, tok)
+    name = browser_name(text, tok)
     if name != tok.name and tok.name in MENDABLE_TAGS:
         return tok.name
     return name
@@ -632,7 +632,7 @@ def mended_tag_counts(text: str) -> tuple[Counter[str], Counter[str], Counter[st
         if tok.kind not in ("start", "end"):
             continue
         if _is_bad_tag(text, tok):
-            bad[("<" if tok.kind == "start" else "</") + _browser_name(text, tok)] += 1
+            bad[("<" if tok.kind == "start" else "</") + browser_name(text, tok)] += 1
         name = _mended_name(text, tok)
         if name in VOID_TAGS:
             continue
@@ -647,7 +647,7 @@ def _attribute_text(text: str, tok: Token) -> str:
     """The attribute text of the start tag ``tok``: what follows its browser name up to the
     closing ``>``, without HTML whitespace and ``/`` at the two ends (``""`` for ``<b>``,
     ``<tr">`` and ``<br/>``)."""
-    pos = tok.start + 1 + len(_browser_name(text, tok))
+    pos = tok.start + 1 + len(browser_name(text, tok))
     return text[pos : tok.end - 1].strip(_HTML_SPACE + "/")
 
 
