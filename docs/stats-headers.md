@@ -79,11 +79,56 @@ A Medusa manager adds these headers to a statistics response. LTBridge does not 
 | `X-Medusa-Time-Ms` | whole milliseconds from the start of Medusa's handler to its response |
 | `X-Medusa-Queue-Ms` | whole milliseconds that the request waited for a free slot, as the sum of all waits (0 if none) |
 | `X-Medusa-Attempts` | number of calls to workers that Medusa started for this request (1 = no failover) |
+| `X-Medusa-Worker-PP-Tok-S` | prompt tokens per second of the worker that served, as a whole number (see "Speed") |
+| `X-Medusa-Worker-TG-Tok-S` | generated tokens per second of the worker that served, as a whole number (see "Speed") |
 
 Medusa checks each worker value alone against the forms of rule 4. It drops a value that does
 not pass. It does not check rules between headers (for example "tokens as a pair").
 `X-Medusa-Time-Ms` minus `X-Translate-Time-Ms` is the time for routing, queue, network and
 failed attempts.
+
+The two `X-Medusa-Worker-*-Tok-S` headers come from a Medusa manager later than version 1.49.0.
+An older manager does not send them. A client must ignore a header name that it does not know.
+
+## Speed
+
+The protocol has no header for the speed of one request. A client computes it from the
+headers of protocol 1.
+
+**Speed of the completed request.** These values are approximate. They differ between workers
+with different hardware and models.
+
+```
+request tok/s    = (X-Translate-Tokens-In + X-Translate-Tokens-Out) * 1000 / X-Translate-Time-Ms
+generation tok/s =  X-Translate-Tokens-Out * 1000 / X-Translate-Time-Ms
+```
+
+1. Compute a speed only if the two token headers and `X-Translate-Time-Ms` are present and
+   `X-Translate-Time-Ms` is above 0. If one is absent, the speed is not known.
+2. Do not compute a speed if `X-Translate-Cache` is `hit`. A cache hit has no engine run and no
+   token header.
+3. `generation tok/s` is near the generation speed of the engine only if `X-Translate-Calls` is
+   `1`. The time then includes the prompt processing, which is usually 1 to 3 percent of the
+   time. If `X-Translate-Calls` is above 1, the calls can run in parallel and some answers can be
+   refused. The value is then the token flow of the request, not the speed of the engine.
+4. The protocol has no time to the first token. A client cannot compute a prompt-processing
+   speed for one request.
+5. Use `X-Translate-Time-Ms`, not `X-Medusa-Time-Ms`. The Medusa time includes queue, routing
+   and failed attempts.
+
+**Speed of the worker.** `X-Medusa-Worker-PP-Tok-S` and `X-Medusa-Worker-TG-Tok-S` are the last
+rates that Medusa measured for the worker that served the request. They are the same values
+that Medusa's dashboard shows.
+
+1. Each value is the rate of the whole worker: the sum over all requests that the worker ran
+   in the measured interval. It is not the speed of this request. A worker with 16 parallel
+   requests shows a generation rate about 16 times that of one request.
+2. Medusa measures the rates each few seconds. The value can be some seconds old.
+3. The value is a decimal number of 1 to 9 digits (rule 4), rounded down. A header is absent
+   when Medusa has no measured rate for that worker. `0` means that the worker processed no
+   token in the measured interval.
+4. Use these values to show how busy and how fast a worker is at this time. Do not use them to
+   compare hardware, because they change with the load.
 
 ## The 360-second limit
 
