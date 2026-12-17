@@ -111,11 +111,16 @@ const MIN_OK_FOR_SPEED = 3;
 const TOO_LARGE_TO_KEEP =
   "This translation is too large to keep. Only its title and figures are kept.";
 const ONLY_FIGURES = "Only the title and the figures of this translation were kept.";
+const NOT_KEPT = "This translation could not be kept.";
 const NOT_DELETED = "The recent translations could not be deleted.";
 const FILE_DROPPED = "The line ends of the file are not kept after an edit.";
 
-/** The state without a plan and without a run. */
+/**
+ * The state without a plan and without a run. `keyNeeded` is also false: the page opens its key
+ * window when it becomes true, so each new 403 must find it false.
+ */
 const NO_RESULT = {
+  keyNeeded: false,
   run: null,
   way: null,
   planPieces: null,
@@ -129,6 +134,11 @@ const NO_RESULT = {
 
 const isKeyError = (plan: PlannerState) => plan.kind === "error" && plan.message === NEEDS_KEY;
 const isFinished = ({ status }: Piece) => status !== "wait" && status !== "run";
+/** The run did not end and can go on. */
+const isHalted = (run: RunState | null) => run?.phase === "stopped" || run?.phase === "need-key";
+
+/** A text box has only "\n" as a line end. */
+const inBox = (text: string) => text.replace(/\r\n?/g, "\n");
 
 function copiedCharsOf(text: string, pieces: PlanPiece[] | null): number {
   const copied = pieces?.filter((piece) => !piece.t) ?? [];
@@ -204,7 +214,10 @@ export function createController(deps: Deps): {
   setTarget(code: string): void;
   swap(): void;
   setFormat(f: Format): void;
-  /** Resolves when the run has started, or when it is clear that none starts. */
+  /**
+   * Goes on with a run that did not end, else starts a new one. Resolves when the run has started,
+   * or when it is clear that none starts.
+   */
   translate(): Promise<void>;
   cancel(): void;
   resume(): void;
@@ -212,6 +225,7 @@ export function createController(deps: Deps): {
   retry(i: number): void;
   again(i: number): void;
   select(i: number | null): void;
+  /** Shows the text box. A file stays until its text really changes. */
   editText(): void;
   newTranslation(): void;
   openEntry(id: string): void;
@@ -249,7 +263,6 @@ export function createController(deps: Deps): {
     plan: { kind: "none" },
     notice: null,
     toast: null,
-    keyNeeded: false,
     keySaved: key !== null,
     history: [],
     historyAvailable: history.available,
@@ -271,6 +284,8 @@ export function createController(deps: Deps): {
   let booting: Promise<void> | null = null;
   /** The work on the history, one job after the other. */
   let jobs: Promise<void> = Promise.resolve();
+  /** The entries that the browser refused. The page says it one time for each. */
+  const refused = new Set<string>();
 
   function enqueue(job: () => Promise<void>): Promise<void> {
     jobs = jobs.then(job, job);
@@ -310,8 +325,13 @@ export function createController(deps: Deps): {
   function save(entry: HistoryEntry): void {
     void enqueue(async () => {
       const result = await history.save(entry);
-      const list = await history.list();
-      store.set({ history: list, ...(result === "slim" && { toast: TOO_LARGE_TO_KEEP }) });
+      const patch: Partial<AppState> = { history: await history.list() };
+      if (result === "slim") patch.toast = TOO_LARGE_TO_KEEP;
+      if (result === "failed" && history.available && !refused.has(entry.id)) {
+        refused.add(entry.id);
+        patch.toast = NOT_KEPT;
+      }
+      store.set(patch);
     });
   }
 
@@ -377,12 +397,19 @@ export function createController(deps: Deps): {
     const next = { ...store.get(), ...NO_RESULT, ...patch };
     if (newText !== text) {
       text = newText;
+      next.ask = forgetAsked();
       next.chars = countChars(text);
       next.bytes = utf8Bytes(text);
     }
     next.notice = next.caps && sizeRefusal(next.bytes, next.caps);
     store.set(next);
     askPlan(when);
+  }
+
+  /** Gives the new value of `ask`. */
+  function forgetAsked(): null {
+    asked = null;
+    return null;
   }
 
   function setLangs(source: string, target: string): void {
@@ -393,10 +420,10 @@ export function createController(deps: Deps): {
   }
 
   function openText(bytes: Uint8Array, decoded: string, info: Omit<FileInfo, "bytes" | "eol">) {
-    asked = null;
     opensPieces = true;
     const file = { ...info, bytes: bytes.length, eol: detectEol(decoded) };
-    change({ file, format: formatOf(file.kind), ask: null }, "now", wellFormed(decoded));
+    const patch = { file, format: formatOf(file.kind), ask: forgetAsked() };
+    change(patch, "now", wellFormed(decoded));
   }
 
   /** After an edit the line ends of the text are those of the text box. */
@@ -458,6 +485,7 @@ export function createController(deps: Deps): {
 
   async function translate(): Promise<void> {
     const { caps, bytes, run } = store.get();
+    if (isHalted(run)) return goOn();
     if (!caps || isEmpty() || sizeRefusal(bytes, caps) !== null) return;
     if (run?.phase === "running" || wish?.waitsFor === "plan") return;
 
@@ -485,6 +513,15 @@ export function createController(deps: Deps): {
   function onThisRun(act: () => void): void {
     wish = null;
     act();
+  }
+
+  /** The finished pieces stay, and the run keeps its entry in the history. */
+  function goOn(): void {
+    onThisRun(() => {
+      if (!isHalted(store.get().run)) return;
+      store.set({ notice: null, keyNeeded: false });
+      runner.resume();
+    });
   }
 
   // The start of the page
@@ -549,7 +586,9 @@ export function createController(deps: Deps): {
 
     setText(given, how) {
       const next = wellFormed(given);
-      if (next !== text) {
+      // The text of a file can have other line ends than the text box.
+      const same = next === text || (text.includes("\r") && inBox(next) === inBox(text));
+      if (!same) {
         opensPieces = how === "pasted";
         change(withoutFile(), how === "pasted" ? "now" : "later", next);
       } else if (how === "pasted" && planner.state().kind === "waiting") {
@@ -560,7 +599,7 @@ export function createController(deps: Deps): {
     },
 
     openFile(name, bytes) {
-      asked = null;
+      forgetAsked();
       const { caps } = store.get();
       const kind = kindOf(name);
       const refusal = kind === null ? typeRefusal(name) : caps && sizeRefusal(bytes.length, caps);
@@ -585,10 +624,7 @@ export function createController(deps: Deps): {
       openText(bytes, decoded, { name, kind, encoding, hadBom: false, declared });
     },
 
-    cancelAsk() {
-      asked = null;
-      store.set({ ask: null });
-    },
+    cancelAsk: () => store.set({ ask: forgetAsked() }),
 
     setSource: (code) => setLangs(code, store.get().target),
     setTarget: (code) => setLangs(store.get().source, code),
@@ -605,7 +641,7 @@ export function createController(deps: Deps): {
 
     translate,
     cancel: () => onThisRun(() => runner.cancel()),
-    resume: () => onThisRun(() => runner.resume()),
+    resume: goOn,
     retry: (i) => onThisRun(() => runner.retry([i])),
     again: (i) => onThisRun(() => runner.retry([i], { noCache: true })),
 
@@ -619,24 +655,26 @@ export function createController(deps: Deps): {
 
     editText() {
       opensPieces = false;
-      store.set({ view: "writing", ...withoutFile() });
+      store.set({ view: "writing" });
     },
 
     newTranslation() {
-      change({ file: null, view: "writing" }, "now", "");
+      // The text can be empty already, so this is not only a change of the text.
+      change({ file: null, view: "writing", ask: forgetAsked() }, "now", "");
     },
 
     openEntry(id) {
       const { history: list, run: runNow, entryId, caps, parallel } = store.get();
       const entry = list.find((each) => each.id === id);
       if (!entry) return;
+      // The run of now is newer than its own entry, and complete also when the entry is not.
+      if (runNow !== null && entryId === id) {
+        return store.set({ view: "pieces", ask: forgetAsked() });
+      }
       if (entry.run === null) return store.set({ toast: ONLY_FIGURES });
-      // The run of now is newer than its own entry.
-      if (runNow !== null && entryId === id) return store.set({ view: "pieces" });
 
       leave();
       opensPieces = false;
-      asked = null;
       const { input } = entry.run;
       text = input.text;
       planner.clear();
@@ -658,7 +696,7 @@ export function createController(deps: Deps): {
         file,
         bytes,
         chars: countChars(text),
-        ask: null,
+        ask: forgetAsked(),
         notice: null,
         view: "pieces",
         way: input.pieces ? "pieces" : oneRequest,
