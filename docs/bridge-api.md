@@ -12,9 +12,13 @@ that does not use them.
 | `POST /translate_plan` | The pieces into which a long text must be cut, so a client can send them one by one. |
 | `"piece": true` in `POST /translate` | Says that the text is one piece of a longer text. |
 
-All three need the split (loss-proof translation) to be on. With `--no-split`
-(`LTBRIDGE_SPLIT=0`) the plan route answers 501, `piece` is ignored and `/bridge/info`
-says so.
+The plan route and `piece` need the split (loss-proof translation) to be on. With
+`--no-split` (`LTBRIDGE_SPLIT=0`) the plan route answers 501 and `piece` is ignored.
+`/bridge/info` answers also with the split off, and says there that the two are off.
+
+The Rust program has neither path: `/translate_plan` answers 405 there and `/bridge/info`
+answers 404. These are decided differences and are pinned in
+`tests/differential/test_bridge_paths.py`.
 
 ## GET /bridge/info
 
@@ -154,27 +158,33 @@ text:
 - **one stricter check:** the answer to an `html` piece fails if it ends inside a tag or
   a comment that later text could still close. Without this rule, the end of one piece
   and the start of the next could join into a tag, and visible text would disappear with
-  no mark. A source piece that itself ends so is repaired (text runs are escaped) or
-  marked. If this check is the only reason for the mark, the answer is the source text,
-  not the engine text. A piece that is marked can still end inside such an open `<`.
-  Treat a marked piece as not translated.
+  no mark. A stray `<` that later markup of the same answer closes (`<td</td>`) does not
+  count, because it cannot join with the next piece. A source piece that itself ends so is
+  repaired (text runs are escaped) or marked. If this check is the only reason for the
+  mark, the answer is the source text, not the engine text. A piece that is marked can
+  still end inside such an open `<`. Treat a marked piece as not translated.
 
 The body form, the marks (`fallback`) and the statistics headers are those of
 `/translate`. A cache in front of the server must use the whole request body as its key,
 so that the answer to a piece is never given to a client that sent the same text without
 the field.
 
-The outer whitespace of the answer to a piece is not defined, and the server does not
-strip it. A client uses the whitespace of its own source text.
+The outer whitespace of the answer to a piece is not defined. The client removes it and
+puts back the outer whitespace of its own source piece.
 
 ## How a client joins the pieces
 
 1. Send `POST /translate_plan`.
 2. For each piece with `t: true` and without `x`, cut `q` from `o` for `n` UTF-16 units,
    and send it to `/translate` with `"piece": true`. The calls can run at the same time,
-   up to `limits.parallel`.
+   up to `limits.parallel`. Each piece request has the same `target` and `format` as the
+   plan request. It also has the same `source`, except for `source: "auto"`: then use the
+   detected code of the plan (`detectedLanguage.language`) for all pieces, so that they
+   all use one language. Keep `auto` when the confidence is 0 or when the detected code
+   equals `target` (with the same code for both, the server returns the text unchanged).
 3. Copy each piece with `t: false` as it is.
-4. Keep the order of the plan, and join. Do not trim the pieces.
+4. In each answer, put back the outer whitespace of the source piece. Keep the order of
+   the plan, and join.
 5. An answer with `fallback` is not complete. `translatedText` can hold source text, or a
    mix of translated and source text; `untranslatedChars` gives the number of source
    characters that count as not translated. Mark the piece as not translated, and for a
@@ -193,24 +203,10 @@ strip it. A client uses the whitespace of its own source text.
    optional phase (attributes of tags that a repair copies inside the piece), so the
    counts can be a little too high. They do not depend on the number of sent pieces. A
    client shows them only when it sends pieces.
-2. **Edges of the text.** The plan way keeps the outer whitespace and the last
-   punctuation mark of the source. One request polishes them.
-
-## Design decisions in plain words
-
-- **Counting (R1).** `chars` counts code points, `bytes` counts UTF-8 bytes,
-  `pieceChars` is the first cut in code points.
-- **Modes (R2).** A text that fits by bytes needs no count and has mode `tokens`.
-  `fixed` applies when the budget is unknown or too small.
-- **Who may ask (R3).** Only JSON `true` asks for a piece.
-- **HTML (R5).** A piece in format `html` is always an HTML unit. See the cost above.
-- **Open tag (R6).** The answer must not end inside a tag or a comment that later text
-  could still close. A stray `<` that later markup of the same text closes (`<td</td>`)
-  does not count, because it cannot join with the next piece.
-- **Info (R10).** `model.id` is a string (empty when not resolved). `maxModelLen` is
-  `null` when the split is off or the engine did not report it. `version` is the
-  installed `ltbridge` version.
-
-The Rust program has neither path. `/translate_plan` answers 405 there and `/bridge/info`
-answers 404. These are decided differences and are pinned in
-`tests/differential/test_bridge_paths.py`.
+2. **Edges of the text.** In the plan way the last punctuation mark and the case of the
+   first letter stay as the engine wrote them. One request corrects them to follow the
+   source. The plan way keeps the outer whitespace of the source. One request removes it.
+3. **Markup escapes in broken HTML.** When a source piece ends inside an open tag or
+   comment, the repair escapes text (`<` becomes `&lt;`, for example). So for broken HTML
+   the joined pieces can differ from `q` in such escapes, also where nothing was
+   translated.

@@ -374,8 +374,9 @@ takes the fields of `/translate` and answers with the pieces (offset, length, se
 copy) that fit into one `/translate` request. A piece is then sent with `"piece": true`,
 so the server does not polish it as if it were a whole text. `GET /bridge/info` gives the
 limits, the features and the active model. `--char-limit` counts UTF-8 bytes, not
-characters, and `--plan-char-limit` is the same limit for the plan route. All three need
-the split to be on. The full description is in [docs/bridge-api.md](docs/bridge-api.md).
+characters, and `--plan-char-limit` is the same limit for the plan route. The plan route
+and `piece` need the split to be on; `GET /bridge/info` answers also with the split off.
+The full description is in [docs/bridge-api.md](docs/bridge-api.md).
 
 ## CLI Options
 
@@ -386,7 +387,7 @@ the split to be on. The full description is in [docs/bridge-api.md](docs/bridge-
 | `--llm-api-key` | `` | API key for the LLM server |
 | `--host` | `0.0.0.0` | Bind host |
 | `--port`, `-p` | `5050` | Bind port |
-| `--char-limit` | `5000` | Max characters per request |
+| `--char-limit` | `5000` | Largest text in UTF-8 bytes (not characters) that `POST /translate` accepts |
 | `--api-key` | `` | Optional API key to protect this server |
 | `--llm-max-tokens` | `0` | Maximum output tokens per LLM request (`0` = no limit, field omitted) |
 | `--llm-chars-per-token` | `0.0` | Dynamic token-budget cap (opt-in): characters-per-token divisor. Active only when this, `--llm-max-tokens`, and `--llm-max-tokens-mult` are all `> 0` |
