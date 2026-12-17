@@ -1,0 +1,203 @@
+import { describe, expect, it } from "vitest";
+import {
+  estimateMs,
+  figures,
+  fmtAbout,
+  fmtClock,
+  fmtNumber,
+  groupPlates,
+  type Kv,
+  percent,
+  saveSpeed,
+  spokenStep,
+} from "./figures";
+import type { Phase, Piece, RunState } from "./runner";
+import type { PieceStatus } from "./types";
+
+const piece = (i: number, status: PieceStatus, chars = 100, more?: Partial<Piece>): Piece => ({
+  i,
+  o: i * chars,
+  n: chars,
+  chars,
+  status,
+  why: null,
+  message: null,
+  out: null,
+  againAtMs: null,
+  stats: null,
+  ms: null,
+  ...more,
+});
+
+const runOf = (pieces: Piece[], more?: Partial<RunState>): RunState => ({
+  phase: "running" as Phase,
+  input: {
+    text: "",
+    pieces: null,
+    source: "en",
+    target: "ru",
+    format: "text",
+    parallel: 4,
+  },
+  pieces,
+  parallelNow: 4,
+  activeMs: 0,
+  startedAtMs: null,
+  doneThisRun: 0,
+  ...more,
+});
+
+const memory = (): Kv => {
+  const map = new Map<string, string>();
+  return { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => void map.set(k, v) };
+};
+
+describe("figures", () => {
+  // MUTATION: tokenSum returns 0 instead of null for no reporting piece -> observed red
+  it("not reported, never zero", () => {
+    const run = runOf(
+      [0, 1, 2].map((i) => piece(i, "cache")),
+      { phase: "done", activeMs: 5000 },
+    );
+    const f = figures(run, 0, 0);
+    expect(f.tokensIn).toBeNull();
+    expect(f.tokensOut).toBeNull();
+    expect(f.speed).toBeNull();
+  });
+
+  it("token sums and speed", () => {
+    const pieces = [0, 1, 2].map((i) =>
+      piece(i, "ok", 100, { stats: { tokensIn: 100, tokensOut: 200 } }),
+    );
+    const f = figures(runOf(pieces, { phase: "done", activeMs: 6000 }), 0, 0);
+    expect(f.tokensIn).toBe(300);
+    expect(f.tokensOut).toBe(600);
+    expect(f.speed).toBe(100);
+  });
+
+  it("speed is null when no time passed", () => {
+    const pieces = [piece(0, "ok", 100, { stats: { tokensIn: 1, tokensOut: 2 } })];
+    expect(figures(runOf(pieces, { phase: "done" }), 0, 0).speed).toBeNull();
+  });
+
+  it("characters during and after a run", () => {
+    const pieces = Array.from({ length: 24 }, (_, i) => piece(i, i < 7 ? "ok" : "wait"));
+    const f = figures(runOf(pieces), 50, 0);
+    expect(f.charsDone).toBe(750);
+    expect(f.charsTotal).toBe(2450);
+    expect(figures(runOf(pieces, { phase: "done" }), 50, 0).charsDone).toBeNull();
+  });
+
+  it("time is the closed part plus the open part", () => {
+    const run = runOf([piece(0, "wait")], { activeMs: 1000, startedAtMs: 5000 });
+    expect(figures(run, 0, 7500).timeMs).toBe(3500);
+  });
+
+  it("time left only after the third finished piece", () => {
+    const make = (done: number) =>
+      runOf(
+        Array.from({ length: 24 }, (_, i) => piece(i, i < done ? "ok" : "wait")),
+        { activeMs: 3000, doneThisRun: done },
+      );
+    expect(figures(make(2), 0, 0).leftMs).toBeNull();
+    expect(figures(make(3), 0, 0).leftMs).toBe(21000);
+  });
+
+  it("no time left outside a running phase", () => {
+    const run = runOf(
+      Array.from({ length: 24 }, (_, i) => piece(i, i < 3 ? "ok" : "wait")),
+      { activeMs: 3000, doneThisRun: 3, phase: "stopped" },
+    );
+    expect(figures(run, 0, 0).leftMs).toBeNull();
+  });
+});
+
+describe("plates", () => {
+  const list = (n: number) => Array.from({ length: n }, (_, i) => piece(i, "ok"));
+
+  it("one plate for each piece up to 120", () => {
+    const plates = groupPlates(list(120));
+    expect(plates).toHaveLength(120);
+    expect(plates[5]).toMatchObject({ from: 5, to: 5 });
+  });
+
+  it("121 pieces give 61 plates", () => {
+    expect(groupPlates(list(121))).toHaveLength(61);
+  });
+
+  it("1000 pieces give at most 120 plates and no gap", () => {
+    const plates = groupPlates(list(1000));
+    expect(plates.length).toBeLessThanOrEqual(120);
+    expect(plates[0]?.from).toBe(0);
+    expect(plates.at(-1)?.to).toBe(999);
+    plates.slice(1).forEach((plate, i) => {
+      expect(plate.from).toBe((plates[i]?.to ?? -2) + 1);
+    });
+  });
+
+  it("a group shows the worst state and its share", () => {
+    const plates = groupPlates([piece(0, "ok"), piece(1, "mark"), piece(2, "wait")], 1);
+    expect(plates).toHaveLength(1);
+    expect(plates[0]).toMatchObject({ status: "mark", chars: 300 });
+    expect(plates[0]?.share).toBeCloseTo(2 / 3);
+  });
+
+  it("percent is whole and by characters", () => {
+    const pieces = [piece(0, "ok", 100), piece(1, "wait", 200)];
+    expect(percent(runOf(pieces))).toBe(33);
+    expect(percent(runOf([]))).toBe(0);
+  });
+});
+
+describe("spokenStep", () => {
+  it("gives the highest multiple of 10 passed", () => {
+    expect(spokenStep(8, 12)).toBe(10);
+    expect(spokenStep(12, 19)).toBeNull();
+    expect(spokenStep(19, 41)).toBe(40);
+    expect(spokenStep(95, 100)).toBe(100);
+  });
+});
+
+describe("speed memory", () => {
+  it("the estimate needs a saved speed", () => {
+    const kv = memory();
+    expect(estimateMs(kv, "m", 60000)).toBeNull();
+    saveSpeed(kv, "m", 500);
+    expect(estimateMs(kv, "m", 60000)).toBe(120000);
+    expect(estimateMs(kv, "other", 60000)).toBeNull();
+    expect(estimateMs(null, "m", 5)).toBeNull();
+  });
+
+  // MUTATION: the catch of saveSpeed replaced by finally -> observed red
+  it("a throwing or broken store gives no estimate and no error", () => {
+    const bad: Kv = {
+      getItem: () => {
+        throw new Error("x");
+      },
+      setItem: () => {
+        throw new Error("x");
+      },
+    };
+    expect(() => saveSpeed(bad, "m", 5)).not.toThrow();
+    expect(estimateMs(bad, "m", 5)).toBeNull();
+    const junk: Kv = { getItem: () => "{not json", setItem: () => {} };
+    expect(estimateMs(junk, "m", 5)).toBeNull();
+    saveSpeed(junk, "m", 5);
+  });
+
+  it("ignores a speed that is not a positive number", () => {
+    const kv = memory();
+    saveSpeed(kv, "m", 0);
+    saveSpeed(kv, "m", Number.NaN);
+    expect(estimateMs(kv, "m", 100)).toBeNull();
+  });
+});
+
+describe("formats", () => {
+  it("formats numbers, clocks and spans", () => {
+    expect(fmtNumber(153202)).toBe("153,202");
+    expect(fmtClock(124000)).toBe("2:04");
+    expect(fmtAbout(120000)).toBe("about 2 min");
+    expect(fmtAbout(40000)).toBe("about 40 s");
+  });
+});

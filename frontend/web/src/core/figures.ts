@@ -1,0 +1,146 @@
+// The numbers of the footer, the plates of the pier and the memory of the speed of a model.
+import type { Piece, RunState } from "./runner";
+import type { PieceStatus } from "./types";
+
+/** A null figure was not reported. The page shows it as "not reported", never as 0. */
+export type Figures = {
+  charsDone: number | null;
+  charsTotal: number;
+  timeMs: number | null;
+  leftMs: number | null;
+  tokensIn: number | null;
+  tokensOut: number | null;
+  speed: number | null;
+};
+
+const FINISHED: PieceStatus[] = ["ok", "cache", "mark", "fail"];
+const MIN_DONE_FOR_ESTIMATE = 3;
+
+const isFinished = (piece: Piece) => FINISHED.includes(piece.status);
+const sumChars = (pieces: Piece[]) => pieces.reduce((sum, piece) => sum + piece.chars, 0);
+
+/** The sum of one token field over the pieces that report both token numbers. */
+function tokenSum(pieces: Piece[], field: "tokensIn" | "tokensOut"): number | null {
+  const reporting = pieces.filter(
+    (piece) => piece.stats?.tokensIn !== undefined && piece.stats?.tokensOut !== undefined,
+  );
+  if (reporting.length === 0) return null;
+  return reporting.reduce((sum, piece) => sum + (piece.stats?.[field] ?? 0), 0);
+}
+
+/** `copiedChars` is the size of the pieces that the page copies and does not send. */
+export function figures(run: RunState, copiedChars: number, nowMs: number): Figures {
+  const { pieces } = run;
+  const finished = pieces.filter(isFinished);
+  const charsDone = run.phase === "done" ? null : sumChars(finished) + copiedChars;
+  const open = run.startedAtMs === null ? 0 : Math.max(0, nowMs - run.startedAtMs);
+  const timeMs = run.activeMs + open;
+
+  let leftMs: number | null = null;
+  if (run.phase === "running" && run.doneThisRun >= MIN_DONE_FOR_ESTIMATE && timeMs > 0) {
+    // The pieces done in this run are not marked, so their size is the mean of the finished ones.
+    const doneChars = (sumChars(finished) / finished.length) * run.doneThisRun;
+    const left = sumChars(pieces.filter((piece) => !isFinished(piece)));
+    if (doneChars > 0) leftMs = Math.round((left / doneChars) * timeMs);
+  }
+
+  const tokensIn = tokenSum(pieces, "tokensIn");
+  const tokensOut = tokenSum(pieces, "tokensOut");
+  const speed = tokensOut !== null && timeMs > 0 ? tokensOut / (timeMs / 1000) : null;
+
+  return {
+    charsDone,
+    charsTotal: sumChars(pieces) + copiedChars,
+    timeMs,
+    leftMs,
+    tokensIn,
+    tokensOut,
+    speed,
+  };
+}
+
+export type Plate = {
+  from: number;
+  to: number;
+  chars: number;
+  share: number;
+  status: PieceStatus;
+};
+
+const WORST: PieceStatus[] = ["fail", "mark", "run", "wait", "cache", "ok"];
+
+/** One plate for each piece up to `max`. Above, one plate for `ceil(count / max)` neighbours. */
+export function groupPlates(pieces: Piece[], max = 120): Plate[] {
+  const size = Math.max(1, Math.ceil(pieces.length / max));
+  const plates: Plate[] = [];
+  for (let at = 0; at < pieces.length; at += size) {
+    const group = pieces.slice(at, at + size);
+    const chars = sumChars(group);
+    const done = sumChars(group.filter(isFinished));
+    const status = WORST.find((s) => group.some((piece) => piece.status === s)) ?? "wait";
+    plates.push({
+      from: at,
+      to: at + group.length - 1,
+      chars,
+      share: chars === 0 ? 0 : done / chars,
+      status,
+    });
+  }
+  return plates;
+}
+
+/** The share of the sent characters that are finished, whole, from 0 to 100. */
+export function percent(run: RunState): number {
+  const total = sumChars(run.pieces);
+  if (total === 0) return 0;
+  return Math.floor((sumChars(run.pieces.filter(isFinished)) / total) * 100);
+}
+
+/** The highest multiple of 10 that the progress passed, or null. */
+export function spokenStep(before: number, after: number): number | null {
+  const step = Math.floor(Math.min(after, 100) / 10) * 10;
+  return step > 0 && step > before ? step : null;
+}
+
+export type Kv = { getItem(k: string): string | null; setItem(k: string, v: string): void };
+
+const SPEED_KEY = "ltbridge.speed.v1";
+
+function readSpeeds(kv: Kv): Record<string, number> {
+  try {
+    const parsed: unknown = JSON.parse(kv.getItem(SPEED_KEY) ?? "{}");
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    return parsed as Record<string, number>;
+  } catch {
+    return {};
+  }
+}
+
+/** Keeps the speed of a model in characters per second. A store that fails is ignored. */
+export function saveSpeed(kv: Kv | null, model: string, charsPerSecond: number): void {
+  if (kv === null || !Number.isFinite(charsPerSecond) || charsPerSecond <= 0) return;
+  try {
+    kv.setItem(SPEED_KEY, JSON.stringify({ ...readSpeeds(kv), [model]: charsPerSecond }));
+  } catch {
+    // The memory is optional.
+  }
+}
+
+export function estimateMs(kv: Kv | null, model: string, chars: number): number | null {
+  if (kv === null) return null;
+  const speed = readSpeeds(kv)[model];
+  if (typeof speed !== "number" || !Number.isFinite(speed) || speed <= 0) return null;
+  return Math.round((chars / speed) * 1000);
+}
+
+export const fmtNumber = (n: number): string => n.toLocaleString("en-US");
+
+export function fmtClock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+export function fmtAbout(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  return seconds < 60 ? `about ${seconds} s` : `about ${Math.round(seconds / 60)} min`;
+}
