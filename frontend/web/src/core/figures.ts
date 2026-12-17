@@ -98,7 +98,8 @@ export function groupPlates(pieces: Piece[], max = 120): Plate[] {
 export function percent(run: RunState): number {
   const total = sumChars(run.pieces);
   if (total === 0) return 0;
-  return Math.floor((sumChars(run.pieces.filter(isFinished)) / total) * 100);
+  // First the product: 29 / 100 * 100 is less than 29.
+  return Math.floor((sumChars(run.pieces.filter(isFinished)) * 100) / total);
 }
 
 /** The highest multiple of 10 that the progress passed, or null. */
@@ -138,7 +139,7 @@ export function estimateMs(kv: Kv | null, model: string, chars: number): number 
   return Math.round((chars / speed) * 1000);
 }
 
-export const fmtNumber = (n: number): string => n.toLocaleString("en-US");
+export const fmtNumber = (n: number): string => Math.round(n).toLocaleString("en-US");
 
 export function fmtClock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
@@ -146,6 +147,6 @@ export function fmtClock(ms: number): string {
 }
 
 export function fmtAbout(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
+  const seconds = Math.max(1, Math.round(ms / 1000));
   return seconds < 60 ? `about ${seconds} s` : `about ${Math.round(seconds / 60)} min`;
 }

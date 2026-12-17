@@ -60,6 +60,8 @@ function entry(id: string, savedMs: number, text = "hello"): HistoryEntry {
   };
 }
 
+const refuses = () => Promise.reject(new Error("refused"));
+
 describe("history", () => {
   // MUTATION: the clean-up keeps max + 5 entries -> observed red
   it("newest first and at most 30", async () => {
@@ -175,8 +177,58 @@ describe("history", () => {
     const h = createHistory(memoryBackend(), memoryKv());
     await h.save(entry("a", 1));
     await h.save(entry("b", 2));
-    await h.clear();
+    expect(await h.clear()).toBe(true);
     expect(await h.list()).toEqual([]);
+  });
+
+  // MUTATION: a refused clear gives true -> observed red
+  it("clear says when the browser refused", async () => {
+    const h = createHistory({ ...memoryBackend(), clear: refuses }, memoryKv());
+    await h.save(entry("a", 1));
+    expect(await h.clear()).toBe(false);
+    expect(await h.list()).toHaveLength(1);
+  });
+
+  it("the list is empty when the browser refuses to read", async () => {
+    const h = createHistory({ ...memoryBackend(), all: refuses }, memoryKv());
+    expect(await h.list()).toEqual([]);
+  });
+
+  // MUTATION: a failed read gives "off" -> observed red
+  it("with the switch off, a save fails when the page cannot look for the entry", async () => {
+    const backend = memoryBackend();
+    const h = createHistory({ ...backend, all: refuses }, memoryKv());
+    h.setKeep(false);
+    expect(await h.save(entry("a", 1))).toBe("failed");
+    expect(backend.rows.size).toBe(0);
+  });
+
+  it("the list is sorted by the time, not by the order of the saves", async () => {
+    const h = createHistory(memoryBackend(), memoryKv());
+    for (const at of [2, 5, 1, 4, 3]) await h.save(entry(`e${at}`, at));
+    expect((await h.list()).map((e) => e.savedMs)).toEqual([5, 4, 3, 2, 1]);
+  });
+
+  // MUTATION: the clean-up can remove each entry -> observed red
+  it("the clean-up never removes the entry of this save", async () => {
+    const h = createHistory(memoryBackend(), memoryKv(), { max: 2 });
+    await h.save(entry("a", 10));
+    await h.save(entry("b", 11));
+    // The clock of the computer went back.
+    expect(await h.save(entry("c", 1))).toBe("saved");
+    expect((await h.list()).map((e) => e.id)).toEqual(["b", "c"]);
+  });
+
+  // MUTATION: the limit counts UTF-16 units -> observed red
+  it("the limit counts UTF-8 bytes", async () => {
+    const size = JSON.stringify(entry("a", 1, "")).length;
+    const save = (text: string, maxBytes: number) =>
+      createHistory(memoryBackend(), null, { maxBytes }).save({ ...entry("a", 1, text), chars: 0 });
+    expect(await save("x".repeat(100), size + 100)).toBe("saved");
+    expect(await save("x".repeat(101), size + 100)).toBe("slim");
+    const cyrillic = "\u0436".repeat(100);
+    expect(await save(cyrillic, size + 199)).toBe("slim");
+    expect(await save(cyrillic, size + 200)).toBe("saved");
   });
 
   it("the limits can be set", async () => {

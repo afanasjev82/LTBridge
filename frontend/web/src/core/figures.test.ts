@@ -129,6 +129,20 @@ describe("figures", () => {
     expect(figures(run, 0, 0).leftMs).toBe(6000);
   });
 
+  // MUTATION: a piece with a mark is not a sent piece -> observed red
+  it("a sent piece with a mark counts in the rate", () => {
+    const pieces = [
+      piece(0, "mark", 100, { why: "fallback" }),
+      piece(1, "mark", 100, { why: "refused" }),
+      piece(2, "ok"),
+      piece(3, "fail"),
+      ...Array.from({ length: 8 }, (_, i) => piece(i + 4, "wait")),
+    ];
+    // One of the four ended before a load.
+    const run = runOf(pieces, { activeMs: 4000, doneThisRun: 3 });
+    expect(figures(run, 0, 0).leftMs).toBe(8000);
+  });
+
   it("no time left when each sent piece waits again", () => {
     const pieces = [
       piece(0, "mark", 500_000, { why: "too-long" }),
@@ -175,6 +189,25 @@ describe("plates", () => {
     expect(plates).toHaveLength(1);
     expect(plates[0]).toMatchObject({ status: "mark", chars: 300 });
     expect(plates[0]?.share).toBeCloseTo(2 / 3);
+  });
+
+  // MUTATION: two neighbours of the order change places -> observed red (each pair)
+  it.each<[PieceStatus, PieceStatus]>([
+    ["fail", "mark"],
+    ["mark", "run"],
+    ["run", "wait"],
+    ["wait", "cache"],
+    ["cache", "ok"],
+  ])("%s is worse than %s", (worse, better) => {
+    expect(groupPlates([piece(0, better), piece(1, worse)], 1)[0]?.status).toBe(worse);
+    expect(groupPlates([piece(0, worse), piece(1, better)], 1)[0]?.status).toBe(worse);
+  });
+
+  // MUTATION: percent divides before it multiplies -> observed red
+  it("percent has no rounding error", () => {
+    for (let done = 0; done <= 100; done++) {
+      expect(percent(runOf([piece(0, "ok", done), piece(1, "wait", 100 - done)]))).toBe(done);
+    }
   });
 
   it("percent is whole and by characters", () => {
@@ -234,5 +267,18 @@ describe("formats", () => {
     expect(fmtClock(124000)).toBe("2:04");
     expect(fmtAbout(120000)).toBe("about 2 min");
     expect(fmtAbout(40000)).toBe("about 40 s");
+  });
+
+  // MUTATION: fmtNumber without the rounding -> observed red
+  it("a number is whole", () => {
+    expect(fmtNumber(99.6)).toBe("100");
+    expect(fmtNumber(1234.4)).toBe("1,234");
+  });
+
+  // MUTATION: the least time is 0 s -> observed red
+  it("a span is at least 1 s", () => {
+    expect(fmtAbout(0)).toBe("about 1 s");
+    expect(fmtAbout(400)).toBe("about 1 s");
+    expect(fmtAbout(1400)).toBe("about 1 s");
   });
 });

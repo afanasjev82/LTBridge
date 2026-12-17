@@ -47,7 +47,8 @@ export function createHistory(
   available: boolean;
   list(): Promise<HistoryEntry[]>;
   save(e: HistoryEntry): Promise<SaveResult>;
-  clear(): Promise<void>;
+  /** False when the browser refused: the entries are then still there. */
+  clear(): Promise<boolean>;
   keep(): boolean;
   setKeep(on: boolean): void;
 } {
@@ -88,11 +89,12 @@ export function createHistory(
     }
   }
 
-  async function prune(): Promise<void> {
+  /** Removes the oldest entries above the limit, but never `saved`, also when its time is old. */
+  async function prune(saved: string): Promise<void> {
     if (!backend) return;
     try {
-      const rows = await list();
-      for (const old of rows.slice(max)) await backend.remove(old.id);
+      const others = (await list()).filter((row) => row.id !== saved);
+      for (const old of others.slice(max - 1)) await backend.remove(old.id);
     } catch {
       // A failed clean-up must not fail the save.
     }
@@ -101,19 +103,18 @@ export function createHistory(
   async function save(e: HistoryEntry): Promise<SaveResult> {
     if (!backend) return "failed";
     if (!keep()) {
-      let stored = false;
       try {
-        stored = (await backend.all()).some((row) => row.id === e.id);
+        const rows = await backend.all();
+        if (!rows.some((row) => row.id === e.id)) return "off";
       } catch {
-        stored = false;
+        return "failed";
       }
-      if (!stored) return "off";
     }
     const tooBig = utf8Bytes(JSON.stringify(e)) > maxBytes;
     if (!tooBig) {
       try {
         await backend.put(e);
-        await prune();
+        await prune(e.id);
         return "saved";
       } catch {
         // Fall through to the slim form.
@@ -121,19 +122,19 @@ export function createHistory(
     }
     try {
       await backend.put({ ...e, run: null, slim: true });
-      await prune();
+      await prune(e.id);
       return "slim";
     } catch {
       return "failed";
     }
   }
 
-  async function clear(): Promise<void> {
-    if (!backend) return;
+  async function clear(): Promise<boolean> {
     try {
-      await backend.clear();
+      await backend?.clear();
+      return true;
     } catch {
-      // Nothing more to do.
+      return false;
     }
   }
 
