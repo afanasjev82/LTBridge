@@ -21,7 +21,8 @@ def test_core_imports_without_litestar() -> None:
         " ltbridge.core.segments, ltbridge.core.script_text,"
         " ltbridge.core.text_cut, ltbridge.core.html_cut,"
         " ltbridge.core.checks, ltbridge.core.stats_headers,"
-        " ltbridge.pipeline.cut, ltbridge.pipeline.engine, ltbridge.pipeline.observer, ltbridge.pipeline.runner;"
+        " ltbridge.pipeline.cut, ltbridge.pipeline.engine, ltbridge.pipeline.observer,"
+        " ltbridge.pipeline.plan, ltbridge.pipeline.runner;"
         "print('ok')"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
