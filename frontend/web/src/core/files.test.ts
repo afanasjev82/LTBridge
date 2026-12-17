@@ -64,6 +64,24 @@ describe("sniff", () => {
     expect(decodeAs(bytes, "windows-1251")).toBe(SAMPLE);
   });
 
+  // MUTATION: a non-fatal TextDecoder for the utf-8 mark in sniff -> observed red
+  it("a utf-8 mark before bytes that are not utf-8 asks", () => {
+    const wrong = sniff(cat([0xef, 0xbb, 0xbf], Array.from(cp1251(SAMPLE))), "txt");
+    expect(wrong).toMatchObject({ kind: "ask", first: "windows-1251" });
+    const cut = sniff(cat([0xef, 0xbb, 0xbf], ascii("ab"), [0xd0]), "txt");
+    expect(cut.kind).toBe("ask");
+  });
+
+  // MUTATION: a non-fatal TextDecoder for the utf-16 marks in sniff -> observed red
+  it("a utf-16 mark before bytes that are not utf-16 asks, with that encoding first", () => {
+    const oddLe = sniff(cat([0xff, 0xfe], [0x41, 0x00, 0x42]), "txt");
+    expect(oddLe).toMatchObject({ kind: "ask", first: "utf-16le" });
+    const oddBe = sniff(cat([0xfe, 0xff], [0x00, 0x41, 0x00]), "txt");
+    expect(oddBe).toMatchObject({ kind: "ask", first: "utf-16be" });
+    const loneSurrogate = sniff(cat([0xff, 0xfe], [0x00, 0xd8, 0x41, 0x00]), "txt");
+    expect(loneSurrogate).toMatchObject({ kind: "ask", first: "utf-16le" });
+  });
+
   it("utf-16 without a mark asks", () => {
     const bytes = utf16("Hello", true, false);
     const got = sniff(bytes, "txt");

@@ -36,6 +36,10 @@ export type Sniffed =
   | { kind: "ask"; first: string; choices: string[] };
 
 const DEFAULT_FIRST = "windows-1251";
+const UTF16_MARKS: [string, number[]][] = [
+  ["utf-16le", [0xff, 0xfe]],
+  ["utf-16be", [0xfe, 0xff]],
+];
 const HEAD_BYTES = 1024;
 const PREVIEW_BYTES = 65536;
 const META_CHARSET = /<meta\b[^>]*?charset\s*=\s*["']?\s*([A-Za-z0-9._:-]+)/i;
@@ -83,25 +87,30 @@ function askFor(bytes: Uint8Array, kind: FileKind, forced?: string): Sniffed {
   return { kind: "ask", first, choices: [first, ...ENCODINGS.filter((name) => name !== first)] };
 }
 
+/** The text of the bytes, or null when they are not valid in this encoding. */
+function strictDecode(bytes: Uint8Array, encoding: string): string | null {
+  try {
+    return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** A byte order mark names the encoding, but the bytes after it must also be valid in it. */
 export function sniff(bytes: Uint8Array, kind: FileKind): Sniffed {
   if (startsWith(bytes, [0xef, 0xbb, 0xbf])) {
-    const text = new TextDecoder("utf-8").decode(bytes.subarray(3));
+    const text = strictDecode(bytes.subarray(3), "utf-8");
+    if (text === null) return askFor(bytes, kind);
     return { kind: "text", text, encoding: "utf-8", hadBom: true };
   }
-  if (startsWith(bytes, [0xff, 0xfe])) {
-    const text = new TextDecoder("utf-16le").decode(bytes.subarray(2));
-    return { kind: "text", text, encoding: "utf-16le", hadBom: true };
+  for (const [encoding, mark] of UTF16_MARKS) {
+    if (!startsWith(bytes, mark)) continue;
+    const text = strictDecode(bytes.subarray(2), encoding);
+    if (text === null) return askFor(bytes, kind, encoding);
+    return { kind: "text", text, encoding, hadBom: true };
   }
-  if (startsWith(bytes, [0xfe, 0xff])) {
-    const text = new TextDecoder("utf-16be").decode(bytes.subarray(2));
-    return { kind: "text", text, encoding: "utf-16be", hadBom: true };
-  }
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return askFor(bytes, kind);
-  }
+  const text = strictDecode(bytes, "utf-8");
+  if (text === null) return askFor(bytes, kind);
   if (text.includes("\u0000")) return askFor(bytes, kind, "utf-16le");
   return { kind: "text", text, encoding: "utf-8", hadBom: false };
 }
