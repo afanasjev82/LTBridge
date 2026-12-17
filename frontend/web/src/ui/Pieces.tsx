@@ -1,9 +1,9 @@
 // A long text piece by piece: the source, the numbered pier and the answer.
-import { memo } from "react";
+import { type MouseEvent, memo } from "react";
 import type { Piece } from "../core/runner";
-import { editText, useApp, usePage, usePieces } from "./page";
+import { editText, type OnPick, type Place, useApp, usePage, usePieces } from "./page";
 import { cn } from "./parts/cn";
-import { labelOf, reasonOf } from "./words";
+import { labelOf, NO_BETTER, reasonOf } from "./words";
 
 /** Three lines in the place of a text that is not here yet. */
 export function Skeleton() {
@@ -18,13 +18,16 @@ export function Skeleton() {
 
 function Answer({ piece, source, target }: { piece: Piece; source: string; target: string }) {
   const { controller } = usePage();
-  const { i, status, why, out } = piece;
+  const { i, status, why, out, retryFailed } = piece;
   if (status === "wait" || status === "run") return <Skeleton />;
   if (status === "ok" || status === "cache") {
     return (
-      <p dir="auto" lang={target}>
-        {out}
-      </p>
+      <>
+        <p dir="auto" lang={target}>
+          {out}
+        </p>
+        {retryFailed && <p className="nt mt-2">{NO_BETTER}</p>}
+      </>
     );
   }
   return (
@@ -46,15 +49,45 @@ function Answer({ piece, source, target }: { piece: Piece; source: string; targe
   );
 }
 
+/**
+ * A row can be much higher than the window, so the card opens at the pointer. A click of the keyboard
+ * has no pointer: then it is the middle of the part of the pier that is in view.
+ */
+function placeOf({ detail, clientX, clientY }: MouseEvent, pier: Element | null): Place {
+  let point = { x: clientX, y: clientY };
+  if (detail === 0 && pier) {
+    const { left, right, top, bottom } = pier.getBoundingClientRect();
+    point = { x: (left + right) / 2, y: (Math.max(top, 0) + Math.min(bottom, innerHeight)) / 2 };
+  }
+  return { getBoundingClientRect: () => DOMRect.fromRect(point) };
+}
+
 /** A run changes only the `piece` of a row that changes, so all other rows stay as they are. */
-const Row = memo(function Row(props: { piece: Piece; target: string; current: boolean }) {
-  const { piece, target, current } = props;
+const Row = memo(function Row(props: {
+  piece: Piece;
+  target: string;
+  current: boolean;
+  onPick: OnPick;
+}) {
+  const { piece, target, current, onPick } = props;
   const { controller } = usePage();
   const { i, o, n, status } = piece;
   const source = controller.text().slice(o, o + n);
   const label = labelOf(i, i, status);
+
+  function onClick(event: MouseEvent<HTMLElement>): void {
+    const part = event.target as Element;
+    const onPier = part.closest(".pier") !== null;
+    // "Retry" has its own action, and a user who marks a text wants to copy it.
+    if (part.closest("button") && !onPier) return;
+    if (!onPier && getSelection()?.isCollapsed === false) return;
+    controller.select(i);
+    onPick(placeOf(event, event.currentTarget.querySelector(".pier")));
+  }
+
   return (
-    <li className="row" data-row={i} aria-current={current || undefined}>
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the pier in it is a button, for the keyboard.
+    <li className="row" data-row={i} aria-current={current || undefined} onClick={onClick}>
       <p className="pc src" dir="auto">
         {source}
       </p>
@@ -65,7 +98,6 @@ const Row = memo(function Row(props: { piece: Piece; target: string; current: bo
         data-st={status}
         title={label}
         aria-label={label}
-        onClick={() => controller.select(i)}
       >
         <b>{i + 1}</b>
       </button>
@@ -76,7 +108,7 @@ const Row = memo(function Row(props: { piece: Piece; target: string; current: bo
   );
 });
 
-export function Pieces() {
+export function Pieces({ onPick }: { onPick: OnPick }) {
   const page = usePage();
   const pieces = usePieces();
   const target = useApp((state) => state.target);
@@ -93,7 +125,13 @@ export function Pieces() {
       ) : (
         <ol className="rows">
           {pieces.map((piece) => (
-            <Row key={piece.i} piece={piece} target={target} current={piece.i === selected} />
+            <Row
+              key={piece.i}
+              piece={piece}
+              target={target}
+              current={piece.i === selected}
+              onPick={onPick}
+            />
           ))}
         </ol>
       )}

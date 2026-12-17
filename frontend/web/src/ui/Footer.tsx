@@ -9,14 +9,13 @@ import {
 import { isFinishedInPieces } from "../app/controller";
 import { useStore } from "../app/store";
 import { browserTimers } from "../app/timers";
-import { figures, fmtAbout, fmtClock, fmtNumber, fmtSpeed } from "../core/figures";
+import { figures, fmtAbout, fmtClock, fmtNumber, fmtSpeed, fmtTime } from "../core/figures";
 import { sizeRefusal } from "../core/route";
 import { counts, type Phase } from "../core/runner";
 import { copy, download, go, newTranslation, useApp, usePage } from "./page";
 import { Icon } from "./parts/icons";
 
 const TICK_MS = 250;
-const SHORT_TIME_MS = 10_000;
 /** Two clicks within this time are a double click. */
 const DOUBLE_CLICK_MS = 500;
 /** A click within this time after the end of a run was meant for "Cancel". */
@@ -31,11 +30,6 @@ function useNow(running: boolean): number {
     return () => clearInterval(timer);
   }, [running]);
   return browserTimers.now();
-}
-
-function fmtTime(ms: number): string {
-  if (ms < 100) return "under 0.1 s";
-  return ms < SHORT_TIME_MS ? `${(ms / 1000).toFixed(1)} s` : fmtClock(ms);
 }
 
 function Figure({ name, id, children }: { name: string; id: string; children: ReactNode }) {

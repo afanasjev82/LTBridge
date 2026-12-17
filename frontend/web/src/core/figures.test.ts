@@ -6,6 +6,7 @@ import {
   fmtClock,
   fmtNumber,
   fmtSpeed,
+  fmtTime,
   groupPlates,
   type Kv,
   percent,
@@ -268,6 +269,16 @@ describe("formats", () => {
     expect(fmtClock(124000)).toBe("2:04");
     expect(fmtAbout(120000)).toBe("about 2 min");
     expect(fmtAbout(40000)).toBe("about 40 s");
+  });
+
+  it("a short time has tenths, and is never 0", () => {
+    expect([0, 99, 100, 5000, 61_000].map(fmtTime)).toEqual([
+      "under 0.1 s",
+      "under 0.1 s",
+      "0.1 s",
+      "5.0 s",
+      "1:01",
+    ]);
   });
 
   // MUTATION: fmtNumber without the rounding -> observed red

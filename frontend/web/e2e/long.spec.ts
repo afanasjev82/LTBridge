@@ -2,48 +2,33 @@
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import {
+  answerOf,
+  bannerOf,
   boxOf,
   buttonOf,
   expect,
+  goOf,
   isPhone,
   keptBy,
   longText,
-  openPage,
+  open,
+  PIECES,
+  panelButtonOf,
   paste,
+  plateOf,
+  platesIn,
   resultOf,
+  rowOf,
+  run,
+  TEXT,
   test,
   translate,
   type,
 } from "./fixtures";
 
-const TEXT = longText(24);
-const PIECES = TEXT.split("\n\n");
 const KEPT = "Not translated, source text kept";
 
-const platesIn = (page: Page, state: string) => page.locator(`[data-seg][data-st="${state}"]`);
-const plateOf = (page: Page, number: number) => page.locator(`[data-seg="${number - 1}"]`);
-const rowOf = (page: Page, number: number) => page.locator(`[data-row="${number - 1}"]`);
-const answerOf = (page: Page, number: number) => page.locator(`[data-out="${number - 1}"]`);
-const goOf = (page: Page) => page.getByTestId("go");
-const bannerOf = (page: Page) => page.getByTestId("banner");
 const timeOf = (page: Page) => page.getByTestId("figure-time");
-
-/** Opens the page with Russian as the target. A language that the user chose stays. */
-async function open(page: Page) {
-  await page.addInitScript(() => {
-    const langs = JSON.stringify({ source: "auto", target: "ru" });
-    if (!localStorage.getItem("ltbridge.langs.v1"))
-      localStorage.setItem("ltbridge.langs.v1", langs);
-  });
-  await openPage(page);
-}
-
-/** Pastes the text, waits for its pieces and starts the run. */
-async function run(page: Page, text = TEXT) {
-  await paste(page, text);
-  await expect(goOf(page)).toHaveText(/^Translate \d+ pieces$/);
-  await goOf(page).click();
-}
 
 /** The main button ignores a click that comes too soon after another click or the end of a run. */
 async function clickGo(page: Page) {
@@ -269,7 +254,7 @@ test("finished with problems", async ({ page, fake }) => {
   await open(page);
   const { spoken } = await record(page);
   await page.reload();
-  if (isPhone(page)) await buttonOf(page, "Details and recent translations").click();
+  if (isPhone(page)) await panelButtonOf(page).click();
   await run(page);
   const banner = bannerOf(page);
   await expect(banner).toContainText(
@@ -286,7 +271,7 @@ test("finished with problems", async ({ page, fake }) => {
   // All pieces are finished, but not all are translated.
   await expect.poll(spoken).toContain("100 % finished");
   expect(await spoken()).not.toContain("100 % translated");
-  if (isPhone(page)) await buttonOf(page, "Details and recent translations").click();
+  if (isPhone(page)) await panelButtonOf(page).click();
 
   // Also for a user who reads to the end.
   const main = page.getByRole("main");

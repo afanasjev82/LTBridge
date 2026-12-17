@@ -400,7 +400,7 @@ export function createRunner(deps: {
   };
 }
 
-export function counts(s: RunState): {
+export function counts(s: Pick<RunState, "pieces">): {
   total: number;
   translated: number;
   cache: number;

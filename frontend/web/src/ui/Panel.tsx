@@ -1,0 +1,233 @@
+// The panel at the side: the pieces as numbered tiles, the counts and the card of one piece.
+import { fmtNumber, fmtTime, MAX_PLATES, percent } from "../core/figures";
+import { counts, type Piece, type RunState } from "../core/runner";
+import { onArrows, type Place, showPiece, useApp, usePage, usePieces } from "./page";
+import { cn } from "./parts/cn";
+import { Popover } from "./parts/popover";
+import { labelOf, NO_BETTER, reasonOf } from "./words";
+
+const isGood = ({ status }: Piece) => status === "ok" || status === "cache";
+const isBad = ({ status }: Piece) => status === "mark" || status === "fail";
+
+/** A number that the server did not send is never shown as 0. */
+const reported = (n: number | null | undefined) => (n == null ? "not reported" : fmtNumber(n));
+const titleOf = (piece: Piece, total: number) => `Piece ${piece.i + 1} of ${total}`;
+
+/** What the page knows about one piece, and the button for a new try. */
+function Card({ piece, total, onDone }: { piece: Piece; total: number; onDone?(): void }) {
+  const { controller } = usePage();
+  const { i, chars, status, why, stats, ms, retryFailed } = piece;
+  const tooLong = why === "too-long";
+  const hasAnswer = isGood(piece) || (status === "mark" && !tooLong);
+  return (
+    <div data-testid="card">
+      <h3 className="mx-1.5 mb-2 font-semibold">{titleOf(piece, total)}</h3>
+      <dl className="kv">
+        <dt>State</dt>
+        <dd>{reasonOf(piece)}</dd>
+        <dt>Characters</dt>
+        <dd>{fmtNumber(chars)}</dd>
+        {hasAnswer && (
+          <>
+            <dt>Time</dt>
+            <dd>{ms === null ? "not reported" : fmtTime(ms)}</dd>
+            <dt>Tokens out</dt>
+            <dd>{reported(stats?.tokensOut)}</dd>
+            <dt>Repairs</dt>
+            <dd>{reported(stats?.repairs)}</dd>
+          </>
+        )}
+      </dl>
+      {retryFailed && <p className="mx-1.5 mt-2 text-sm text-soft">{NO_BETTER}</p>}
+      {isBad(piece) && !tooLong && (
+        <button
+          type="button"
+          className="btn pri mx-1.5 mt-3"
+          onClick={() => {
+            controller.retry(i);
+            onDone?.();
+          }}
+        >
+          Retry this piece
+        </button>
+      )}
+      {isGood(piece) && (
+        <button
+          type="button"
+          className="btn out mx-1.5 mt-3"
+          onClick={() => {
+            controller.again(i);
+            onDone?.();
+          }}
+        >
+          Translate again
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** The card of the selected piece while the panel is closed. `at` is the part that was clicked. */
+export function CardWindow({ at, onClose }: { at: Place | null; onClose(): void }) {
+  const pieces = usePieces();
+  const selected = useApp((state) => state.selected);
+  const piece = selected === null ? undefined : pieces?.[selected];
+  const total = pieces?.length ?? 0;
+  return (
+    <Popover
+      open={at !== null && piece !== undefined}
+      onOpenChange={(open) => !open && onClose()}
+      anchor={at}
+      label={piece ? titleOf(piece, total) : ""}
+    >
+      {piece && <Card piece={piece} total={total} onDone={onClose} />}
+    </Popover>
+  );
+}
+
+/** With very many pieces the tiles are only those that run or are not translated. */
+function Tiles({ pieces, selected }: { pieces: Piece[]; selected: number | null }) {
+  const page = usePage();
+  const many = pieces.length > MAX_PLATES;
+  const shown = many ? pieces.filter((p) => p.status === "run" || isBad(p)) : pieces;
+  if (shown.length === 0) return null;
+  const tabStop = shown.find((piece) => piece.i === selected) ?? shown[0];
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a fieldset is for form fields.
+    <div
+      className="tiles"
+      role="group"
+      aria-label="Pieces"
+      onKeyDown={onArrows((tile) => showPiece(page, Number(tile.dataset.tile)))}
+    >
+      {shown.map((piece) => {
+        const { i, status } = piece;
+        const label = labelOf(i, i, status);
+        return (
+          <button
+            key={i}
+            type="button"
+            data-tile={i}
+            data-st={status}
+            title={label}
+            aria-label={label}
+            aria-current={i === selected || undefined}
+            tabIndex={piece === tabStop ? 0 : -1}
+            onClick={() => showPiece(page, i)}
+          >
+            {i + 1}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function GoToPiece({ total }: { total: number }) {
+  const page = usePage();
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        const number = Number(new FormData(event.currentTarget).get("piece"));
+        showPiece(page, number - 1);
+      }}
+    >
+      <label className="flex items-center justify-between gap-3 text-sm">
+        Go to piece
+        {/* The browser itself refuses a number out of the range. */}
+        <input
+          name="piece"
+          type="number"
+          min={1}
+          max={total}
+          required
+          className="h-10 w-28 rounded-md border border-(--line) bg-(--card) px-3 text-base"
+        />
+      </label>
+    </form>
+  );
+}
+
+function stateOf(run: RunState): string {
+  const { notTranslated } = counts(run);
+  if (run.phase === "running") return `pieces, ${percent(run)} % of the text`;
+  if (run.phase !== "done") return "stopped, finished pieces kept";
+  return notTranslated > 0
+    ? `pieces translated, ${notTranslated} not translated`
+    : "pieces translated";
+}
+
+/** The number of the pieces, or how many of them are translated. */
+function Headline({ pieces, run }: { pieces: Piece[]; run: RunState | null }) {
+  const chars = pieces.map((piece) => piece.chars);
+  const sizes = () => `${fmtNumber(Math.min(...chars))} to ${fmtNumber(Math.max(...chars))}`;
+  return (
+    <div>
+      <p className="big">
+        {run ? `${counts(run).translated} of ${pieces.length}` : `${pieces.length} pieces`}
+      </p>
+      <p className="text-sm text-soft">{run ? stateOf(run) : `${sizes()} characters each`}</p>
+    </div>
+  );
+}
+
+function Counts({ pieces }: { pieces: Piece[] }) {
+  const { cache, repairs, notTranslated } = counts({ pieces });
+  const answers = pieces.filter((piece) => piece.stats !== null);
+  const silent = answers.length > 0 && answers.every((p) => p.stats?.repairs === undefined);
+  return (
+    <dl className="kv3">
+      <div>
+        <dt>From cache</dt>
+        <dd>{fmtNumber(cache)}</dd>
+      </div>
+      <div>
+        <dt>Repairs</dt>
+        <dd>{reported(silent ? null : repairs)}</dd>
+      </div>
+      <div>
+        <dt>Not translated</dt>
+        <dd>{fmtNumber(notTranslated)}</dd>
+      </div>
+    </dl>
+  );
+}
+
+function Details() {
+  const run = useApp((state) => state.run);
+  const pieces = usePieces();
+  const selected = useApp((state) => state.selected);
+  // A text that goes whole has one piece, and the user sees it only in the piece view.
+  const inPieces = useApp((state) => state.view === "pieces");
+  const shown = pieces !== null && (pieces.length > 1 || inPieces) ? pieces : null;
+  const piece = selected === null ? undefined : shown?.[selected];
+  return (
+    <section>
+      <h2 className={cn(shown && "sr-only")}>Details</h2>
+      {shown === null ? (
+        <p className="text-sm text-soft">A long text shows its pieces here.</p>
+      ) : (
+        <>
+          <Headline pieces={shown} run={run} />
+          {shown.length > MAX_PLATES && <GoToPiece total={shown.length} />}
+          <Tiles pieces={shown} selected={selected} />
+          <Counts pieces={shown} />
+        </>
+      )}
+      {shown && piece && (
+        <div className="insp">
+          <Card piece={piece} total={shown.length} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function Panel() {
+  return (
+    <aside className="side" data-testid="panel" aria-label="Details and recent translations">
+      <Details />
+    </aside>
+  );
+}

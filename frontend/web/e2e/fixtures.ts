@@ -117,6 +117,7 @@ export const boxOf = (page: Page) => page.getByRole("textbox", { name: "Text to 
 export const resultOf = (page: Page) => page.getByTestId("result");
 export const buttonOf = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
+export const panelButtonOf = (page: Page) => buttonOf(page, "Details and recent translations");
 export const isPhone = (page: Page) => (page.viewportSize()?.width ?? 0) < 760;
 
 /** Puts the text into the box as one input of the keyboard. */
@@ -177,4 +178,33 @@ export function longText(pieces: number): string {
     return `Entry ${i + 1} of the log. ${sentences.join(" ")}`;
   });
   return paragraphs.join("\n\n");
+}
+
+/** A text of 24 pieces, and its pieces. */
+export const TEXT = longText(24);
+export const PIECES = TEXT.split("\n\n");
+
+export const platesIn = (page: Page, state: string) =>
+  page.locator(`[data-seg][data-st="${state}"]`);
+export const plateOf = (page: Page, number: number) => page.locator(`[data-seg="${number - 1}"]`);
+export const rowOf = (page: Page, number: number) => page.locator(`[data-row="${number - 1}"]`);
+export const answerOf = (page: Page, number: number) => page.locator(`[data-out="${number - 1}"]`);
+export const goOf = (page: Page) => page.getByTestId("go");
+export const bannerOf = (page: Page) => page.getByTestId("banner");
+
+/** Opens the page with Russian as the target. A language that the user chose stays. */
+export async function open(page: Page) {
+  await page.addInitScript(() => {
+    const langs = JSON.stringify({ source: "auto", target: "ru" });
+    if (!localStorage.getItem("ltbridge.langs.v1"))
+      localStorage.setItem("ltbridge.langs.v1", langs);
+  });
+  await openPage(page);
+}
+
+/** Pastes the text, waits for its pieces and starts the run. */
+export async function run(page: Page, text = TEXT) {
+  await paste(page, text);
+  await expect(goOf(page)).toHaveText(/^Translate \d+ pieces$/);
+  await goOf(page).click();
 }

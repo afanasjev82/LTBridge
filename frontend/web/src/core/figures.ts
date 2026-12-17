@@ -74,8 +74,11 @@ export type Plate = {
 
 const WORST: PieceStatus[] = ["fail", "mark", "run", "wait", "cache", "ok"];
 
+/** More plates would be too thin. */
+export const MAX_PLATES = 120;
+
 /** One plate for each piece up to `max`. Above, one plate for `ceil(count / max)` neighbours. */
-export function groupPlates(pieces: Piece[], max = 120): Plate[] {
+export function groupPlates(pieces: Piece[], max = MAX_PLATES): Plate[] {
   const size = Math.max(1, Math.ceil(pieces.length / max));
   const plates: Plate[] = [];
   for (let at = 0; at < pieces.length; at += size) {
@@ -143,6 +146,8 @@ export function estimateMs(kv: Kv | null, model: string, chars: number): number 
   return Math.round((chars / speed) * 1000);
 }
 
+const SHORT_TIME_MS = 10_000;
+
 // "+ 0" makes 0 from -0.
 export const fmtNumber = (n: number): string => (Math.round(n) + 0).toLocaleString("en-US");
 
@@ -156,6 +161,12 @@ export function fmtSpeed(perSecond: number): string {
 export function fmtClock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+/** A time that passed. A short one has tenths. */
+export function fmtTime(ms: number): string {
+  if (ms < 100) return "under 0.1 s";
+  return ms < SHORT_TIME_MS ? `${(ms / 1000).toFixed(1)} s` : fmtClock(ms);
 }
 
 export function fmtAbout(ms: number): string {

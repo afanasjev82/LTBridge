@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { counts } from "../core/runner";
 import { Banner, Kept } from "./Banner";
 import { Bridge } from "./Bridge";
 import { Footer } from "./Footer";
 import { Header } from "./Header";
 import { LanguageBar } from "./LanguageBar";
+import { CardWindow, Panel } from "./Panel";
 import { Pieces } from "./Pieces";
-import { go, type Page, useApp, usePage } from "./page";
+import { go, type Page, type Place, useApp, usePage } from "./page";
 import { TopLine } from "./TopLine";
 import { Writing } from "./Writing";
 
@@ -57,28 +57,13 @@ function useAskBeforeLeaving(): void {
   }, [running]);
 }
 
-function Details() {
-  const run = useApp((state) => state.run);
-  if (run === null || run.pieces.length === 1) {
-    return <p className="text-sm text-soft">A long text shows its pieces here.</p>;
-  }
-  const { translated, total } = counts(run);
-  return (
-    <div>
-      <p className="big">
-        {translated} of {total}
-      </p>
-      <p className="text-sm text-soft">pieces translated</p>
-    </div>
-  );
-}
-
 export function App() {
   const page = usePage();
   const view = useApp((state) => state.view);
   useAskBeforeLeaving();
   // On a small screen the panel lies over the text, so it starts closed.
   const [panelOpen, setPanelOpen] = useState(() => matchMedia("(min-width: 901px)").matches);
+  const [pickedAt, setPickedAt] = useState<Place | null>(null);
 
   useEffect(() => {
     const listen = (event: KeyboardEvent) => onKey(page, event);
@@ -89,24 +74,24 @@ export function App() {
 
   return (
     <div className="page">
-      <Header panelOpen={panelOpen} onPanel={() => setPanelOpen(!panelOpen)} />
+      <Header
+        panelOpen={panelOpen}
+        onPanel={() => {
+          setPanelOpen(!panelOpen);
+          setPickedAt(null);
+        }}
+      />
       <TopLine />
       <LanguageBar />
-      <Bridge />
+      <Bridge onPick={setPickedAt} />
       <div className="body">
         <main className="main">
           <Banner />
           <Kept />
-          {view === "pieces" ? <Pieces /> : <Writing />}
+          {view === "pieces" ? <Pieces onPick={setPickedAt} /> : <Writing />}
         </main>
-        {panelOpen && (
-          <aside className="side" data-testid="panel" aria-label="Details and recent translations">
-            <section>
-              <h2>Details</h2>
-              <Details />
-            </section>
-          </aside>
-        )}
+        {panelOpen && <Panel />}
+        <CardWindow at={panelOpen ? null : pickedAt} onClose={() => setPickedAt(null)} />
         <Toast />
       </div>
       <Footer />

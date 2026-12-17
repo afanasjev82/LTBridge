@@ -1,8 +1,8 @@
 // The bridge is the progress bar: a cable on two towers, and a deck with one plate for each piece.
-import { useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { groupPlates, type Plate, percent, spokenStep } from "../core/figures";
 import { counts } from "../core/runner";
-import { showPiece, useApp, usePage, usePieces } from "./page";
+import { type OnPick, onArrows, showPiece, useApp, usePage, usePieces } from "./page";
 import { labelOf, STATE } from "./words";
 
 const CABLE_TOP = 10;
@@ -110,13 +110,23 @@ function Progress() {
   );
 }
 
-export function Bridge() {
+/** The width follows the length. A plate of more than one piece is filled by its finished share. */
+function lookOf({ from, to, chars, share, status }: Plate) {
+  const style: CSSProperties & { "--p"?: string } = { flex: `${chars} 1 0` };
+  if (to > from) style["--p"] = `${share * 100}%`;
+  return { "data-st": status, "data-group": to > from || undefined, style };
+}
+
+export function Bridge({ onPick }: { onPick: OnPick }) {
   const page = usePage();
   const pieces = usePieces();
   const selected = useApp((state) => state.selected);
   const deck = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const plates = pieces ? groupPlates(pieces) : ONE_PLATE;
+  const current = plates.findIndex(
+    ({ from, to }) => selected !== null && from <= selected && selected <= to,
+  );
 
   useEffect(() => {
     const element = deck.current;
@@ -130,12 +140,22 @@ export function Bridge() {
     <div className="span">
       {width > 0 && <Cable plates={plates} width={width} />}
       {/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for form fields. */}
-      <div ref={deck} className="deck" role="group" aria-label="Pieces of the text">
-        {plates.map(({ from, to, chars, status }, i) => {
-          const look = { "data-seg": i, "data-st": status, style: { flex: `${chars} 1 0` } };
+      <div
+        ref={deck}
+        className="deck"
+        role="group"
+        aria-label="Pieces of the text"
+        onKeyDown={onArrows((button) => {
+          showPiece(page, plates[Number(button.dataset.seg)]?.from ?? 0);
+          // The card would take the focus from the plates.
+          onPick(null);
+        })}
+      >
+        {plates.map((plate, i) => {
+          const { from, to, status } = plate;
+          const look = { "data-seg": i, ...lookOf(plate) };
           if (plates.length === 1) return <span key={from} {...look} title={STATE[status]} />;
           const label = labelOf(from, to, status);
-          const current = selected !== null && from <= selected && selected <= to;
           return (
             <button
               key={from}
@@ -143,8 +163,12 @@ export function Bridge() {
               {...look}
               title={label}
               aria-label={label}
-              aria-current={current || undefined}
-              onClick={() => showPiece(page, from)}
+              aria-current={i === current || undefined}
+              tabIndex={i === Math.max(current, 0) ? 0 : -1}
+              onClick={(event) => {
+                showPiece(page, from);
+                onPick(event.currentTarget);
+              }}
             />
           );
         })}

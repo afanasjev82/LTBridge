@@ -11,6 +11,9 @@ export const STATE: Record<PieceStatus, string> = {
   fail: "No answer from the server",
 };
 
+/** After a new try of a piece that had a good translation already. */
+export const NO_BETTER = "The new try gave no better result. The older translation stays.";
+
 /** `Piece 7: Translated` or `Pieces 7 to 9: Translated`. The numbers start from 0 here. */
 export function labelOf(from: number, to: number, status: PieceStatus): string {
   const pieces = from === to ? `Piece ${from + 1}` : `Pieces ${from + 1} to ${to + 1}`;

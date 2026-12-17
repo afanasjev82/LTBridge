@@ -1,0 +1,441 @@
+// The details panel: the tiles, the card of one piece, the keyboard, and a text of very many pieces.
+import type { Page } from "@playwright/test";
+import {
+  answerOf,
+  bannerOf,
+  expect,
+  goOf,
+  isPhone,
+  longText,
+  open,
+  PIECES,
+  panelButtonOf,
+  paste,
+  plateOf,
+  platesIn,
+  rowOf,
+  run,
+  test,
+} from "./fixtures";
+
+const panelOf = (page: Page) => page.getByTestId("panel");
+const tilesIn = (page: Page) => page.locator("[data-tile]");
+const tileOf = (page: Page, number: number) => page.locator(`[data-tile="${number - 1}"]`);
+const cardOf = (page: Page) => page.getByTestId("card");
+const windowOf = (page: Page) => page.getByRole("dialog");
+const pierOf = (page: Page, number: number) => page.locator(`[data-pier="${number - 1}"]`);
+/** The value of one line of the card. */
+const lineOf = (page: Page, name: string) => cardOf(page).locator(`dt:text-is("${name}") + dd`);
+
+/** On a phone the panel starts closed. */
+async function openPanel(page: Page) {
+  if (isPhone(page)) await panelButtonOf(page).click();
+  await expect(panelOf(page)).toBeVisible();
+}
+
+async function closePanel(page: Page) {
+  if (!isPhone(page)) await panelButtonOf(page).click();
+  await expect(panelOf(page)).toHaveCount(0);
+}
+
+async function expectSelected(page: Page, number: number) {
+  for (const part of [tileOf(page, number), plateOf(page, number), rowOf(page, number)]) {
+    await expect(part).toHaveAttribute("aria-current", "true");
+  }
+  await expect(page.locator('[aria-current="true"]')).toHaveCount(3);
+}
+
+test("the plan in the panel", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await openPanel(page);
+  await expect(panelOf(page)).toContainText("A long text shows its pieces here.");
+  await paste(page, longText(24));
+  await expect(panelOf(page).locator(".big")).toHaveText("24 pieces");
+  const lengths = PIECES.map((piece) => piece.length);
+  const sizes = `${Math.min(...lengths)} to ${Math.max(...lengths)} characters each`;
+  await expect(panelOf(page)).toContainText(sizes);
+  await expect(tilesIn(page)).toHaveCount(24);
+  await expect(tileOf(page, 7)).toHaveText("7");
+  await expect(tileOf(page, 7)).toHaveAttribute("title", "Piece 7: Waiting");
+  await expect(cardOf(page)).toHaveCount(0);
+});
+
+test("the number of translated pieces follows the run", async ({ page, fake }) => {
+  const server = await fake("normal", { hold: true });
+  await open(page);
+  await openPanel(page);
+  await run(page);
+  await expect(platesIn(page, "run")).toHaveCount(5);
+  server.release(5);
+  await expect(panelOf(page).locator(".big")).toHaveText("5 of 24");
+  await expect(panelOf(page)).toContainText(/pieces, \d+ % of the text/);
+  await page.keyboard.press("Escape");
+  await expect(panelOf(page)).toContainText("stopped, finished pieces kept");
+});
+
+test("a click selects the piece in all three places", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await paste(page, longText(24));
+  await openPanel(page);
+  await tileOf(page, 9).click();
+  await expectSelected(page, 9);
+  await expect(rowOf(page, 9)).toBeInViewport();
+
+  await plateOf(page, 20).click();
+  await expectSelected(page, 20);
+  await expect(rowOf(page, 20)).toBeInViewport();
+
+  // On a phone the panel lies over the rows.
+  if (isPhone(page)) await panelButtonOf(page).click();
+  await rowOf(page, 21)
+    .locator(".src")
+    .click({ position: { x: 20, y: 20 } });
+  if (isPhone(page)) await panelButtonOf(page).click();
+  await expectSelected(page, 21);
+  await expect(windowOf(page)).toHaveCount(0);
+  await expect(cardOf(page)).toContainText("Piece 21 of 24");
+});
+
+// MUTATION: the row does not look at the selection of the user -> observed red
+test("a text that the user marks selects no piece", async ({ page, fake }) => {
+  test.skip(isPhone(page), "There is no mouse.");
+  await fake("normal");
+  await open(page);
+  await paste(page, longText(24));
+  const box = await rowOf(page, 2).locator(".src").boundingBox();
+  if (!box) throw new Error("no row");
+  await page.mouse.move(box.x + 40, box.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 200, box.y + 30, { steps: 4 });
+  await page.mouse.up();
+  expect(await page.evaluate(() => String(getSelection()))).not.toBe("");
+  await expect(rowOf(page, 2)).not.toHaveAttribute("aria-current");
+});
+
+// MUTATION: a number that was not reported is 0 -> observed red
+test("the card shows the figures", async ({ page, fake }) => {
+  await fake("cacheHits");
+  await open(page);
+  await run(page);
+  await expect(goOf(page)).toHaveText("New translation");
+  await openPanel(page);
+
+  await tileOf(page, 3).click();
+  const size = PIECES[2]?.length ?? 0;
+  await expect(cardOf(page)).toContainText("Piece 3 of 24");
+  await expect(lineOf(page, "State")).toHaveText("Translated");
+  await expect(lineOf(page, "Characters")).toHaveText(String(size));
+  await expect(lineOf(page, "Time")).toHaveText(/\d s$/);
+  await expect(lineOf(page, "Tokens out")).toHaveText(String(Math.ceil(size / 4)));
+  await expect(lineOf(page, "Repairs")).toHaveText("0");
+
+  // An answer from the cache brings no tokens. The page never shows a 0 for that.
+  await tileOf(page, 5).click();
+  await expect(lineOf(page, "State")).toHaveText("From cache");
+  await expect(lineOf(page, "Tokens out")).toHaveText("not reported");
+  await expect(cardOf(page).getByRole("button")).toHaveText("Translate again");
+});
+
+test("a piece that waits has no figures and no button", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await paste(page, longText(24));
+  await openPanel(page);
+  await tileOf(page, 3).click();
+  await expect(lineOf(page, "State")).toHaveText("Waiting");
+  await expect(cardOf(page).locator("dt")).toHaveText(["State", "Characters"]);
+  await expect(cardOf(page).getByRole("button")).toHaveCount(0);
+});
+
+// MUTATION: "Translate again" calls `controller.retry` -> observed red
+test("translate again sends no_cache", async ({ page, fake }) => {
+  const server = await fake("normal");
+  await open(page);
+  await run(page);
+  await expect(goOf(page)).toHaveText("New translation");
+  await openPanel(page);
+  await tileOf(page, 3).click();
+  const before = server.log.length;
+  await cardOf(page).getByRole("button", { name: "Translate again" }).click();
+  await expect.poll(() => server.log.length).toBe(before + 1);
+  const body = JSON.parse(server.log.at(-1)?.body ?? "");
+  expect(body).toMatchObject({ no_cache: true, q: PIECES[2], piece: true });
+  await expect(tileOf(page, 3)).toHaveAttribute("data-st", "ok");
+});
+
+// MUTATION: the row does not look at `retryFailed` -> observed red
+test("a new try that fails keeps the good translation and says so", async ({ page, fake }) => {
+  const server = await fake("normal");
+  await open(page);
+  await run(page);
+  await expect(goOf(page)).toHaveText("New translation");
+  await openPanel(page);
+  await tileOf(page, 7).click();
+  server.set("fallbackMark");
+  await cardOf(page).getByRole("button", { name: "Translate again" }).click();
+  const said = "The new try gave no better result. The older translation stays.";
+  await expect(answerOf(page, 7)).toContainText(said);
+  await expect(cardOf(page)).toContainText(said);
+  await expect(answerOf(page, 7)).toContainText(PIECES[6]?.toUpperCase() ?? "none");
+  await expect(panelOf(page).locator(".big")).toHaveText("24 of 24");
+  await expect(bannerOf(page)).toHaveCount(0);
+});
+
+test("retry this piece", async ({ page, fake }) => {
+  test.slow(); // The page tries again after 2 s and after 8 s.
+  const server = await fake("networkCut");
+  await open(page);
+  await run(page);
+  await expect(bannerOf(page)).toBeVisible({ timeout: 20_000 });
+  server.set("normal");
+  await openPanel(page);
+  await tileOf(page, 14).click();
+  await expect(lineOf(page, "State")).toHaveText("No answer from the server");
+  const before = server.log.length;
+  await cardOf(page).getByRole("button", { name: "Retry this piece" }).click();
+  await expect(bannerOf(page)).toHaveCount(0);
+  await expect(tileOf(page, 14)).toHaveAttribute("data-st", "ok");
+  expect(server.log).toHaveLength(before + 1);
+});
+
+// MUTATION: the card does not look at `why` -> observed red
+test("the card of a too long piece has no retry", async ({ page, fake }) => {
+  await fake("normal", { requestBytes: 600 });
+  await open(page);
+  await openPanel(page);
+  await run(page, `${longText(24)}\n\n${"long".repeat(250)}`);
+  await expect(bannerOf(page)).toBeVisible();
+  await tileOf(page, 25).click();
+  await expect(lineOf(page, "State")).toHaveText("Not translated, too long");
+  await expect(cardOf(page).locator("dt")).toHaveText(["State", "Characters"]);
+  await expect(cardOf(page).getByRole("button")).toHaveCount(0);
+});
+
+// MUTATION: each plate and each tile is a tab stop -> observed red
+test("arrow keys move between plates and between tiles", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await paste(page, longText(24));
+  await openPanel(page);
+  for (const partOf of [plateOf, tileOf]) {
+    await partOf(page, 2).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(partOf(page, 3)).toBeFocused();
+    await expectSelected(page, 3);
+    await expect(rowOf(page, 3)).toBeInViewport();
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowLeft");
+    await expect(partOf(page, 1)).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(partOf(page, 1)).toBeFocused();
+    await expectSelected(page, 1);
+    await partOf(page, 24).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(partOf(page, 24)).toBeFocused();
+  }
+  await expect(page.locator('[data-seg]:not([tabindex="-1"])')).toHaveCount(1);
+  await expect(page.locator('[data-tile]:not([tabindex="-1"])')).toHaveCount(1);
+  // The tab stop is the selected piece.
+  await tileOf(page, 9).click();
+  await expect(plateOf(page, 9)).toHaveAttribute("tabindex", "0");
+  await expect(tileOf(page, 9)).toHaveAttribute("tabindex", "0");
+});
+
+// MUTATION: the tiles show each piece -> observed red
+test("above 120 pieces", async ({ page, fake }) => {
+  const server = await fake("fallbackMark", { hold: true });
+  await open(page);
+  await openPanel(page);
+  await paste(page, longText(300));
+  await expect(goOf(page)).toHaveText("Translate 300 pieces");
+  expect(await page.locator("[data-seg]").count()).toBeLessThanOrEqual(120);
+  await expect(plateOf(page, 1)).toHaveAttribute("title", "Pieces 1 to 3: Waiting");
+  await expect(tilesIn(page)).toHaveCount(0);
+
+  const field = panelOf(page).getByLabel("Go to piece");
+  await field.fill("250");
+  await field.press("Enter");
+  await expect(rowOf(page, 250)).toBeInViewport();
+  await expect(rowOf(page, 250)).toHaveAttribute("aria-current", "true");
+  await expect(cardOf(page)).toContainText("Piece 250 of 300");
+  await field.fill("301");
+  await field.press("Enter");
+  await expect(cardOf(page)).toContainText("Piece 250 of 300");
+
+  await goOf(page).click();
+  await expect(tilesIn(page)).toHaveText(["1", "2", "3", "4", "5"]);
+  server.release(1);
+  await expect(tilesIn(page)).toHaveText(["2", "3", "4", "5", "6"]);
+  const share = await plateOf(page, 1).evaluate((plate) => plate.style.getPropertyValue("--p"));
+  expect(share).toMatch(/^[\d.]+%$/);
+  expect(Number.parseFloat(share)).toBeGreaterThan(0);
+  expect(Number.parseFloat(share)).toBeLessThan(100);
+
+  server.release();
+  await expect(goOf(page)).toHaveText("New translation", { timeout: 20_000 });
+  await expect(tilesIn(page)).toHaveText(["7", "18"]);
+  await expect(panelOf(page).locator(".big")).toHaveText("298 of 300");
+});
+
+// MUTATION: a group with a piece that waits is filled as a whole -> observed red
+test("a group of pieces is filled by its share", async ({ page, fake }) => {
+  const server = await fake("normal", { hold: true });
+  await open(page);
+  await run(page, longText(300));
+  await expect(platesIn(page, "run")).toHaveCount(2);
+  const fill = (number: number) =>
+    plateOf(page, number).evaluate(
+      (plate) =>
+        Number.parseFloat(getComputedStyle(plate, "::after").width) /
+        plate.getBoundingClientRect().width,
+    );
+  server.release(4);
+  await expect.poll(() => fill(2)).toBeGreaterThan(0.2);
+  await page.keyboard.press("Escape");
+  // Of the pieces 4 to 6 one is translated, and the others wait.
+  await expect(plateOf(page, 2)).toHaveAttribute("data-st", "wait");
+  await expect.poll(() => fill(1)).toBeCloseTo(1, 1);
+  await expect.poll(() => fill(2)).toBeGreaterThan(0.2);
+  expect(await fill(2)).toBeLessThan(0.5);
+  expect(await fill(3)).toBe(0);
+});
+
+test("the counts", async ({ page, fake }) => {
+  const server = await fake("cacheHits");
+  await open(page);
+  await openPanel(page);
+  const countOf = (name: string) => panelOf(page).locator(`.kv3 dt:text-is("${name}") + dd`);
+  await run(page);
+  await expect(countOf("From cache")).toHaveText("3");
+  await expect(countOf("Repairs")).toHaveText("0");
+  await expect(countOf("Not translated")).toHaveText("0");
+
+  server.set("fallbackMark");
+  await page.reload();
+  await openPanel(page);
+  await run(page);
+  await expect(countOf("Not translated")).toHaveText("2");
+  await expect(countOf("From cache")).toHaveText("0");
+  await expect(panelOf(page)).toContainText("pieces translated, 2 not translated");
+});
+
+// MUTATION: the card is only in the panel -> observed red
+// MUTATION: the arrow keys open the card -> observed red
+// MUTATION: the panel button keeps the place of the last click -> observed red
+test("with the panel closed the card opens at the clicked part", async ({ page, fake }) => {
+  const server = await fake("normal");
+  await open(page);
+  await run(page);
+  await expect(goOf(page)).toHaveText("New translation");
+  await closePanel(page);
+
+  await plateOf(page, 3).click();
+  await expect(windowOf(page)).toContainText("Piece 3 of 24");
+  await plateOf(page, 9).click();
+  await expect(windowOf(page)).toContainText("Piece 9 of 24");
+  await expect(windowOf(page)).toHaveCount(1);
+  await expect(windowOf(page)).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Escape");
+  await expect(windowOf(page)).toHaveCount(0);
+
+  await pierOf(page, 10).scrollIntoViewIfNeeded();
+  await rowOf(page, 10)
+    .locator(".src")
+    .click({ position: { x: 20, y: 20 } });
+  await expect(windowOf(page)).toContainText("Piece 10 of 24");
+  await expect(windowOf(page)).toBeInViewport({ ratio: 1 });
+  const before = server.log.length;
+  await windowOf(page).getByRole("button", { name: "Translate again" }).click();
+  await expect(windowOf(page)).toHaveCount(0);
+  await expect.poll(() => server.log.length).toBe(before + 1);
+
+  // With the keys the focus stays on the plates, and Enter opens the card.
+  await plateOf(page, 2).focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(plateOf(page, 4)).toBeFocused();
+  await expect(windowOf(page)).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(windowOf(page)).toContainText("Piece 4 of 24");
+  await expect(windowOf(page).getByRole("button", { name: "Translate again" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(plateOf(page, 4)).toBeFocused();
+  await expect(windowOf(page)).toHaveCount(0);
+
+  // With the panel open the card is there, and no window opens.
+  await panelButtonOf(page).click();
+  await expect(cardOf(page)).toContainText("Piece 4 of 24");
+  await plateOf(page, 5).click();
+  await expect(cardOf(page)).toContainText("Piece 5 of 24");
+  await expect(windowOf(page)).toHaveCount(0);
+  await panelButtonOf(page).click();
+  await expect(windowOf(page)).toHaveCount(0);
+});
+
+// MUTATION: the card opens at the pier -> observed red
+// MUTATION: a click of the keyboard also uses the place of the pointer -> observed red
+test("the card opens at the pointer, also in a row that is higher than the window", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal", { pieceChars: 6000 });
+  await open(page);
+  await run(page, longText(120).replaceAll("\n\n", " "));
+  await expect(goOf(page)).toHaveText("New translation");
+  await closePanel(page);
+  const row = await rowOf(page, 1).locator(".src").boundingBox();
+  if (!row) throw new Error("no row");
+  const y = row.y + 60;
+  await page.mouse.click(row.x + 30, y);
+  await expect(windowOf(page)).toBeInViewport({ ratio: 1 });
+  const card = await windowOf(page).boundingBox();
+  if (!card) throw new Error("no card");
+  expect(Math.min(Math.abs(card.y - y), Math.abs(card.y + card.height - y))).toBeLessThan(12);
+  await page.keyboard.press("Escape");
+  await expect(windowOf(page)).toHaveCount(0);
+  await pierOf(page, 1).focus();
+  await page.keyboard.press("Enter");
+  await expect(windowOf(page)).toBeInViewport({ ratio: 1 });
+  const pier = await pierOf(page, 1).boundingBox();
+  const byKey = await windowOf(page).boundingBox();
+  if (!pier || !byKey) throw new Error("no pier or no card");
+  expect(Math.abs(byKey.x - (pier.x + pier.width / 2))).toBeLessThan(12);
+});
+
+// MUTATION: the row handles each click in it -> observed red
+test("a retry in a row opens no card", async ({ page, fake }) => {
+  const server = await fake("fallbackMark");
+  await open(page);
+  await run(page);
+  await expect(bannerOf(page)).toBeVisible();
+  await closePanel(page);
+  server.set("normal");
+  await answerOf(page, 7).getByRole("button", { name: "Retry" }).click();
+  await expect(platesIn(page, "ok")).toHaveCount(23);
+  await expect(windowOf(page)).toHaveCount(0);
+});
+
+test("phone", async ({ page, fake }) => {
+  test.skip(!isPhone(page), "The panel is beside the text.");
+  await fake("normal");
+  await open(page);
+  await paste(page, longText(24));
+  await expect(platesIn(page, "wait")).toHaveCount(24);
+  const button = panelButtonOf(page);
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await expect(panelOf(page)).toHaveCount(0);
+  const before = await page.getByRole("main").boundingBox();
+
+  await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "true");
+  await expect(tilesIn(page)).toHaveCount(24);
+  await expect(tileOf(page, 24)).toBeInViewport({ ratio: 1 });
+  // The text below it does not change its size.
+  expect(await page.getByRole("main").boundingBox()).toEqual(before);
+
+  await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await expect(panelOf(page)).toHaveCount(0);
+});

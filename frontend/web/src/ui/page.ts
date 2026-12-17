@@ -1,5 +1,5 @@
 // What each part of the page can use: the controller, the draft and the actions on both.
-import { createContext, useContext } from "react";
+import { createContext, type KeyboardEvent, useContext } from "react";
 import { flushSync } from "react-dom";
 import type { AppState, createController } from "../app/controller";
 import type { createDraft } from "../app/draft";
@@ -58,6 +58,27 @@ export function showPiece({ controller, draft }: Page, i: number): void {
   // The rows around it have their real height only after the next frame, so the place changes.
   requestAnimationFrame(() => requestAnimationFrame(() => row?.scrollIntoView()));
 }
+
+/** The place of a click. The card of a piece opens there when the panel is closed. */
+export type Place = { getBoundingClientRect(): DOMRect };
+
+/** Tells the page where the user selected a piece. Null = the card stays closed. */
+export type OnPick = (at: Place | null) => void;
+
+/** Left and Right move the focus to the next button of a group and select it. */
+export const onArrows =
+  (select: (button: HTMLElement) => void) =>
+  (event: KeyboardEvent<HTMLElement>): void => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (step === undefined) return;
+    event.preventDefault();
+    const buttons = [...event.currentTarget.querySelectorAll("button")];
+    const next = buttons[buttons.indexOf(event.target as HTMLButtonElement) + step];
+    if (!next) return;
+    next.focus();
+    select(next);
+  };
 
 /** "Copied", and how many pieces are not translated. */
 function report({ controller }: Page, word: string): void {
