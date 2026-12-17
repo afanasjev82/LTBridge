@@ -47,7 +47,7 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncGenerator, Callable, Coroutine
-from typing import Any
+from typing import Any, TypeVar
 
 from litestar.response import Response, Stream
 from litestar.serialization import default_serializer, encode_json
@@ -66,6 +66,8 @@ HEARTBEAT_INTERVAL_S = 1.0
 #: waits for one buffered response before it falls back to the heartbeat stream.
 #: Read at call time, so a test can set it on the module.
 STATS_GRACE_PERIOD_S = 360.0
+
+_T = TypeVar("_T")
 
 _JSON_MEDIA_TYPE = "application/json"
 _HEARTBEAT = b" "
@@ -245,6 +247,37 @@ async def _stop(task: asyncio.Task[Any]) -> None:
     """Cancel ``task`` and wait until it is done. Never raises its result."""
     task.cancel()
     await asyncio.wait({task})
+
+
+async def run_while_connected(work: Coroutine[Any, Any, _T], receive: Receive) -> _T | None:
+    """The result of ``work``, or None when the client left first.
+
+    For a request with no response on the wire yet. Only this function reads ``receive`` (the
+    ASGI ``receive`` of the request) while it waits. When the client disconnects, or when
+    ``receive()`` raises (one WARNING names the exception class), ``work`` is cancelled and
+    has ended at the return. An exception of ``work`` is raised as it is.
+    """
+    task: asyncio.Task[_T] = asyncio.create_task(work)
+    watcher: asyncio.Task[None] = asyncio.create_task(_watch_disconnect(receive))
+    task.add_done_callback(_consume)
+    watcher.add_done_callback(_consume)
+    try:
+        await asyncio.wait({task, watcher}, return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            # A result wins also when the disconnect came in the same wake-up.
+            return task.result()
+        failure = None if watcher.cancelled() else watcher.exception()
+        if failure is not None:
+            logger.warning(
+                "wait for the client: receive() raised (error=%s); cancelling the work",
+                type(failure).__name__,
+            )
+        await _stop(task)
+        return None
+    finally:
+        # Not awaited, so a cancel of this handler cannot lose a finished result.
+        watcher.cancel()
+        task.cancel()
 
 
 def _stats_response(content: Any, headers: StatsHeaders, failed: bool) -> Response[Any]:

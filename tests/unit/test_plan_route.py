@@ -15,7 +15,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -25,6 +25,8 @@ from ltbridge.config import Config
 from ltbridge.core.html_tree import ends_open
 from ltbridge.pipeline.plan import Plan, build_plan
 from ltbridge.server import routes
+from ltbridge.server.plan_queue import MAX_WAITING_PLANS
+from ltbridge.server.streaming import run_while_connected
 
 from tests.unit.fake_engine import FakeEngine, Reply, post_app, translate_app
 
@@ -412,6 +414,24 @@ async def test_round_trip_engine_that_changes_edges(fmt: str) -> None:
         assert joined.count(reference) == q.count(reference) > 0
 
 
+@pytest.mark.parametrize("fmt", ["text", "html"])
+async def test_no_outer_whitespace_in_a_piece_or_its_answer(fmt: str) -> None:
+    """A page joins the answers as they are, so the whitespace between them is that of the copies.
+
+    MUTATION: ``render_answer`` without ``strip`` -> observed red.
+    """
+    q = _text_document() if fmt == "text" else _html_document()
+    config = _config(char_limit=1000)
+    engine = _unit_engine(lambda unit: f" \n{unit}\n ")
+    plan = await _plan(_app(config, engine), {**_OK, "q": q, "format": fmt})
+    answers, joined = await run_pieces(config, engine, q, fmt, plan)
+    assert len(answers) > 2
+    for text, answer in answers:
+        assert text == text.strip()
+        assert answer["translatedText"] == text
+    assert joined == q
+
+
 async def test_html_answer_that_ends_open_is_repaired_or_marked() -> None:
     """An answer that ends with ``<`` could make a tag with the text of the next piece."""
     q = _html_document()
@@ -555,3 +575,198 @@ async def test_two_plans_do_not_overlap(monkeypatch: pytest.MonkeyPatch) -> None
     assert first[2] <= second[1]
     await _plan(app, _OK)
     assert len(runs) == 3
+
+
+# ---------------------------------------------------------------------------
+# The queue of the plans: a limit, and no plan for a client that left
+# ---------------------------------------------------------------------------
+
+
+class _Gate:
+    """``build_plan`` of the route, held until :meth:`open`. ``started`` counts the plans."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.started = 0
+        self.running = 0
+        self.max_running = 0
+        self._open = threading.Event()
+        monkeypatch.setattr(routes, "build_plan", self._build)
+
+    def _build(self, *args: Any, **kwargs: Any) -> Plan:
+        self.started += 1
+        self.running += 1
+        self.max_running = max(self.max_running, self.running)
+        try:
+            assert self._open.wait(30)
+            return build_plan(*args, **kwargs)
+        finally:
+            self.running -= 1
+
+    def open(self) -> None:
+        self._open.set()
+
+    async def until_started(self, count: int) -> None:
+        async with asyncio.timeout(10):
+            while self.started < count:
+                await asyncio.sleep(0.005)
+
+
+@pytest.fixture
+def gate(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Gate]:
+    """The gate opens at the end, so a test that fails leaves no plan in the thread."""
+    held = _Gate(monkeypatch)
+    yield held
+    held.open()
+
+
+async def _hold_one_plan(app: Litestar, gate: _Gate) -> asyncio.Task[dict[str, Any]]:
+    """A request whose plan runs in the thread until the gate opens."""
+    running = asyncio.create_task(_plan(app, _OK))
+    await gate.until_started(1)
+    return running
+
+
+async def test_too_many_waiting_plans_get_429(gate: _Gate) -> None:
+    """One plan runs and eight wait. The next request is refused at once, with a time to wait.
+
+    MUTATIONS, each one observed red: no limit in ``take_place``; a place that is not given
+    back when its plan starts.
+    """
+    app = _app(_config())
+    running = await _hold_one_plan(app, gate)
+    waiting = [asyncio.create_task(_plan(app, _OK)) for _ in range(MAX_WAITING_PLANS)]
+    await asyncio.sleep(0.05)
+    headers: dict[str, str] = {}
+    status, body = await asyncio.wait_for(
+        _post(app, "/translate_plan", _OK, response_headers=headers), 10
+    )
+    assert (status, body) == (429, b'{"error":"Too many plans are waiting. Try again later."}')
+    assert headers["retry-after"] == "2"
+    assert headers["content-type"] == "application/json"
+    # A bad request gets its own error, and `/translate` has no such limit.
+    assert (await _post(app, "/translate_plan", {**_OK, "target": "xx"}))[0] == 400
+    assert (await _post(app, "/translate", _OK))[0] == 200
+    gate.open()
+    plans = await asyncio.gather(running, *waiting)
+    assert [plan["chars"] for plan in plans] == [12] * (1 + MAX_WAITING_PLANS)
+    assert gate.max_running == 1
+    again = await asyncio.gather(*(_plan(app, _OK) for _ in range(MAX_WAITING_PLANS)))
+    assert len(again) == MAX_WAITING_PLANS
+
+
+async def test_plan_of_a_client_that_left_is_not_made(gate: _Gate) -> None:
+    """The waiting requests of clients that left give their places back and make no plan.
+
+    MUTATION: ``make_plan`` awaited without ``run_while_connected`` -> observed red.
+    """
+    app = _app(_config())
+    running = await _hold_one_plan(app, gate)
+    left = [
+        _post(app, "/translate_plan", _OK, disconnect_after_s=0.05)
+        for _ in range(MAX_WAITING_PLANS)
+    ]
+    async with asyncio.timeout(10):
+        results = await asyncio.gather(*left)
+    assert {status for status, _body in results} == {499}
+    live = asyncio.create_task(_plan(app, _OK))
+    await asyncio.sleep(0.05)
+    assert not live.done()
+    gate.open()
+    assert (await running)["chars"] == (await live)["chars"] == 12
+    assert gate.started == 2
+
+
+async def test_client_that_left_during_the_count_gives_its_place_back() -> None:
+    """The engine does not answer the token count."""
+    engine = FakeEngine(max_model_len=2048, tokenize="hang")
+    app = _app(_config(), engine)
+    payload = {**_OK, "q": _text_document()}
+    for _round in range(2):
+        left = [
+            _post(app, "/translate_plan", payload, disconnect_after_s=0.05)
+            for _ in range(MAX_WAITING_PLANS)
+        ]
+        async with asyncio.timeout(10):
+            results = await asyncio.gather(*left)
+        assert {status for status, _body in results} == {499}
+    assert engine.tokenize_in_flight == 0
+    assert (await _plan(app, _OK))["chars"] == 12
+
+
+async def test_running_plan_of_a_client_that_left_keeps_the_thread(gate: _Gate) -> None:
+    """A plan that runs cannot be stopped. The next one waits for its end outside the thread
+    pool, so a client that leaves in that time still costs nothing.
+
+    MUTATION: the turn given back when the request ends, not when the thread ends -> observed
+    red.
+    """
+    app = _app(_config())
+    assert (await _post(app, "/translate_plan", _OK, disconnect_after_s=0.05))[0] == 499
+    assert gate.started == 1
+    assert (await _post(app, "/translate_plan", _OK, disconnect_after_s=0.05))[0] == 499
+    live = [asyncio.create_task(_plan(app, _OK)) for _ in range(MAX_WAITING_PLANS)]
+    await asyncio.sleep(0.05)
+    async with asyncio.timeout(10):
+        assert (await _post(app, "/translate_plan", _OK))[0] == 429
+    gate.open()
+    await asyncio.gather(*live)
+    assert gate.started == 1 + MAX_WAITING_PLANS
+    assert gate.max_running == 1
+
+
+async def test_plan_that_raises_gives_the_thread_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: Any, **kwargs: Any) -> Plan:
+        raise ValueError("no plan")
+
+    app = _app(_config())
+    with monkeypatch.context() as patch:
+        patch.setattr(routes, "build_plan", broken)
+        for _ in range(MAX_WAITING_PLANS + 2):
+            status, _body = await _post(app, "/translate_plan", _OK)
+            assert status == 500
+    async with asyncio.timeout(10):
+        assert (await _plan(app, _OK))["chars"] == 12
+
+
+def test_waiting_plans_do_not_start_when_the_loop_stops(gate: _Gate) -> None:
+    """At the stop of the process Python waits for the jobs of each thread pool. Only the plan
+    that runs is there; the waiting ones are on the event loop and end with it.
+
+    MUTATION: each plan handed to the pool at once -> observed red.
+    """
+    app = _app(_config())
+    loop = asyncio.new_event_loop()
+    try:
+        tasks = [loop.create_task(_plan(app, _OK)) for _ in range(4)]
+        loop.run_until_complete(gate.until_started(1))
+        loop.run_until_complete(asyncio.sleep(0.05))
+        gate.open()  # the loop does not run any more
+        time.sleep(0.3)
+        assert gate.started == 1
+        for task in tasks:
+            task.cancel()
+        loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
+    finally:
+        loop.close()
+
+
+async def test_receive_that_raises_counts_as_a_client_that_left(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cancelled = asyncio.Event()
+
+    async def work() -> int:
+        try:
+            await asyncio.sleep(30)
+        finally:
+            cancelled.set()
+        return 1
+
+    async def receive() -> Any:
+        raise OSError("the text of a message")
+
+    async with asyncio.timeout(10):
+        assert await run_while_connected(work(), receive) is None
+    assert cancelled.is_set()
+    lines = [r.getMessage() for r in caplog.records if r.name == "ltbridge.server.streaming"]
+    assert lines == ["wait for the client: receive() raised (error=OSError); cancelling the work"]

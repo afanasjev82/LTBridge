@@ -430,6 +430,7 @@ LTBridge/
 │       │   ├── app.py           # Litestar application (create_app/app_factory)
 │       │   ├── boundary.py      # Exported request boundary (static/404/405, exact-path gate)
 │       │   ├── banner.py        # Startup ASCII banner + build/runtime/token-budget info
+│       │   ├── plan_queue.py    # The queue of /translate_plan: one plan at a time, a limit
 │       │   ├── routes.py        # Route handlers (create_router)
 │       │   └── streaming.py     # Grace-race + heartbeat streaming
 │       ├── config.py          # Config dataclass (CLI args <-> env <-> Config)

@@ -84,6 +84,17 @@ def test_info_reads_the_model_at_request_time() -> None:
         assert client.get("/bridge/info").json()["model"]["id"] == "resolved"
 
 
+def test_info_model_id_is_always_a_string() -> None:
+    """An embedder can give a client whose model is None.
+
+    MUTATION: ``llm_client.model`` served as it is -> observed red.
+    """
+    app, llm = translate_app(_config(), FakeEngine())
+    llm.model = None  # type: ignore[assignment]
+    with TestClient(app=app) as client:
+        assert client.get("/bridge/info").json()["model"]["id"] == ""
+
+
 def _answer(client: TestClient, method: str, path: str) -> tuple[int, bytes, dict[str, str | None]]:
     r = client.request(method, path)
     names = ("content-type", "content-length", "allow")

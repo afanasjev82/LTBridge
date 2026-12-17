@@ -20,6 +20,10 @@ The Rust program has neither path: `/translate_plan` answers 405 there and `/bri
 answers 404. These are decided differences and are pinned in
 `tests/differential/test_bridge_paths.py`.
 
+An application that mounts the LTBridge router gets the two paths with no step of its own:
+`/translate_plan` does CPU work and `/tokenize` calls outside the admission and the cache of
+that application, and `/bridge/info` gives the model name and the version without a key.
+
 ## GET /bridge/info
 
 It needs no key. A page reads `keyRequired` here to know that it must ask for one.
@@ -39,7 +43,7 @@ It needs no key. A page reads `keyRequired` here to know that it must ask for on
 | `features.plan`, `features.piece` | `true` when the split is on, `false` when it is off. |
 | `features.modelSelect` | Always `false`. |
 | `keyRequired` | `true` when the server has an API key. (`/frontend/settings` always says `false`, for parity with the Rust program, and stays so.) |
-| `limits.parallel` | The `split_parallel` setting: how many calls the server makes at one time for one text. |
+| `limits.parallel` | The `split_parallel` setting: how many calls the server makes at one time for one text. A page uses the same number for its piece requests at one time. Each piece request can make that many calls again, but only when the server must cut or repair the piece. |
 | `limits.planBytes` | `--plan-char-limit`: the largest text, in UTF-8 bytes, that `/translate_plan` accepts. `0` = no limit. |
 | `limits.requestBytes` | `--char-limit`: the largest text, in UTF-8 bytes, that `/translate` accepts. |
 | `model.id` | The name of the model, as the server knows it. An empty string when it is not known yet. |
@@ -53,7 +57,8 @@ the same three content types, with the same checks, in the same order and with t
 error texts. One difference: the length limit is `plan_char_limit` (`--plan-char-limit`,
 `LTBRIDGE_PLAN_CHAR_LIMIT`, default 5,000,000 UTF-8 bytes, `0` = no limit; a negative
 value is a bad value and gives the default with one warning). Other limits still apply
-before it: the web server stops a body at 10,000,000 bytes.
+before it: the web server stops a body at 10,000,000 bytes with status 413. That body is
+not in the `{"error": ...}` form, so use the status.
 
 Answer, 200:
 
@@ -101,8 +106,11 @@ order, and then `x` only when it is `true`.
   has `t: true`.
 - The server cuts a piece again, with half the target, only for the pieces that are too
   long, not for the whole text.
-- The smallest piece size of a plan is 200 characters. Below that size the plan and the
-  first cut of one `/translate` request can differ.
+- The pieces of a plan and the first cut of one `/translate` request can differ: the
+  smallest piece size of a plan is 200 characters, a text above 24,000 characters is sized
+  from samples, and in the mode `fixed` one request sends the whole text. No text is lost:
+  a piece can be above the limit of the engine, and then the server cuts it again inside the
+  piece request (the header `X-Translate-Units` shows it).
 
 ### Modes
 
@@ -124,11 +132,29 @@ middle, end) at the same time and uses the highest count per character.
 - A `q` with a lone surrogate (broken UTF-16) gives 400
   `{"error": "Invalid request: q is not well-formed Unicode"}`. `/translate` stays as it
   is.
+- A `q` of only whitespace gives 400 "missing q parameter" here and on `/translate`, also
+  with `piece`. Treat such a text as empty.
+- 429 `{"error": "Too many plans are waiting. Try again later."}` with a `Retry-After`
+  header (seconds), when eight plans wait already. Send the request again after that time.
 - With the split off: 501 `{"error": "Not implemented"}`, as `/suggest` does.
 
+### Time and memory
+
 The plan is made in one worker thread, one plan at a time for each process, so a plan
-does not delay `/translate` answers. The log line of a plan has counts and times only,
-never the text.
+does not delay `/translate` answers. Up to eight more plans wait. When a client closes the
+connection, its waiting plan is not made. A plan that runs already goes on to its end.
+
+The time and the memory of a plan depend on the shape of the text, not only on its size.
+Measured on a desktop PC, with 2,000 characters for each piece:
+
+| Text | Time | Memory of the process |
+|---|---|---|
+| 5 MB of prose | 1.5 s | 0.3 GB |
+| 5 MB of lines with one letter each | 17 s | 1.0 GB |
+| 5 MB of `a < b` in format `html` | 20 s | 1.0 GB |
+
+Lower `--plan-char-limit` on a server with little memory or with clients that you do not
+trust. The log line of a plan has counts and times only, never the text.
 
 ## The field `piece`
 
@@ -172,8 +198,13 @@ The body form, the marks (`fallback`) and the statistics headers are those of
 so that the answer to a piece is never given to a client that sent the same text without
 the field.
 
-The outer whitespace of the answer to a piece is not defined. The client removes it and
-puts back the outer whitespace of its own source piece.
+The answer to a piece has no outer whitespace other than that of the text that was sent.
+A sent piece of a plan has no outer whitespace (the plan copies it), so its answer has none.
+A client that cuts a text itself keeps the outer whitespace of each piece and sends only the
+text between.
+
+An engine failure within the first second gives a 5xx status, as for each `/translate`
+request. A later one gives a marked 200.
 
 ## How a client joins the pieces
 
@@ -186,8 +217,7 @@ puts back the outer whitespace of its own source piece.
    all use one language. Keep `auto` when the confidence is 0 or when the detected code
    equals `target` (with the same code for both, the server returns the text unchanged).
 3. Copy each piece with `t: false` as it is.
-4. In each answer, put back the outer whitespace of the source piece. Keep the order of
-   the plan, and join.
+4. Use each answer as it is. Keep the order of the plan, and join.
 5. An answer with `fallback` is not complete. `translatedText` can hold source text, or a
    mix of translated and source text; `untranslatedChars` gives the number of source
    characters that count as not translated. Mark the piece as not translated, and for a

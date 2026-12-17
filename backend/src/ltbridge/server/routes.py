@@ -12,13 +12,11 @@ pieces of a long text, and ``/bridge/info`` says what this server can do.
 
 from __future__ import annotations
 
-import asyncio
 import functools
 import json
 import logging
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +27,7 @@ from litestar.status_codes import (
     HTTP_200_OK,
     HTTP_400_BAD_REQUEST,
     HTTP_403_FORBIDDEN,
+    HTTP_429_TOO_MANY_REQUESTS,
     HTTP_501_NOT_IMPLEMENTED,
 )
 
@@ -41,13 +40,18 @@ from ..core.token_budget import output_cap
 from ..llm_client import Completion, LLMClient
 from ..pipeline.engine import EngineInfo
 from ..pipeline.observer import TranslateObserver, TranslateStats
-from ..pipeline.plan import Piece, build_plan, size_plan
+from ..pipeline.plan import Piece, Plan, Sizing, build_plan, size_plan
 from ..pipeline.runner import make_job, run_translation
 from .banner import _pkg_version
+from .plan_queue import RETRY_AFTER_S, PlanQueue
 from .streaming import logger as _fallback_logger
-from .streaming import respond_with_grace, respond_with_stats
+from .streaming import respond_with_grace, respond_with_stats, run_while_connected
 
 _plan_log = logging.getLogger("ltbridge.plan")
+
+#: The status of a request whose client left. Nobody reads the answer: the number keeps these
+#: requests out of the 5xx counts and their tracebacks out of the log.
+_CLIENT_LEFT = 499
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -469,12 +473,7 @@ def create_router(
     switch off neither is used and ``/translate`` is v0.1.6 byte for byte.
     """
     engine = EngineInfo(llm_client) if config.split_enabled else None
-    # One thread: the cut of a long text runs beside the event loop, one plan at a time.
-    plan_executor = (
-        ThreadPoolExecutor(max_workers=1, thread_name_prefix="ltbridge-plan")
-        if config.split_enabled
-        else None
-    )
+    plans = PlanQueue()
     version = _pkg_version("ltbridge", "0.0.0")
 
     @get("/health", name="health")
@@ -831,20 +830,40 @@ def create_router(
         if tgt_lang is None:
             return _json_400(f"{target} is not supported")
 
-        sizing = await size_plan(
-            q,
-            fmt,
-            source_name=source_name,
-            target_name=tgt_lang.name,
-            config=config,
-            engine=engine,
-        )
-        plan = await asyncio.get_running_loop().run_in_executor(
-            plan_executor,
-            functools.partial(
+        place = plans.take_place()
+        if place is None:
+            return Response(
+                content={"error": "Too many plans are waiting. Try again later."},
+                status_code=HTTP_429_TOO_MANY_REQUESTS,
+                media_type="application/json",
+                headers={"retry-after": str(RETRY_AFTER_S)},
+            )
+
+        async def make_plan() -> tuple[Sizing, Plan]:
+            sizing = await size_plan(
+                q,
+                fmt,
+                source_name=source_name,
+                target_name=tgt_lang.name,
+                config=config,
+                engine=engine,
+            )
+            build = functools.partial(
                 build_plan, q, fmt, sizing.piece_chars, config=config, detect=source == "auto"
-            ),
-        )
+            )
+            return sizing, await place.run(build)
+
+        # A page asks again after each change of the text and drops the older request: the
+        # plan of a client that left is not made while the next client waits.
+        with place:
+            made = await run_while_connected(make_plan(), request.receive)
+        if made is None:
+            return Response(
+                content={"error": "The client left"},
+                status_code=_CLIENT_LEFT,
+                media_type="application/json",
+            )
+        sizing, plan = made
         # Counts only, never the text.
         _plan_log.info(
             "translate plan (chars=%d bytes=%d pieces=%d sent=%d too_long=%d mode=%s seconds=%.3f)",
@@ -884,7 +903,8 @@ def create_router(
                 "requestBytes": config.char_limit,
             },
             "model": {
-                "id": llm_client.model,
+                # An embedder can have a client with no model name yet (None).
+                "id": llm_client.model or "",
                 "maxModelLen": None if engine is None else await engine.model_limit(),
             },
             "version": version,
