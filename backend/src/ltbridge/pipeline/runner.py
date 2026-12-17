@@ -52,8 +52,7 @@ from ..core.errors import (
     is_request_fault,
 )
 from ..core.formatting import improve_formatting
-from ..core.html_cut import cut_html, halve_html, html_text_runs, repair_html, split_opaque
-from ..core.html_tree import has_tags
+from ..core.html_cut import halve_html, html_text_runs, repair_html
 from ..core.languages import DetectionResult, Language, get_language_by_code
 from ..core.prompt import Prompt, PromptBuilder
 from ..core.script_text import fix_scripts, merge_script
@@ -62,13 +61,13 @@ from ..core.segments import (
     KIND_RUN,
     KIND_TEXT,
     Segment,
-    copy,
     render_answer,
     sent_text,
 )
-from ..core.text_cut import cut_text, halve_text, repair_text
+from ..core.text_cut import halve_text, repair_text
 from ..core.token_budget import output_cap
 from ..llm_client import Completion, LLMClient
+from .cut import by_stretch, first_cut, structure_applies
 from .engine import EngineInfo
 from .observer import (
     OUTCOME_MARKED,
@@ -299,7 +298,7 @@ class _Run:
         #: Set once a count failed: units are sized by bytes for the rest of the request.
         self.bytes_mode = False
         #: Paragraphs and lines apply (text, or html without any tag); else tags apply.
-        self.structure = job.fmt == "text" or not has_tags(job.q)
+        self.structure = structure_applies(job.q, job.fmt)
         self.calls = 0
         self.tokenize_calls = 0
         self.units_cut = 0
@@ -633,13 +632,7 @@ class _Run:
 
     def _first_cut(self, piece: int) -> list[Segment]:
         """The first cut of a text that does not fit, into pieces of about ``piece`` chars."""
-        q = self.job.q
-        if not self.structure:
-            return cut_html(q, piece)
-        whole = Segment(q, True, KIND_TEXT)
-        html = self.job.fmt == "html"
-        cut = self._by_stretch(whole, lambda text, kind: cut_text(text, piece, kind, html=html))
-        return [copy(q)] if cut is None else cut
+        return first_cut(self.job.q, piece, fmt=self.job.fmt, structure=self.structure)
 
     # --- units ----------------------------------------------------------------------------
 
@@ -1017,24 +1010,8 @@ class _Run:
         return _shrinks(segment, halves)
 
     def _by_stretch(self, segment: Segment, cutter: _Cutter) -> list[Segment] | None:
-        """``cutter`` applied to each send stretch of the unit; None when nothing was cut.
-
-        For an ``html`` request the opaque spans (comments, ``script``/``style`` blocks) are
-        taken out first and copied, so no cut can fall inside one and none is ever sent.
-        """
-        pieces = split_opaque([segment]) if self.job.fmt == "html" else [segment]
-        changed = len(pieces) > 1
-        out: list[Segment] = []
-        for piece in pieces:
-            cut = cutter(piece.text, piece.kind) if piece.send else None
-            if cut is None:
-                out.append(piece)
-            else:
-                out.extend(cut)
-                changed = True
-        if not changed or not any(s.send for s in out):
-            return None
-        return out
+        """``cutter`` applied to each send stretch of the unit; None when nothing was cut."""
+        return by_stretch(segment, cutter, html=self.job.fmt == "html")
 
 
 async def run_translation(
