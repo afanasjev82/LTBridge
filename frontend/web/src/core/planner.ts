@@ -19,6 +19,7 @@ const DELAY_MS = 600;
 /** The waits before the two more tries when there is no answer. */
 export const GONE_STEPS_MS = [2000, 8000];
 export const NO_ANSWER = "No answer from the server";
+export const NEEDS_KEY = "The server needs a key";
 
 export function createPlanner(deps: {
   api: Pick<Api, "plan">;
@@ -70,7 +71,7 @@ export function createPlanner(deps: {
       }
 
       const { error } = answer;
-      if (error.kind === "key") return set({ kind: "error", message: "The server needs a key" });
+      if (error.kind === "key") return set({ kind: "error", message: NEEDS_KEY });
       if (error.kind === "refused") return set({ kind: "error", message: error.message });
       let waitMs: number | undefined;
       if (error.kind === "busy") {

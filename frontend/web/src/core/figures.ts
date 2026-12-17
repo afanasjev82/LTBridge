@@ -108,7 +108,11 @@ export function spokenStep(before: number, after: number): number | null {
   return step > 0 && step > before ? step : null;
 }
 
-export type Kv = { getItem(k: string): string | null; setItem(k: string, v: string): void };
+export type Kv = {
+  getItem(k: string): string | null;
+  setItem(k: string, v: string): void;
+  removeItem?(k: string): void;
+};
 
 const SPEED_KEY = "ltbridge.speed.v1";
 

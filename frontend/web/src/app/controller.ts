@@ -1,0 +1,719 @@
+// Connects the rules of src/core with the state of the page. It holds the text of the user, so the
+// text is never in the state of React.
+import { type ApiError, backoffMs, createApi, type FetchLike, type Result } from "../core/api";
+import { estimateMs, figures, type Kv, saveSpeed } from "../core/figures";
+import {
+  declaredEncoding,
+  decodeAs,
+  downloadBom,
+  encodeDownload,
+  type FileKind,
+  formatOf,
+  kindOf,
+  previewLines,
+  sniff,
+  typeRefusal,
+} from "../core/files";
+import { createHistory, type HistoryBackend, type HistoryEntry, titleOf } from "../core/history";
+import { detectEol, type Eol, joinResult, resultName } from "../core/join";
+import {
+  createPlanner,
+  NEEDS_KEY,
+  NO_ANSWER,
+  type PlannerState,
+  type Timers,
+} from "../core/planner";
+import {
+  capsFrom,
+  chooseWay,
+  effectiveParallel,
+  SHORT_BYTES,
+  sizeRefusal,
+  sourceFor,
+  type Way,
+} from "../core/route";
+import { counts, createRunner, type Piece, type RunState } from "../core/runner";
+import { countChars, utf8Bytes, wellFormed } from "../core/text";
+import type {
+  Detected,
+  Format,
+  Language,
+  Plan,
+  PlanPiece,
+  ServerCaps,
+  TranslateRequest,
+} from "../core/types";
+import { createStore } from "./store";
+
+export type Boot =
+  | { kind: "loading" }
+  | { kind: "busy" }
+  | { kind: "down"; cause: string }
+  | { kind: "ready" };
+
+export type FileInfo = {
+  name: string;
+  kind: FileKind;
+  bytes: number;
+  encoding: string;
+  hadBom: boolean;
+  declared: string | null;
+  eol: Eol;
+};
+
+export type Ask = { name: string; first: string; choices: string[]; preview: string };
+
+export type AppState = {
+  boot: Boot;
+  caps: ServerCaps | null;
+  languages: Language[];
+  parallel: number;
+  source: string;
+  target: string;
+  format: Format;
+  view: "writing" | "pieces";
+  chars: number;
+  bytes: number;
+  file: FileInfo | null;
+  ask: Ask | null;
+  plan: PlannerState;
+  planPieces: PlanPiece[] | null;
+  copiedChars: number;
+  kept: { attributes: number; scripts: number };
+  detected: Detected | null;
+  run: RunState | null;
+  way: Way | null;
+  selected: number | null;
+  notice: string | null;
+  toast: string | null;
+  keyNeeded: boolean;
+  keySaved: boolean;
+  estimateMs: number | null;
+  entryId: string | null;
+  history: HistoryEntry[];
+  historyAvailable: boolean;
+  keep: boolean;
+};
+
+export type Deps = {
+  fetchFn: FetchLike;
+  timers: Timers;
+  kv: Kv | null;
+  backend: HistoryBackend | null;
+  protocol: string | undefined;
+  newId(): string;
+};
+
+const KEY = "ltbridge.key.v1";
+const LANGS = "ltbridge.langs.v1";
+const MIN_OK_FOR_SPEED = 3;
+
+const TOO_LARGE_TO_KEEP =
+  "This translation is too large to keep. Only its title and figures are kept.";
+const ONLY_FIGURES = "Only the title and the figures of this translation were kept.";
+const NOT_DELETED = "The recent translations could not be deleted.";
+const FILE_DROPPED = "The line ends of the file are not kept after an edit.";
+
+/** The state without a plan and without a run. */
+const NO_RESULT = {
+  run: null,
+  way: null,
+  planPieces: null,
+  copiedChars: 0,
+  kept: { attributes: 0, scripts: 0 },
+  detected: null,
+  selected: null,
+  estimateMs: null,
+  entryId: null,
+} satisfies Partial<AppState>;
+
+const isKeyError = (plan: PlannerState) => plan.kind === "error" && plan.message === NEEDS_KEY;
+const isFinished = ({ status }: Piece) => status !== "wait" && status !== "run";
+
+function copiedCharsOf(text: string, pieces: PlanPiece[] | null): number {
+  const copied = pieces?.filter((piece) => !piece.t) ?? [];
+  return copied.reduce((sum, { o, n }) => sum + countChars(text.slice(o, o + n)), 0);
+}
+
+const shownOf = (plan: Plan) => ({
+  kept: { attributes: plan.keptAttributeTexts, scripts: plan.keptScriptTexts },
+  detected: plan.detectedLanguage ?? null,
+});
+
+const bomOf = (file: FileInfo | null): boolean =>
+  file !== null && downloadBom(file.kind, file.hadBom, file.declared);
+
+const declaredBy = (kind: FileKind, bytes: Uint8Array) =>
+  kind === "html" ? declaredEncoding(bytes) : null;
+
+function causeOf(error: ApiError): string {
+  if (error.kind === "key") return NEEDS_KEY;
+  return error.kind === "refused" ? error.message : NO_ANSWER;
+}
+
+/** The store of the browser can be absent, full or forbidden. The page works without it. */
+function memoryOf(kv: Kv | null) {
+  return {
+    read(name: string): string | null {
+      try {
+        return kv?.getItem(name) || null; // An empty value is a removed one.
+      } catch {
+        return null;
+      }
+    },
+    /** True when the browser kept the value. */
+    write(name: string, value: string): boolean {
+      try {
+        kv?.setItem(name, value);
+        return kv !== null;
+      } catch {
+        return false;
+      }
+    },
+    remove(name: string): void {
+      try {
+        if (kv?.removeItem) kv.removeItem(name);
+        else kv?.setItem(name, "");
+      } catch {
+        // There is no other way to remove it.
+      }
+    },
+  };
+}
+
+function readLangs(json: string | null): { source: string; target: string } {
+  try {
+    const { source, target } = JSON.parse(json ?? "");
+    if (typeof source === "string" && typeof target === "string") return { source, target };
+  } catch {
+    // Not stored yet, or not readable.
+  }
+  return { source: "auto", target: "en" };
+}
+
+export function createController(deps: Deps): {
+  store: ReturnType<typeof createStore<AppState>>;
+  /** Reads what the server can do. Can be called again, for example after `down`. */
+  boot(): Promise<void>;
+  text(): string;
+  setText(text: string, how: "typed" | "pasted"): void;
+  openFile(name: string, bytes: Uint8Array): void;
+  chooseEncoding(encoding: string): void;
+  cancelAsk(): void;
+  setSource(code: string): void;
+  setTarget(code: string): void;
+  swap(): void;
+  setFormat(f: Format): void;
+  /** Resolves when the run has started, or when it is clear that none starts. */
+  translate(): Promise<void>;
+  cancel(): void;
+  resume(): void;
+  retryAll(): void;
+  retry(i: number): void;
+  again(i: number): void;
+  select(i: number | null): void;
+  editText(): void;
+  newTranslation(): void;
+  openEntry(id: string): void;
+  clearHistory(): Promise<void>;
+  setKeep(on: boolean): void;
+  setKey(key: string, remember: boolean): void;
+  result(): string;
+  resultBytes(): Uint8Array;
+  resultName(): string;
+  /** Says how many pieces are not translated. Null only for a complete translation or no run. */
+  summary(): string | null;
+  dismissToast(): void;
+} {
+  const { timers, kv } = deps;
+  const memory = memoryOf(kv);
+  let key = memory.read(KEY);
+  const api = createApi(deps.fetchFn, () => key);
+  const history = createHistory(deps.backend, kv);
+  const planner = createPlanner({ api, timers, onChange: onPlan });
+  const runner = createRunner({ api, timers, onChange: onRun });
+
+  const store = createStore<AppState>({
+    ...NO_RESULT,
+    ...readLangs(memory.read(LANGS)),
+    boot: { kind: "loading" },
+    caps: null,
+    languages: [],
+    parallel: 1,
+    format: "text",
+    view: "writing",
+    chars: 0,
+    bytes: 0,
+    file: null,
+    ask: null,
+    plan: { kind: "none" },
+    notice: null,
+    toast: null,
+    keyNeeded: false,
+    keySaved: key !== null,
+    history: [],
+    historyAvailable: history.available,
+    keep: history.keep(),
+  });
+
+  let text = "";
+  /** The text came from a paste or a file, so a plan with more than one piece opens its view. */
+  let opensPieces = false;
+  /** The file that waits for its encoding. */
+  let asked: { name: string; kind: FileKind; bytes: Uint8Array } | null = null;
+  /**
+   * A `translate` that waits for its plan, or for the key that the plan needs. Each change of the
+   * text, a language or the format drops it, so a run never starts with the plan of an older text.
+   */
+  let wish: { waitsFor: "plan" | "key" } | null = null;
+  /** What `onRun` sets together with a new run. A run that was only opened is not saved again. */
+  let arriving: { patch: Partial<AppState>; opened: boolean } | null = null;
+  let booting: Promise<void> | null = null;
+  /** The work on the history, one job after the other. */
+  let jobs: Promise<void> = Promise.resolve();
+
+  function enqueue(job: () => Promise<void>): Promise<void> {
+    jobs = jobs.then(job, job);
+    return jobs;
+  }
+
+  // The history
+
+  function entryOf(state: AppState, run: RunState, id: string): HistoryEntry {
+    const { input, pieces, activeMs } = run;
+    const { file, source, target, format } = state;
+    const { translated, total } = counts(run);
+    const numbers = figures(run, state.copiedChars, timers.now());
+    const reported = pieces.find((piece) => piece.stats?.model)?.stats?.model;
+    return {
+      id,
+      savedMs: Date.now(), // The clock of `timers` can start from 0 on each page.
+      title: titleOf(input.text, file?.name ?? null),
+      source,
+      target,
+      format,
+      fileName: file?.name ?? null,
+      fileBom: bomOf(file),
+      eol: file?.eol ?? null,
+      model: reported ?? (state.caps?.info?.model.id || null),
+      translated,
+      total,
+      chars: numbers.charsTotal,
+      timeMs: numbers.timeMs ?? 0,
+      tokensIn: numbers.tokensIn,
+      tokensOut: numbers.tokensOut,
+      run: { input, pieces, activeMs },
+      slim: false,
+    };
+  }
+
+  function save(entry: HistoryEntry): void {
+    void enqueue(async () => {
+      const result = await history.save(entry);
+      const list = await history.list();
+      store.set({ history: list, ...(result === "slim" && { toast: TOO_LARGE_TO_KEEP }) });
+    });
+  }
+
+  // The plan
+
+  function onPlan(plan: PlannerState): void {
+    const { run, caps, chars } = store.get();
+    const patch: Partial<AppState> = { plan };
+    if (isKeyError(plan)) patch.keyNeeded = true;
+    else if (plan.kind === "error") patch.notice = plan.message;
+    // A run shows its own pieces, also while a new one waits for its plan.
+    if (plan.kind === "ready" && run === null) {
+      const { pieces } = plan.plan;
+      const model = caps?.info?.model.id;
+      Object.assign(patch, shownOf(plan.plan));
+      patch.planPieces = pieces;
+      patch.copiedChars = copiedCharsOf(text, pieces);
+      patch.estimateMs = model ? estimateMs(kv, model, chars) : null;
+      if (pieces.filter((piece) => piece.t).length <= 1) patch.view = "writing";
+      else if (opensPieces) patch.view = "pieces";
+    }
+    store.set(patch);
+  }
+
+  const isEmpty = () => text.trim() === "";
+
+  function needsPlan(): boolean {
+    const { caps, bytes } = store.get();
+    if (caps?.kind !== "bridge" || isEmpty() || sizeRefusal(bytes, caps) !== null) return false;
+    return bytes > SHORT_BYTES || bytes > caps.info.limits.requestBytes;
+  }
+
+  function planRequest(): TranslateRequest {
+    const { source, target, format } = store.get();
+    return { q: text, source, target, format };
+  }
+
+  function askPlan(when: "now" | "later"): void {
+    if (!needsPlan()) {
+      planner.clear();
+      // There are no pieces to show.
+      if (store.get().view === "pieces") store.set({ view: "writing" });
+    } else if (when === "now") {
+      void planner.now(planRequest());
+    } else {
+      planner.request(planRequest());
+    }
+  }
+
+  // A change of the text, a language or the format
+
+  /** Ends the run of now. One with a finished piece goes to the history, see `onRun`. */
+  function leave(): void {
+    wish = null;
+    const { run } = store.get();
+    if (run?.phase === "running" && run.pieces.some(isFinished)) runner.cancel();
+    runner.dispose();
+  }
+
+  /** The old result is not valid any more, and a new plan starts. */
+  function change(patch: Partial<AppState>, when: "now" | "later" = "now", newText = text): void {
+    leave();
+    const next = { ...store.get(), ...NO_RESULT, ...patch };
+    if (newText !== text) {
+      text = newText;
+      next.chars = countChars(text);
+      next.bytes = utf8Bytes(text);
+    }
+    next.notice = next.caps && sizeRefusal(next.bytes, next.caps);
+    store.set(next);
+    askPlan(when);
+  }
+
+  function setLangs(source: string, target: string): void {
+    const old = store.get();
+    if (source === old.source && target === old.target) return;
+    memory.write(LANGS, JSON.stringify({ source, target }));
+    change({ source, target });
+  }
+
+  function openText(bytes: Uint8Array, decoded: string, info: Omit<FileInfo, "bytes" | "eol">) {
+    asked = null;
+    opensPieces = true;
+    const file = { ...info, bytes: bytes.length, eol: detectEol(decoded) };
+    change({ file, format: formatOf(file.kind), ask: null }, "now", wellFormed(decoded));
+  }
+
+  /** After an edit the line ends of the text are those of the text box. */
+  const withoutFile = (): Partial<AppState> =>
+    store.get().file ? { file: null, toast: FILE_DROPPED } : {};
+
+  // The run
+
+  function onRun(run: RunState): void {
+    const next = { ...store.get(), ...arriving?.patch, run };
+    const opened = arriving?.opened ?? false;
+    arriving = null;
+    if (run.phase === "need-key") next.keyNeeded = true;
+    if (run.phase === "running" || opened) {
+      store.set(next);
+      return;
+    }
+
+    // The entry is made first: a listener of the store can change the text or a language.
+    next.entryId ??= deps.newId();
+    const entry = entryOf(next, run, next.entryId);
+    if (run.phase === "done") keepSpeed(run, next.caps?.info?.model.id);
+    store.set(next);
+    save(entry);
+  }
+
+  function keepSpeed(run: RunState, model: string | undefined): void {
+    const ok = run.pieces.filter((piece) => piece.status === "ok");
+    // The pieces of an opened entry can come from another model.
+    if (!model || ok.length < MIN_OK_FOR_SPEED || run.doneThisRun < ok.length) return;
+    const chars = ok.reduce((sum, piece) => sum + piece.chars, 0);
+    saveSpeed(kv, model, chars / (run.activeMs / 1000));
+  }
+
+  function start(caps: ServerCaps, plan: Plan | null): void {
+    const { bytes, source, target, format, parallel, view, selected } = store.get();
+    const way = chooseWay(bytes, caps, plan);
+    const pieces = way === "pieces" && plan ? plan.pieces : null;
+    const patch: Partial<AppState> = {
+      ...NO_RESULT,
+      ...(plan && shownOf(plan)),
+      selected,
+      way,
+      planPieces: pieces,
+      copiedChars: copiedCharsOf(text, pieces),
+      view: way === "pieces" ? "pieces" : view,
+    };
+    arriving = { patch, opened: false };
+    runner.start({
+      text,
+      pieces,
+      source: sourceFor(way, source, plan, target),
+      target,
+      format,
+      parallel,
+      checkUnchanged: way === "legacy" ? "any" : "sentence",
+    });
+  }
+
+  async function translate(): Promise<void> {
+    const { caps, bytes, run } = store.get();
+    if (!caps || isEmpty() || sizeRefusal(bytes, caps) !== null) return;
+    if (run?.phase === "running" || wish?.waitsFor === "plan") return;
+
+    const mine: NonNullable<typeof wish> = { waitsFor: "plan" };
+    wish = mine;
+    // `keyNeeded` goes to false first, so the page sees each new 403.
+    store.set({ notice: null, keyNeeded: false });
+    let plan: PlannerState | null = null;
+    if (needsPlan()) {
+      plan = planner.state();
+      if (plan.kind !== "ready") plan = await planner.now(planRequest());
+    }
+    // A change came in between, or the user cancelled.
+    if (wish !== mine) return;
+    if (plan && isKeyError(plan)) {
+      mine.waitsFor = "key";
+      return;
+    }
+    wish = null;
+    if (plan === null) start(caps, null);
+    else if (plan.kind === "ready") start(caps, plan.plan);
+  }
+
+  /** An action on the run of now. A `translate` that still waits is then not wanted. */
+  function onThisRun(act: () => void): void {
+    wish = null;
+    act();
+  }
+
+  // The start of the page
+
+  /** Asks until the server has a free place. Null = the server cannot be used. */
+  async function patient<T>(ask: () => Promise<Result<T>>): Promise<{ value: T } | null> {
+    for (let attempt = 0; ; attempt++) {
+      const answer = await ask();
+      if (answer.ok) return answer;
+      const { error } = answer;
+      if (error.kind !== "busy") {
+        store.set({ boot: { kind: "down", cause: causeOf(error) } });
+        if (error.kind === "key") store.set({ keyNeeded: true });
+        return null;
+      }
+      store.set({ boot: { kind: "busy" } });
+      await timers.sleep(backoffMs(attempt, error.retryAfterS), new AbortController().signal);
+    }
+  }
+
+  async function load(): Promise<void> {
+    void enqueue(async () => store.set({ history: await history.list() }));
+    store.set({ boot: { kind: "loading" } });
+    const info = await patient(() => api.info());
+    if (!info) return;
+    let caps = capsFrom(info.value, null);
+    if (caps.kind === "legacy") {
+      const settings = await patient(() => api.settings());
+      if (!settings) return;
+      caps = capsFrom(info.value, settings.value.charLimit);
+    }
+    const languages = await patient(() => api.languages());
+    if (!languages) return;
+
+    const parallel =
+      caps.kind === "bridge" ? effectiveParallel(caps.info.limits.parallel, deps.protocol) : 1;
+    store.set({ boot: { kind: "ready" }, caps, parallel, languages: languages.value });
+    const { run, bytes } = store.get();
+    if (run !== null || wish !== null) return;
+    // The user can be faster than the server, so the text is possibly here already.
+    const refusal = sizeRefusal(bytes, caps);
+    if (refusal !== null) store.set({ notice: refusal });
+    askPlan("now");
+  }
+
+  function boot(): Promise<void> {
+    booting ??= load().finally(() => {
+      booting = null;
+    });
+    return booting;
+  }
+
+  function result(): string {
+    const { run, file } = store.get();
+    return run ? joinResult(run.input.text, run.input.pieces, run.pieces, file?.eol) : "";
+  }
+
+  return {
+    store,
+    boot,
+    text: () => text,
+
+    setText(given, how) {
+      const next = wellFormed(given);
+      if (next !== text) {
+        opensPieces = how === "pasted";
+        change(withoutFile(), how === "pasted" ? "now" : "later", next);
+      } else if (how === "pasted" && planner.state().kind === "waiting") {
+        // A paste is also an event of typing, and that one can come first.
+        opensPieces = true;
+        askPlan("now");
+      }
+    },
+
+    openFile(name, bytes) {
+      asked = null;
+      const { caps } = store.get();
+      const kind = kindOf(name);
+      const refusal = kind === null ? typeRefusal(name) : caps && sizeRefusal(bytes.length, caps);
+      if (kind === null || refusal !== null) return store.set({ ask: null, notice: refusal });
+
+      const found = sniff(bytes, kind);
+      if (found.kind === "text") {
+        const { encoding, hadBom } = found;
+        const declared = declaredBy(kind, bytes);
+        return openText(bytes, found.text, { name, kind, encoding, hadBom, declared });
+      }
+      asked = { name, kind, bytes };
+      const { first, choices } = found;
+      store.set({ ask: { name, first, choices, preview: previewLines(bytes, first) } });
+    },
+
+    chooseEncoding(encoding) {
+      if (asked === null) return;
+      const { name, kind, bytes } = asked;
+      const declared = declaredBy(kind, bytes);
+      const decoded = decodeAs(bytes, encoding);
+      openText(bytes, decoded, { name, kind, encoding, hadBom: false, declared });
+    },
+
+    cancelAsk() {
+      asked = null;
+      store.set({ ask: null });
+    },
+
+    setSource: (code) => setLangs(code, store.get().target),
+    setTarget: (code) => setLangs(store.get().source, code),
+
+    swap() {
+      const { source, target, detected } = store.get();
+      const from = source === "auto" ? detected?.language : source;
+      if (from !== undefined) setLangs(target, from);
+    },
+
+    setFormat(format) {
+      if (format !== store.get().format) change({ format });
+    },
+
+    translate,
+    cancel: () => onThisRun(() => runner.cancel()),
+    resume: () => onThisRun(() => runner.resume()),
+    retry: (i) => onThisRun(() => runner.retry([i])),
+    again: (i) => onThisRun(() => runner.retry([i], { noCache: true })),
+
+    retryAll() {
+      const pieces = store.get().run?.pieces ?? [];
+      const bad = pieces.filter(({ status }) => status === "mark" || status === "fail");
+      onThisRun(() => runner.retry(bad.map((piece) => piece.i)));
+    },
+
+    select: (selected) => store.set({ selected }),
+
+    editText() {
+      opensPieces = false;
+      store.set({ view: "writing", ...withoutFile() });
+    },
+
+    newTranslation() {
+      change({ file: null, view: "writing" }, "now", "");
+    },
+
+    openEntry(id) {
+      const { history: list, run: runNow, entryId, caps, parallel } = store.get();
+      const entry = list.find((each) => each.id === id);
+      if (!entry) return;
+      if (entry.run === null) return store.set({ toast: ONLY_FIGURES });
+      // The run of now is newer than its own entry.
+      if (runNow !== null && entryId === id) return store.set({ view: "pieces" });
+
+      leave();
+      opensPieces = false;
+      asked = null;
+      const { input } = entry.run;
+      text = input.text;
+      planner.clear();
+      const { source, target, format, fileName } = entry;
+      const bytes = utf8Bytes(text);
+      let file: FileInfo | null = null;
+      if (fileName !== null) {
+        const kind = kindOf(fileName) ?? "txt";
+        const { fileBom: hadBom, eol } = entry;
+        const encoding = "utf-8";
+        file = { name: fileName, kind, bytes, encoding, hadBom, declared: null, eol: eol ?? "lf" };
+      }
+      const oneRequest = input.checkUnchanged === "any" ? "legacy" : "whole";
+      const patch: Partial<AppState> = {
+        ...NO_RESULT,
+        source,
+        target,
+        format,
+        file,
+        bytes,
+        chars: countChars(text),
+        ask: null,
+        notice: null,
+        view: "pieces",
+        way: input.pieces ? "pieces" : oneRequest,
+        planPieces: input.pieces,
+        copiedChars: copiedCharsOf(text, input.pieces),
+        entryId: id,
+      };
+      arriving = { patch, opened: true };
+      // The server of now says how many requests can be open.
+      runner.load({ ...entry.run, input: caps ? { ...input, parallel } : input });
+    },
+
+    clearHistory: () =>
+      enqueue(async () => {
+        const cleared = await history.clear();
+        const list = await history.list();
+        store.set({ history: list, ...(!cleared && { toast: NOT_DELETED }) });
+      }),
+
+    setKeep(on) {
+      history.setKeep(on);
+      store.set({ keep: history.keep() });
+    },
+
+    setKey(next, remember) {
+      key = next || null;
+      const keySaved = remember && key !== null && memory.write(KEY, key);
+      if (!keySaved) memory.remove(KEY);
+      store.set({ keySaved, keyNeeded: false });
+
+      const { boot: booted, plan, run } = store.get();
+      if (booted.kind === "down" && booted.cause === NEEDS_KEY) void boot();
+      else if (wish?.waitsFor === "key") void translate();
+      else if (run?.phase === "need-key") runner.resume();
+      else if (isKeyError(plan)) void planner.now(planRequest());
+    },
+
+    result,
+    resultBytes: () => encodeDownload(result(), bomOf(store.get().file)),
+
+    resultName() {
+      const { run, file, target, format } = store.get();
+      const { translated, total } = run ? counts(run) : { translated: 0, total: 0 };
+      return resultName(file?.name ?? null, target, format, translated, total);
+    },
+
+    summary() {
+      const { run } = store.get();
+      if (!run) return null;
+      const { translated, total } = counts(run);
+      const left = total - translated;
+      if (left === 0) return null;
+      return left === 1 ? "1 piece is not translated." : `${left} pieces are not translated.`;
+    },
+
+    dismissToast: () => store.set({ toast: null }),
+  };
+}

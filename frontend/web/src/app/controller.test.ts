@@ -1,0 +1,1037 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createFake, type FakeOptions, fakeTranslate, type Scenario } from "../../fake/fake";
+import { fakeFetch } from "../../fake/fetch";
+import { manualTimers } from "../../fake/timers";
+import type { FetchLike } from "../core/api";
+import type { Kv } from "../core/figures";
+import type { HistoryBackend, HistoryEntry } from "../core/history";
+import { counts } from "../core/runner";
+import type { PieceStatus, Plan, TranslateRequest } from "../core/types";
+import { type AppState, createController, type Deps } from "./controller";
+import { LONG_SAMPLE, SHORT_SAMPLE } from "./samples";
+
+const UNCHANGED = "The server returned the text unchanged. It is possibly not translated";
+const NO_FIT = "The server sent a plan that does not fit the text";
+const NO_ANSWER = "No answer from the server";
+const KEY = "ltbridge.key.v1";
+const LANGS = "ltbridge.langs.v1";
+
+const SHORT = "A short synthetic text about a bridge and a river.";
+const FILLER = "It has some more words, so that the whole text is long enough for a plan. ".repeat(
+  2,
+);
+
+/** `count` paragraphs, each with a different text. With 24 it has more than 4000 bytes. */
+const paragraphs = (count = 24, word = "Paragraph") =>
+  Array.from({ length: count }, (_, i) =>
+    `${word} ${i + 1} is about a synthetic topic. ${FILLER}`.trim(),
+  ).join("\n\n");
+const LONG = paragraphs();
+const HTML = LONG.split("\n\n")
+  .map((part) => `<p>${part}</p>`)
+  .join("\n\n");
+
+const utf8 = (text: string) => new TextEncoder().encode(text);
+
+function memoryBackend(opts: { failClear?: boolean; failPut?: (e: HistoryEntry) => boolean } = {}) {
+  const rows = new Map<string, HistoryEntry>();
+  const backend: HistoryBackend = {
+    all: async () => [...rows.values()],
+    async put(e) {
+      if (opts.failPut?.(e)) throw new Error("full");
+      rows.set(e.id, structuredClone(e));
+    },
+    remove: async (id) => void rows.delete(id),
+    async clear() {
+      if (opts.failClear) throw new Error("refused");
+      rows.clear();
+    },
+  };
+  return { ...backend, rows };
+}
+
+function memoryKv() {
+  const rows = new Map<string, string>();
+  const kv: Kv = {
+    getItem: (k) => rows.get(k) ?? null,
+    setItem: (k, v) => void rows.set(k, v),
+    removeItem: (k) => void rows.delete(k),
+  };
+  return { ...kv, rows };
+}
+
+type Fake = ReturnType<typeof createFake>;
+type More = Partial<Deps> & { wrap?: (inner: FetchLike) => FetchLike };
+
+function setup(scenario: Scenario | Scenario[] = "normal", options?: FakeOptions, more?: More) {
+  const fake = createFake(scenario, options);
+  const timers = manualTimers();
+  const kv = memoryKv();
+  const backend = memoryBackend();
+  let ids = 0;
+  const { wrap = (inner: FetchLike) => inner, ...deps } = more ?? {};
+  const app = createController({
+    fetchFn: wrap(fakeFetch(fake)),
+    timers,
+    kv,
+    backend,
+    protocol: "h2",
+    newId: () => `id-${++ids}`,
+    ...deps,
+  });
+  const states: AppState[] = [];
+  app.store.subscribe(() => states.push(app.store.get()));
+  const get = () => app.store.get();
+
+  /** Lets all answers come in that can come without a timer, then moves the clock. */
+  const pass = async (ms = 0) => {
+    for (let round = 0; round < 40; round++) await timers.advance(0);
+    await timers.advance(ms);
+    for (let round = 0; round < 40; round++) await timers.advance(0);
+  };
+  /** Lets a run with any number of pieces come to its end. */
+  const finish = async () => {
+    for (let round = 0; round < 5000 && get().run?.phase === "running"; round++) {
+      await timers.advance(0);
+    }
+    await pass();
+    expect(get().run?.phase).not.toBe("running");
+  };
+  const having = (...status: PieceStatus[]) =>
+    (get().run?.pieces ?? []).filter((each) => status.includes(each.status)).map((each) => each.i);
+  return { fake, timers, kv, backend, app, states, get, pass, finish, having };
+}
+
+/** The same, after a boot that went well and with Russian as the target. */
+async function ready(...args: Parameters<typeof setup>) {
+  const parts = setup(...args);
+  await parts.app.boot();
+  parts.app.setTarget("ru");
+  expect(parts.get().boot).toEqual({ kind: "ready" });
+  parts.fake.log.length = 0;
+  return parts;
+}
+
+const bodies = (fake: Fake, path: string): TranslateRequest[] =>
+  fake.log.filter((each) => each.path === path).map((each) => JSON.parse(each.body));
+const sentTo = (fake: Fake) => bodies(fake, "/translate");
+const plansOf = (fake: Fake) => bodies(fake, "/translate_plan");
+
+/** Changes the answers of one path. */
+const changed =
+  (path: string, change: (body: Record<string, unknown>) => unknown) =>
+  (inner: FetchLike): FetchLike =>
+  async (input, init) => {
+    const answer = await inner(input, init);
+    if (input !== path || answer.status !== 200) return answer;
+    const { headers } = answer;
+    return new Response(JSON.stringify(change(await answer.json())), { status: 200, headers });
+  };
+
+afterEach(() => void vi.restoreAllMocks());
+
+describe("boot", () => {
+  it("boot reads the server and the languages", async () => {
+    const { app, fake, get } = setup("normal", { parallel: 16 });
+    expect(get()).toMatchObject({ boot: { kind: "loading" }, source: "auto", target: "en" });
+    await app.boot();
+    expect(fake.log.map((each) => each.path)).toEqual(["/bridge/info", "/languages"]);
+    expect(get()).toMatchObject({ boot: { kind: "ready" }, parallel: 16, notice: null });
+    expect(get().caps?.kind).toBe("bridge");
+    expect(get().languages).toHaveLength(5);
+  });
+
+  it("over HTTP/1.1 at most 5 requests are open", async () => {
+    const { app, get } = setup("normal", { parallel: 16 }, { protocol: "http/1.1" });
+    await app.boot();
+    expect(get().parallel).toBe(5);
+  });
+
+  it("a server without the plan gives its own limit", async () => {
+    const { app, fake, get } = setup("noPlan", { charLimit: 1234 });
+    await app.boot();
+    const paths = ["/bridge/info", "/frontend/settings", "/languages"];
+    expect(fake.log.map((each) => each.path)).toEqual(paths);
+    expect(get()).toMatchObject({ caps: { kind: "legacy", charLimit: 1234 }, parallel: 1 });
+  });
+
+  it("boot waits and tries again on 429", async () => {
+    const { app, states, get, pass } = setup("busy429");
+    const end = app.boot();
+    await pass();
+    expect(get().boot).toEqual({ kind: "busy" });
+    await pass(20_000);
+    await end;
+    expect(get().boot).toEqual({ kind: "ready" });
+    expect(states.some((state) => state.boot.kind === "down")).toBe(false);
+  });
+
+  it("boot says the cause when the server is down and keeps the text", async () => {
+    const { app, fake, get } = setup("down503");
+    app.setText(SHORT, "typed");
+    await app.boot();
+    expect(get().boot).toEqual({ kind: "down", cause: NO_ANSWER });
+    expect(app.text()).toBe(SHORT);
+    fake.set("normal");
+    await app.boot();
+    expect(get().boot).toEqual({ kind: "ready" });
+    expect(app.text()).toBe(SHORT);
+  });
+
+  it("two calls at one time are one boot", async () => {
+    const { app, fake } = setup();
+    await Promise.all([app.boot(), app.boot()]);
+    expect(fake.log).toHaveLength(2);
+  });
+
+  it("a text from before the boot gets its plan and its limit", async () => {
+    const { app, fake, get, pass } = setup();
+    app.setText(LONG, "pasted");
+    await app.translate();
+    expect(fake.log).toHaveLength(0);
+    await app.boot();
+    await pass();
+    expect(plansOf(fake)).toHaveLength(1);
+    expect(get()).toMatchObject({ view: "pieces", plan: { kind: "ready" }, run: null });
+
+    const small = setup("normal", { planBytes: 10 });
+    small.app.setText(SHORT, "typed");
+    await small.app.boot();
+    expect(small.get().notice).toContain("at most 10 bytes");
+  });
+
+  it("a 403 at boot asks for the key, and setKey starts the boot again", async () => {
+    let refuse = true;
+    const { app, get, pass } = setup("normal", undefined, {
+      wrap: (inner) => async (input, init) =>
+        refuse ? new Response("{}", { status: 403 }) : inner(input, init),
+    });
+    await app.boot();
+    expect(get()).toMatchObject({ boot: { kind: "down" }, keyNeeded: true });
+    refuse = false;
+    app.setKey("k", false);
+    await pass();
+    expect(get()).toMatchObject({ boot: { kind: "ready" }, keyNeeded: false });
+  });
+});
+
+describe("the way of a text", () => {
+  it("a short text is one request without a plan", async () => {
+    const { app, fake, get, pass, finish } = await ready();
+    const text = `${"x ".repeat(49)}yz`;
+    app.setText(text, "typed");
+    expect(get()).toMatchObject({ chars: 100, bytes: 100, plan: { kind: "none" } });
+    await app.translate();
+    await finish();
+    await pass(10_000);
+    expect(fake.log.map((each) => each.path)).toEqual(["/translate"]);
+    expect(sentTo(fake)).toEqual([{ q: text, source: "auto", target: "ru", format: "text" }]);
+    expect(get()).toMatchObject({ way: "short", view: "writing", run: { phase: "done" } });
+    expect(app.result()).toBe(text.toUpperCase());
+    expect(app.summary()).toBe(null);
+  });
+
+  it("a long text is planned 600 ms after typing and at once after a paste", async () => {
+    const { app, fake, get, pass } = await ready();
+    app.setText(LONG.slice(0, -1), "typed");
+    await pass(300);
+    app.setText(LONG, "typed");
+    await pass(599);
+    expect(fake.log).toHaveLength(0);
+    expect(get()).toMatchObject({ plan: { kind: "waiting" }, planPieces: null });
+    await pass(1);
+    expect(plansOf(fake)).toEqual([{ q: LONG, source: "auto", target: "ru", format: "text" }]);
+    expect(get()).toMatchObject({ view: "writing", plan: { kind: "ready" }, copiedChars: 46 });
+    expect(get().planPieces?.filter((each) => each.t)).toHaveLength(24);
+    expect(get().detected?.language).toBe("en");
+
+    app.setText(paragraphs(24, "Pasted"), "pasted");
+    expect(get()).toMatchObject({ planPieces: null, copiedChars: 0, detected: null });
+    await pass();
+    expect(plansOf(fake)).toHaveLength(2);
+    expect(get().view).toBe("pieces");
+    await pass(10_000);
+    expect(plansOf(fake)).toHaveLength(2);
+  });
+
+  it("the same text again is no change", async () => {
+    const { app, fake, get, pass, finish } = await ready();
+    app.setText(LONG, "typed");
+    app.setText(LONG, "pasted");
+    await pass();
+    expect(plansOf(fake)).toHaveLength(1);
+    expect(get().view).toBe("pieces");
+    await app.translate();
+    await finish();
+    app.setText(LONG, "typed");
+    expect(get().run?.phase).toBe("done");
+    expect(plansOf(fake)).toHaveLength(1);
+  });
+
+  it("the numbers of texts that stay come from the plan", async () => {
+    const { app, get, pass } = await ready("normal", {
+      keptAttributeTexts: 12,
+      keptScriptTexts: 2,
+    });
+    app.setText(LONG, "pasted");
+    await pass();
+    expect(get().kept).toEqual({ attributes: 12, scripts: 2 });
+    app.setText(SHORT, "typed");
+    expect(get()).toMatchObject({ kept: { attributes: 0, scripts: 0 }, view: "writing" });
+  });
+
+  it("one sent piece goes whole", async () => {
+    const { app, fake, get, finish } = await ready("normal", { pieceChars: 100_000 });
+    const text = "word ".repeat(1000).trim();
+    app.setText(`${text}s`, "typed");
+    await app.translate();
+    await finish();
+    expect(sentTo(fake)).toEqual([{ q: `${text}s`, source: "auto", target: "ru", format: "text" }]);
+    expect(get()).toMatchObject({ way: "whole", planPieces: null, copiedChars: 0 });
+  });
+
+  it("a whole text is not joined with the plan", async () => {
+    const { app, get, finish } = await ready("normal", { pieceChars: 100_000, echo: true });
+    const text = `  \n${"word ".repeat(1000)}\n\n`;
+    app.setText(text, "pasted");
+    await app.translate();
+    await finish();
+    expect(get().run?.pieces[0]?.out).toBe(text);
+    expect(app.result()).toBe(text);
+  });
+
+  it("a text above the request limit goes in pieces also with one sent piece", async () => {
+    const { app, fake, get, finish } = await ready("normal", { requestBytes: 5000 });
+    const breaks = "\n".repeat(30_000);
+    app.setText(SHORT + breaks, "pasted");
+    await app.translate();
+    await finish();
+    expect(sentTo(fake)).toEqual([
+      { q: SHORT, source: "en", target: "ru", format: "text", piece: true },
+    ]);
+    expect(get()).toMatchObject({ way: "pieces", copiedChars: 30_000 });
+    expect(app.result()).toBe(SHORT.toUpperCase() + breaks);
+  });
+
+  it("a text of whitespace only sends nothing", async () => {
+    const { app, fake, get, pass } = await ready("normal", { requestBytes: 5000 });
+    app.setText("\n".repeat(30_000), "pasted");
+    await pass(10_000);
+    await app.translate();
+    await pass(10_000);
+    expect(fake.log).toHaveLength(0);
+    expect(get()).toMatchObject({ run: null, plan: { kind: "none" }, chars: 30_000 });
+  });
+
+  it("pieces use the detected language", async () => {
+    const { app, fake, get, finish } = await ready();
+    app.setText(LONG, "pasted");
+    await app.translate();
+    expect(get()).toMatchObject({ view: "pieces", way: "pieces", run: { phase: "running" } });
+    await finish();
+    expect(sentTo(fake)).toHaveLength(24);
+    expect(sentTo(fake).every((each) => each.source === "en" && each.piece)).toBe(true);
+    expect(app.result()).toBe(fakeTranslate(LONG));
+
+    const same = await ready();
+    same.app.setTarget("en");
+    same.app.setText(LONG, "pasted");
+    await same.app.translate();
+    await same.finish();
+    expect(sentTo(same.fake).every((each) => each.source === "auto")).toBe(true);
+  });
+
+  it("a server without the plan", async () => {
+    const { app, fake, get, pass, finish } = await ready("noPlan");
+    app.setText("word ".repeat(900), "pasted");
+    await app.translate();
+    await finish();
+    expect(fake.log.map((each) => each.path)).toEqual(["/translate"]);
+    expect(get()).toMatchObject({ way: "legacy", run: { phase: "done" } });
+
+    app.setText("word ".repeat(1001), "pasted");
+    await app.translate();
+    await pass(10_000);
+    expect(get().notice).toBe("This text has 5,005 bytes. This server takes at most 5,000 bytes.");
+    expect(fake.log).toHaveLength(1);
+  });
+
+  // MUTATION: the check is "sentence" for a legacy server -> observed red
+  it("unchanged text is not a success", async () => {
+    const { app, get, finish } = await ready("unchanged");
+    for (const text of [SHORT, "Samsung Galaxy"]) {
+      app.setText(text, "typed");
+      await app.translate();
+      await finish();
+      expect(app.summary()).toBe("1 piece is not translated.");
+      expect(get().run?.pieces[0]).toMatchObject({ status: "mark", message: UNCHANGED });
+    }
+  });
+
+  // MUTATION: the check is "any" for each server -> observed red
+  it("with the plan, only an unchanged sentence is a mark", async () => {
+    const { app, finish } = await ready("normal", { echo: true });
+    app.setText("Samsung Galaxy", "typed");
+    await app.translate();
+    await finish();
+    expect(app.summary()).toBe(null);
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    expect(app.summary()).toBe("1 piece is not translated.");
+  });
+
+  it("broken UTF-16 is replaced before the plan and the same text is cut", async () => {
+    const { app, fake, finish } = await ready();
+    app.setText(`a\uD83D${LONG}`, "pasted");
+    await app.translate();
+    await finish();
+    expect(app.text()).toBe(`a�${LONG}`);
+    expect(plansOf(fake).every((each) => each.q === `a�${LONG}`)).toBe(true);
+    expect(sentTo(fake)[0]?.q.startsWith("a�Paragraph 1 ")).toBe(true);
+    expect(sentTo(fake).every((each) => app.text().includes(each.q))).toBe(true);
+  });
+});
+
+describe("a plan that cannot be used", () => {
+  // MUTATION: the run starts with the text in one request after a plan error -> observed red
+  it("the plan error is shown and nothing runs", async () => {
+    const { app, fake, get, pass } = await ready("normal", undefined, {
+      wrap: changed("/translate_plan", (body) => {
+        const plan = body as Plan;
+        return { ...plan, pieces: plan.pieces.slice(0, -1) };
+      }),
+    });
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await pass(10_000);
+    expect(get()).toMatchObject({ notice: NO_FIT, run: null, planPieces: null });
+    expect(sentTo(fake)).toHaveLength(0);
+  });
+
+  it("a plan error can be tried again", async () => {
+    const { app, fake, get, pass, finish } = await ready();
+    fake.set("down503");
+    app.setText(LONG, "typed");
+    const end = app.translate();
+    await pass(10_000);
+    await end;
+    expect(plansOf(fake)).toHaveLength(3);
+    expect(get()).toMatchObject({ plan: { kind: "error" }, notice: NO_ANSWER, run: null });
+    fake.set("normal");
+    await app.translate();
+    expect(get().notice).toBe(null);
+    await finish();
+    expect(having24(get())).toBe(24);
+  });
+
+  // MUTATION: `translate` uses the plan without a look at the newer change -> observed red
+  it("a change at the moment of the plan forgets the translate", async () => {
+    const { app, fake, get, pass } = await ready();
+    app.setText(LONG, "typed");
+    const other = paragraphs(24, "Other");
+    const stop = app.store.subscribe(() => {
+      if (get().plan.kind !== "ready") return;
+      stop();
+      app.setText(other, "pasted");
+    });
+    await app.translate();
+    await pass(10_000);
+    expect(app.text()).toBe(other);
+    expect(get()).toMatchObject({ run: null, plan: { kind: "ready" } });
+    expect(sentTo(fake)).toHaveLength(0);
+  });
+
+  it("cancel ends the wait for a plan", async () => {
+    const { app, fake, get, pass } = await ready();
+    fake.set("busy429");
+    app.setText(LONG, "pasted");
+    const end = app.translate();
+    await pass();
+    expect(get().plan.kind).toBe("busy");
+    app.cancel();
+    await pass(10_000);
+    await end;
+    expect(get()).toMatchObject({ run: null, plan: { kind: "ready" } });
+    expect(sentTo(fake)).toHaveLength(0);
+  });
+});
+
+const having24 = (state: AppState) => (state.run ? counts(state.run).translated : 0);
+
+describe("one run at a time", () => {
+  it("translate two times starts one run", async () => {
+    const { app, fake, finish } = await ready();
+    app.setText(LONG, "typed");
+    await Promise.all([app.translate(), app.translate()]);
+    await app.translate();
+    await finish();
+    expect(plansOf(fake)).toHaveLength(1);
+    expect(sentTo(fake)).toHaveLength(24);
+  });
+
+  it("a change during a run cancels and saves it", async () => {
+    const changes: ((app: ReturnType<typeof createController>) => void)[] = [
+      (app) => app.setText(paragraphs(24, "New"), "typed"),
+      (app) => app.setSource("et"),
+      (app) => app.setTarget("et"),
+      (app) => app.setFormat("html"),
+      (app) => app.openFile("b.txt", utf8(SHORT)),
+      (app) => app.newTranslation(),
+    ];
+    for (const change of changes) {
+      const { app, fake, backend, get, pass, having } = await ready("normal", { hold: true });
+      app.setText(LONG, "pasted");
+      await app.translate();
+      await pass();
+      fake.release(11);
+      await pass();
+      expect(having("ok")).toHaveLength(11);
+      change(app);
+      expect(get()).toMatchObject({ run: null, way: null, planPieces: null, entryId: null });
+      await pass();
+      expect([...backend.rows.values()]).toMatchObject([
+        { translated: 11, total: 24, source: "auto", target: "ru", format: "text", fileName: null },
+      ]);
+      expect(get().history).toHaveLength(1);
+      expect(backend.rows.get("id-1")?.run?.input.text).toBe(LONG);
+    }
+  });
+
+  it("a run without a finished piece is not saved", async () => {
+    const { app, backend, get, pass } = await ready("normal", { hold: true });
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await pass();
+    app.setTarget("et");
+    await pass();
+    expect(backend.rows.size).toBe(0);
+    expect(get()).toMatchObject({ run: null, plan: { kind: "ready" } });
+    expect(get().planPieces).toHaveLength(47);
+  });
+
+  // MUTATION: a change does not cancel the run -> observed red
+  it("a late answer of the old run does not reach the new state", async () => {
+    // This fetch does not look at the signal, so each answer of the old run comes.
+    const { app, fake, get, pass } = await ready(
+      "normal",
+      { hold: true },
+      { wrap: (inner) => (input, init) => inner(input, { ...init, signal: undefined }) },
+    );
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await pass();
+    expect(sentTo(fake)).toHaveLength(8);
+    const other = paragraphs(24, "Other");
+    app.setText(other, "pasted");
+    fake.release();
+    await pass(10_000);
+    expect(get()).toMatchObject({ run: null, plan: { kind: "ready" }, entryId: null });
+    expect(sentTo(fake)).toHaveLength(8);
+    expect(app.result()).toBe("");
+  });
+
+  it("the same language or format again is no change", async () => {
+    const { app, get, finish } = await ready();
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    app.setSource("auto");
+    app.setTarget("ru");
+    app.setFormat("text");
+    expect(get().run?.phase).toBe("done");
+  });
+
+  it("cancel, continue, retry and again go to the runner", async () => {
+    const { app, fake, get, pass, finish, having } = await ready("normal", { hold: true });
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await pass();
+    fake.release(11);
+    await pass();
+    app.cancel();
+    expect(get().run?.phase).toBe("stopped");
+    expect(app.summary()).toBe("13 pieces are not translated.");
+    app.resume();
+    fake.release();
+    await finish();
+    expect(having("ok")).toHaveLength(24);
+
+    fake.log.length = 0;
+    app.again(2);
+    await finish();
+    expect(sentTo(fake)).toMatchObject([{ no_cache: true }]);
+    expect(sentTo(fake)[0]?.q).toContain("Paragraph 3 ");
+    app.retry(4);
+    await finish();
+    expect(sentTo(fake)).toHaveLength(2);
+    expect(sentTo(fake)[1]?.no_cache).toBe(undefined);
+    app.select(4);
+    expect(get().selected).toBe(4);
+  });
+});
+
+describe("the recent translations", () => {
+  it("the entry is saved at done and updated after a retry", async () => {
+    const { app, fake, backend, get, finish } = await ready("fallbackMark");
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await finish();
+    expect(app.summary()).toBe("2 pieces are not translated.");
+    expect(app.resultName()).toBe("translation.ru.incomplete-22-of-24.txt");
+    expect([...backend.rows.values()]).toMatchObject([
+      { id: "id-1", translated: 22, total: 24, model: "fake-model", chars: LONG.length, eol: null },
+    ]);
+    expect(get().entryId).toBe("id-1");
+    fake.set("normal");
+    app.retryAll();
+    await finish();
+    expect([...backend.rows.values()]).toMatchObject([{ id: "id-1", translated: 24 }]);
+    expect(get().history).toMatchObject([{ id: "id-1", translated: 24 }]);
+    expect(app.summary()).toBe(null);
+
+    // A new run of the same text is another entry.
+    await app.translate();
+    await finish();
+    expect([...backend.rows.keys()]).toEqual(["id-1", "id-2"]);
+  });
+
+  it("an entry opens with retry and continue", async () => {
+    const first = await ready("normal", { hold: true });
+    first.app.setText(LONG, "pasted");
+    await first.app.translate();
+    await first.pass();
+    first.fake.release(11);
+    await first.pass();
+    first.app.cancel();
+    await first.pass();
+
+    const { backend } = first;
+    const before = backend.rows.get("id-1");
+    const { app, fake, get, pass, finish, having } = await ready("normal", undefined, { backend });
+    app.setText(SHORT, "typed");
+    app.setTarget("et");
+    app.openEntry("id-1");
+    expect(app.text()).toBe(LONG);
+    expect(get()).toMatchObject({
+      source: "auto",
+      target: "ru",
+      format: "text",
+      view: "pieces",
+      way: "pieces",
+      file: null,
+      chars: LONG.length,
+      copiedChars: 46,
+      entryId: "id-1",
+      run: { phase: "stopped" },
+    });
+    expect(having("ok")).toHaveLength(11);
+    // To open an entry is not a change of it.
+    await pass(10_000);
+    expect(backend.rows.get("id-1")).toEqual(before);
+    expect(plansOf(fake)).toHaveLength(0);
+
+    app.resume();
+    await finish();
+    expect(having("ok")).toHaveLength(24);
+    expect([...backend.rows.values()]).toMatchObject([{ id: "id-1", translated: 24 }]);
+    expect(app.result()).toBe(LONG.toUpperCase());
+  });
+
+  // MUTATION: an opened entry has the line ends LF -> observed red
+  it("an opened entry joins with its own plan", async () => {
+    // The answers have LF only, so the line ends of the file must come from the join.
+    const wrap = changed("/translate", (body) => ({
+      ...body,
+      translatedText: String(body.translatedText).replaceAll("\r\n", "\n"),
+    }));
+    const source = LONG.replaceAll(". It", ".\r\nIt").replaceAll("\n\n", "\r\n\r\n");
+    const first = await ready("normal", { pieceChars: 400 }, { wrap });
+    first.app.openFile("a.txt", new Uint8Array([0xef, 0xbb, 0xbf, ...utf8(source)]));
+    await first.app.translate();
+    await first.finish();
+    const result = first.app.result();
+    const bytes = first.app.resultBytes();
+    expect(result).toBe(source.toUpperCase());
+    expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+
+    const { backend } = first;
+    const { app, fake, get, pass } = await ready("normal", { pieceChars: 250 }, { backend, wrap });
+    app.openEntry("id-1");
+    await pass(60_000);
+    expect(app.result()).toBe(result);
+    expect(app.resultBytes()).toEqual(bytes);
+    expect(app.resultName()).toBe("a.ru.txt");
+    expect(get().file).toEqual({
+      name: "a.txt",
+      kind: "txt",
+      bytes: utf8(source).length,
+      encoding: "utf-8",
+      hadBom: true,
+      declared: null,
+      eol: "crlf",
+    });
+    expect(fake.log).toHaveLength(0);
+  });
+
+  // MUTATION: openEntry does not clear the plan of the older text -> observed red
+  // MUTATION: a ready plan changes `planPieces` while a run is open -> observed red
+  it("a translate of an opened entry asks for its own plan and is a new entry", async () => {
+    const first = await ready("fallbackMark");
+    first.app.setText(LONG, "pasted");
+    await first.app.translate();
+    await first.finish();
+
+    const { backend } = first;
+    const more = { backend, newId: () => "new" };
+    const { app, fake, states, get, pass, finish } = await ready(
+      "normal",
+      { pieceChars: 99 },
+      more,
+    );
+    app.setText(paragraphs(24, "Other"), "pasted");
+    await pass();
+    app.openEntry("id-1");
+    const old = get().planPieces;
+    expect(old).toHaveLength(47);
+    states.length = 0;
+    await app.translate();
+    await finish();
+    expect(plansOf(fake).map((each) => each.q.slice(0, 5))).toEqual(["Other", "Parag"]);
+    const before = states.filter((state) => state.entryId === "id-1");
+    expect(before.some((state) => state.plan.kind === "ready")).toBe(true);
+    expect(before.every((state) => state.planPieces === old)).toBe(true);
+    expect(get().planPieces?.length).toBeGreaterThan(47);
+    expect(app.result()).toBe(LONG.toUpperCase());
+    expect([...backend.rows.values()].map((each) => [each.id, each.translated])).toEqual([
+      ["id-1", 22],
+      ["new", get().run?.pieces.length],
+    ]);
+  });
+
+  it("the entry of the run of now does not go back to its older state", async () => {
+    const { app, fake, get, pass, having } = await ready("normal", { hold: true });
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await pass();
+    fake.release(3);
+    await pass();
+    app.cancel();
+    await pass();
+    app.resume();
+    fake.release(5);
+    await pass();
+    app.openEntry("id-1");
+    expect(get().run?.phase).toBe("running");
+    expect(having("ok")).toHaveLength(8);
+  });
+
+  it("a too large translation keeps its title and figures", async () => {
+    const backend = memoryBackend({ failPut: (e) => e.run !== null });
+    const { app, get, finish } = await ready("normal", undefined, { backend });
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    const large = "This translation is too large to keep. Only its title and figures are kept.";
+    expect(get().toast).toBe(large);
+    app.dismissToast();
+    expect(get().toast).toBe(null);
+
+    app.setText("Another text", "typed");
+    app.openEntry("id-1");
+    const slim = "Only the title and the figures of this translation were kept.";
+    expect(get()).toMatchObject({ toast: slim, run: null, entryId: null });
+    expect(app.text()).toBe("Another text");
+  });
+
+  it("clear deletes all, and says when the browser refused", async () => {
+    for (const failClear of [false, true]) {
+      const backend = memoryBackend({ failClear });
+      const { app, get, finish } = await ready("normal", undefined, { backend });
+      app.setText(SHORT, "typed");
+      await app.translate();
+      await finish();
+      await app.clearHistory();
+      expect(get().history).toHaveLength(failClear ? 1 : 0);
+      const refused = "The recent translations could not be deleted.";
+      expect(get().toast).toBe(failClear ? refused : null);
+    }
+  });
+
+  it("the switch stops new entries", async () => {
+    const { app, backend, get, finish } = await ready();
+    expect(get()).toMatchObject({ keep: true, historyAvailable: true });
+    app.setKeep(false);
+    expect(get().keep).toBe(false);
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    expect(backend.rows.size).toBe(0);
+  });
+
+  it("no storage", async () => {
+    const { app, get, finish } = await ready("normal", undefined, { kv: null, backend: null });
+    expect(get()).toMatchObject({ historyAvailable: false, history: [] });
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await finish();
+    expect(app.result()).toBe(LONG.toUpperCase());
+    expect(get()).toMatchObject({ toast: null, history: [] });
+    app.setKey("k", true);
+    expect(get().keySaved).toBe(false);
+  });
+
+  it("a store that throws is no storage", async () => {
+    const refuse = () => {
+      throw new Error("refused");
+    };
+    const kv: Kv = { getItem: refuse, setItem: refuse, removeItem: refuse };
+    const { app, get, finish } = await ready("key403", { key: "k" }, { kv });
+    app.setKey("k", true);
+    expect(get()).toMatchObject({ keySaved: false, target: "ru" });
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    expect(app.summary()).toBe(null);
+  });
+});
+
+describe("the key", () => {
+  it("403 asks for the key and the run goes on with it", async () => {
+    const { app, fake, kv, get, pass, finish } = await ready("key403", { key: "k" });
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await pass();
+    expect(get()).toMatchObject({ run: { phase: "need-key" }, keyNeeded: true });
+    app.setKey("wrong", true);
+    expect(get()).toMatchObject({ keyNeeded: false, keySaved: true });
+    await pass();
+    expect(get()).toMatchObject({ run: { phase: "need-key" }, keyNeeded: true });
+    app.setKey("k", false);
+    await finish();
+    expect(get()).toMatchObject({ run: { phase: "done" }, keyNeeded: false, keySaved: false });
+    expect(kv.rows.has(KEY)).toBe(false);
+    expect(sentTo(fake).map((each) => each.api_key)).toEqual([undefined, "wrong", "k"]);
+    expect(get().history).toMatchObject([{ id: "id-1", translated: 1 }]);
+  });
+
+  // MUTATION: setKey asks only for the plan -> observed red
+  it("a key after a 403 on the plan", async () => {
+    const { app, fake, states, get, finish, pass } = await ready("key403", { key: "k" });
+    app.setText(LONG, "typed");
+    await app.translate();
+    expect(get()).toMatchObject({ keyNeeded: true, notice: null, run: null });
+    // The page opens its key window each time that `keyNeeded` becomes true.
+    states.length = 0;
+    await app.translate();
+    expect(states[0]?.keyNeeded).toBe(false);
+    expect(get()).toMatchObject({ keyNeeded: true, run: null });
+    expect(sentTo(fake)).toHaveLength(0);
+    app.setKey("k", false);
+    await pass();
+    await finish();
+    expect(get()).toMatchObject({ keyNeeded: false, run: { phase: "done" } });
+    expect(plansOf(fake)).toHaveLength(3);
+    expect(having24(get())).toBe(24);
+  });
+
+  it("a key after a change of the text asks for the plan only", async () => {
+    const { app, fake, get, pass } = await ready("key403", { key: "k" });
+    app.setText(LONG, "typed");
+    await app.translate();
+    app.setText(paragraphs(24, "Other"), "pasted");
+    await pass();
+    expect(get()).toMatchObject({ keyNeeded: true, plan: { kind: "error" } });
+    app.setKey("k", false);
+    await pass(10_000);
+    expect(get()).toMatchObject({ keyNeeded: false, plan: { kind: "ready" }, run: null });
+    expect(plansOf(fake).at(-1)?.q).toContain("Other 1 ");
+    expect(sentTo(fake)).toHaveLength(0);
+  });
+
+  it("a remembered key is used by the next page", async () => {
+    const { app, kv } = setup();
+    app.setKey("k", true);
+    expect(kv.rows.get(KEY)).toBe("k");
+    const next = await ready("key403", { key: "k" }, { kv });
+    expect(next.get().keySaved).toBe(true);
+    next.app.setText(SHORT, "typed");
+    await next.app.translate();
+    await next.finish();
+    expect(next.app.summary()).toBe(null);
+  });
+});
+
+describe("files", () => {
+  // MUTATION: the text of the file gets LF line ends -> observed red
+  it("the file keeps crlf to the download", async () => {
+    const { app, fake, get, finish } = await ready("normal", { echo: true, pieceChars: 5 });
+    const bytes = utf8("One.\r\n\r\nTwo.\r\n".repeat(300));
+    app.openFile("a.txt", bytes);
+    await app.translate();
+    await finish();
+    expect(sentTo(fake)).toHaveLength(600);
+    expect(app.resultBytes()).toEqual(bytes);
+    expect(app.resultName()).toBe("a.ru.txt");
+    expect(get().file).toMatchObject({ kind: "txt", bytes: bytes.length, eol: "crlf" });
+  });
+
+  it("an incomplete file has the number in its name", async () => {
+    const { app, get, pass, finish } = await ready("fallbackMark");
+    app.openFile("manual.html", utf8(HTML));
+    await pass();
+    expect(get()).toMatchObject({ format: "html", view: "pieces", file: { kind: "html" } });
+    await app.translate();
+    await finish();
+    expect(app.resultName()).toBe("manual.ru.incomplete-22-of-24.html");
+    expect(get().history).toMatchObject([{ title: "manual.html", fileName: "manual.html" }]);
+  });
+
+  it("a file above planBytes is refused with both numbers", async () => {
+    const { app, fake, get, pass } = await ready("normal", { planBytes: 10_000 });
+    app.setText(SHORT, "typed");
+    app.openFile("a.txt", utf8("x".repeat(12_000)));
+    await pass(10_000);
+    const refusal = "This text has 12,000 bytes. This server takes at most 10,000 bytes.";
+    expect(get()).toMatchObject({ notice: refusal, file: null });
+    expect(app.text()).toBe(SHORT);
+    expect(fake.log).toHaveLength(0);
+  });
+
+  it("an unknown type lists the known types", async () => {
+    const { app, get } = await ready();
+    app.setText(SHORT, "typed");
+    app.openFile("a.docx", utf8("x"));
+    const refusal = "This file type is not known. Known types: .txt, .html, .htm";
+    expect(get()).toMatchObject({ notice: refusal, file: null });
+    expect(app.text()).toBe(SHORT);
+  });
+
+  it("a file that is not UTF-8 asks for its encoding", async () => {
+    const { app, get } = await ready();
+    app.setText(SHORT, "typed");
+    const bytes = new Uint8Array([0xcc, 0xee, 0xf1, 0xf2, 0x0d, 0x0a, 0xd0, 0xe5, 0xea, 0xe0]);
+    app.openFile("a.txt", bytes);
+    expect(get().ask).toMatchObject({ name: "a.txt", first: "windows-1251" });
+    expect(get().ask?.preview).toBe("Мост\nРека");
+    app.cancelAsk();
+    expect(get()).toMatchObject({ ask: null, file: null });
+    app.chooseEncoding("windows-1251"); // No file waits any more.
+    expect(app.text()).toBe(SHORT);
+
+    app.openFile("a.txt", bytes);
+    app.chooseEncoding("windows-1251");
+    expect(app.text()).toBe("Мост\r\nРека");
+    expect(get()).toMatchObject({ ask: null, file: { encoding: "windows-1251", eol: "crlf" } });
+  });
+
+  it("an html file that declares another encoding starts its download with a mark", async () => {
+    const { app, get, finish } = await ready();
+    const head = '<meta charset="windows-1251"><p>One</p>';
+    app.openFile("a.htm", new Uint8Array([...utf8(head), 0xcc]));
+    expect(get().ask?.first).toBe("windows-1251");
+    app.chooseEncoding("windows-1251");
+    await app.translate();
+    await finish();
+    expect([...app.resultBytes().subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(app.result().startsWith('<meta charset="windows-1251">')).toBe(true);
+  });
+
+  it("an edit drops the file", async () => {
+    const toast = "The line ends of the file are not kept after an edit.";
+    for (const edit of ["button", "box"]) {
+      const { app, get, pass } = await ready();
+      app.openFile("a.txt", utf8(LONG));
+      await pass();
+      expect(get().view).toBe("pieces");
+      if (edit === "button") app.editText();
+      else app.setText(`${LONG}!`, "typed");
+      expect(get()).toMatchObject({ file: null, toast });
+      if (edit === "button") expect(get()).toMatchObject({ view: "writing", run: null });
+    }
+    const { app, get } = await ready();
+    app.editText();
+    expect(get().toast).toBe(null);
+  });
+});
+
+describe("the rest of the page", () => {
+  it("swap changes the languages", async () => {
+    const { app, kv, get, pass } = await ready();
+    app.swap();
+    expect(get()).toMatchObject({ source: "auto", target: "ru" });
+    app.setText(LONG, "pasted");
+    await pass();
+    app.swap();
+    expect(get()).toMatchObject({ source: "ru", target: "en" });
+    app.swap();
+    expect(get()).toMatchObject({ source: "en", target: "ru" });
+
+    const next = setup("normal", undefined, { kv });
+    expect(next.get()).toMatchObject({ source: "en", target: "ru" });
+    kv.rows.set(LANGS, "no json");
+    expect(setup("normal", undefined, { kv }).get()).toMatchObject({
+      source: "auto",
+      target: "en",
+    });
+  });
+
+  it("the estimate needs an earlier run", async () => {
+    const { app, fake, get, pass, finish } = await ready("normal", { hold: true });
+    app.setText(LONG, "pasted");
+    await pass();
+    expect(get()).toMatchObject({ plan: { kind: "ready" }, estimateMs: null });
+    await app.translate();
+    await pass(10_000);
+    fake.release();
+    await finish();
+    app.setText(paragraphs(24, "Other"), "pasted");
+    await pass();
+    const estimate = get().estimateMs ?? 0;
+    expect(estimate).toBeGreaterThan(9000);
+    expect(estimate).toBeLessThan(11_000);
+    app.setText(SHORT, "typed");
+    expect(get().estimateMs).toBe(null);
+  });
+
+  it("new translation empties the page", async () => {
+    const { app, get, pass, finish } = await ready();
+    app.openFile("a.txt", utf8(LONG));
+    await app.translate();
+    await finish();
+    app.select(3);
+    app.newTranslation();
+    await pass(10_000);
+    expect(app.text()).toBe("");
+    expect(app.result()).toBe("");
+    expect(get()).toMatchObject({
+      chars: 0,
+      bytes: 0,
+      file: null,
+      view: "writing",
+      selected: null,
+      plan: { kind: "none" },
+      target: "ru",
+    });
+  });
+
+  it("no user text in the console", async () => {
+    const methods = ["log", "info", "warn", "error", "debug", "trace"] as const;
+    const spies = methods.map((name) => vi.spyOn(console, name).mockImplementation(() => {}));
+    const { app, finish } = await ready("fallbackMark");
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await finish();
+    expect(app.summary()).toBe("2 pieces are not translated.");
+    expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
+
+  it("the samples are one short sentence and a long text", () => {
+    expect(SHORT_SAMPLE.length).toBeGreaterThan(20);
+    expect(SHORT_SAMPLE).not.toContain("\n");
+    expect(LONG_SAMPLE.length).toBeGreaterThanOrEqual(20_000);
+    expect(LONG_SAMPLE.length).toBeLessThanOrEqual(30_000);
+    const parts = LONG_SAMPLE.split("\n\n");
+    expect(new Set(parts).size).toBe(parts.length);
+  });
+});
