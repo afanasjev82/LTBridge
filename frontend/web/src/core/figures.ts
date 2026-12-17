@@ -158,6 +158,15 @@ export function fmtSpeed(perSecond: number): string {
   return tenths < 10 ? tenths.toFixed(1) : fmtNumber(perSecond);
 }
 
+/** The size of a file. 1 KB is 1,000 bytes. */
+export function fmtBytes(bytes: number): string {
+  if (bytes < 1000) return bytes === 1 ? "1 byte" : `${bytes} bytes`;
+  const kilo = Math.round(bytes / 1000);
+  if (kilo < 1000) return `${kilo} KB`;
+  const mega = bytes / 1e6;
+  return `${mega < 9.95 ? mega.toFixed(1) : fmtNumber(mega)} MB`;
+}
+
 export function fmtClock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;

@@ -33,6 +33,11 @@ const HTML = LONG.split("\n\n")
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
 
+type App = ReturnType<typeof createController>;
+/** Opens a file that the browser reads at once. */
+const openFile = (app: App, name: string, bytes: Uint8Array) =>
+  app.openFile(name, bytes.length, async () => bytes);
+
 function memoryBackend(opts: { failClear?: boolean; failPut?: (e: HistoryEntry) => boolean } = {}) {
   const rows = new Map<string, HistoryEntry>();
   const backend: HistoryBackend = {
@@ -503,12 +508,12 @@ describe("one run at a time", () => {
   });
 
   it("a change during a run cancels and saves it", async () => {
-    const changes: ((app: ReturnType<typeof createController>) => void)[] = [
+    const changes: ((app: App) => unknown)[] = [
       (app) => app.setText(paragraphs(24, "New"), "typed"),
       (app) => app.setSource("et"),
       (app) => app.setTarget("et"),
       (app) => app.setFormat("html"),
-      (app) => app.openFile("b.txt", utf8(SHORT)),
+      (app) => openFile(app, "b.txt", utf8(SHORT)),
       (app) => app.newTranslation(),
     ];
     for (const change of changes) {
@@ -519,7 +524,7 @@ describe("one run at a time", () => {
       fake.release(11);
       await pass();
       expect(having("ok")).toHaveLength(11);
-      change(app);
+      await change(app);
       expect(get()).toMatchObject({ run: null, way: null, planPieces: null, entryId: null });
       await pass();
       expect([...backend.rows.values()]).toMatchObject([
@@ -800,7 +805,7 @@ describe("the recent translations", () => {
     }));
     const source = LONG.replaceAll(". It", ".\r\nIt").replaceAll("\n\n", "\r\n\r\n");
     const first = await ready("normal", { pieceChars: 400 }, { wrap });
-    first.app.openFile("a.txt", new Uint8Array([0xef, 0xbb, 0xbf, ...utf8(source)]));
+    await openFile(first.app, "a.txt", new Uint8Array([0xef, 0xbb, 0xbf, ...utf8(source)]));
     await first.app.translate();
     await first.finish();
     const result = first.app.result();
@@ -1039,7 +1044,7 @@ describe("the recent translations", () => {
 
     it("keeps the file of the text", async () => {
       const { app, get } = await withEntry();
-      app.openFile("a.txt", utf8("One line.\r\nOne more line."));
+      await openFile(app, "a.txt", utf8("One line.\r\nOne more line."));
       await app.openEntry("id-1");
       expect(get().file).toBe(null);
       await app.openEntry("id-2");
@@ -1416,7 +1421,7 @@ describe("the key", () => {
     await first.app.translate();
     await first.finish();
     const { backend } = first;
-    const changes: ((app: ReturnType<typeof createController>) => void)[] = [
+    const changes: ((app: App) => void)[] = [
       (app) => app.setText(`${SHORT}!`, "typed"),
       (app) => app.setTarget("et"),
       (app) => app.newTranslation(),
@@ -1460,7 +1465,7 @@ describe("files", () => {
   it("the file keeps crlf to the download", async () => {
     const { app, fake, get, finish } = await ready("normal", { echo: true, pieceChars: 5 });
     const bytes = utf8("One.\r\n\r\nTwo.\r\n".repeat(300));
-    app.openFile("a.txt", bytes);
+    await openFile(app, "a.txt", bytes);
     await app.translate();
     await finish();
     expect(sentTo(fake)).toHaveLength(600);
@@ -1471,7 +1476,7 @@ describe("files", () => {
 
   it("an incomplete file has the number in its name", async () => {
     const { app, get, pass, finish } = await ready("fallbackMark");
-    app.openFile("manual.html", utf8(HTML));
+    await openFile(app, "manual.html", utf8(HTML));
     await pass();
     expect(get()).toMatchObject({ format: "html", view: "pieces", file: { kind: "html" } });
     await app.translate();
@@ -1483,7 +1488,7 @@ describe("files", () => {
   it("a file above planBytes is refused with both numbers", async () => {
     const { app, fake, get, pass } = await ready("normal", { planBytes: 10_000 });
     app.setText(SHORT, "typed");
-    app.openFile("a.txt", utf8("x".repeat(12_000)));
+    await openFile(app, "a.txt", utf8("x".repeat(12_000)));
     await pass(10_000);
     const refusal = "This text has 12,000 bytes. This server takes at most 10,000 bytes.";
     expect(get()).toMatchObject({ notice: refusal, file: null });
@@ -1494,7 +1499,7 @@ describe("files", () => {
   it("an unknown type lists the known types", async () => {
     const { app, get } = await ready();
     app.setText(SHORT, "typed");
-    app.openFile("a.docx", utf8("x"));
+    await openFile(app, "a.docx", utf8("x"));
     const refusal = "This file type is not known. Known types: .txt, .html, .htm";
     expect(get()).toMatchObject({ notice: refusal, file: null });
     expect(app.text()).toBe(SHORT);
@@ -1507,7 +1512,7 @@ describe("files", () => {
     app.setText(LONG, "pasted");
     await pass();
     expect(messageOf(get())).toBe("The server needs a key");
-    app.openFile("a.docx", utf8("x"));
+    await openFile(app, "a.docx", utf8("x"));
     expect(messageOf(get())).toBe("This file type is not known. Known types: .txt, .html, .htm");
     await app.translate();
     expect(messageOf(get())).toBe("The server needs a key");
@@ -1517,16 +1522,17 @@ describe("files", () => {
     const { app, get } = await ready();
     app.setText(SHORT, "typed");
     const bytes = new Uint8Array([0xcc, 0xee, 0xf1, 0xf2, 0x0d, 0x0a, 0xd0, 0xe5, 0xea, 0xe0]);
-    app.openFile("a.txt", bytes);
-    expect(get().ask).toMatchObject({ name: "a.txt", first: "windows-1251" });
+    await openFile(app, "a.txt", bytes);
+    expect(get().ask).toMatchObject({ name: "a.txt", encoding: "windows-1251" });
+    expect(get().ask?.choices[0]).toBe("windows-1251");
     expect(get().ask?.preview).toBe("Мост\nРека");
     app.cancelAsk();
     expect(get()).toMatchObject({ ask: null, file: null });
-    app.chooseEncoding("windows-1251"); // No file waits any more.
+    await app.chooseEncoding("windows-1251"); // No file waits any more.
     expect(app.text()).toBe(SHORT);
 
-    app.openFile("a.txt", bytes);
-    app.chooseEncoding("windows-1251");
+    await openFile(app, "a.txt", bytes);
+    await app.chooseEncoding("windows-1251");
     expect(app.text()).toBe("Мост\r\nРека");
     expect(get()).toMatchObject({ ask: null, file: { encoding: "windows-1251", eol: "crlf" } });
   });
@@ -1538,7 +1544,7 @@ describe("files", () => {
     await first.app.translate();
     await first.finish();
     const { backend } = first;
-    const changes: [string, (app: ReturnType<typeof createController>) => unknown][] = [
+    const changes: [string, (app: App) => unknown][] = [
       ["One more text", (app) => app.setText("One more text", "typed")],
       ["", (app) => app.newTranslation()],
       ["Another text", (app) => app.openEntry("id-1")],
@@ -1548,13 +1554,13 @@ describe("files", () => {
         const more = { backend, newId: () => "new" };
         const { app, get, pass } = await ready("normal", undefined, more);
         app.setText(before, "typed");
-        app.openFile("a.txt", new Uint8Array([0xcc, 0xee, 0xf1, 0xf2]));
+        await openFile(app, "a.txt", new Uint8Array([0xcc, 0xee, 0xf1, 0xf2]));
         expect(get().ask?.name).toBe("a.txt");
         await change(app);
         expect(get().ask).toBe(null);
         await pass();
         const { run } = get();
-        app.chooseEncoding("windows-1251");
+        await app.chooseEncoding("windows-1251");
         expect(app.text()).toBe(after);
         expect(get()).toMatchObject({ ask: null, file: null });
         expect(get().run).toBe(run);
@@ -1562,12 +1568,147 @@ describe("files", () => {
     }
   });
 
+  const KEPT = "The text that was on the page is now in Recent.";
+  const NOT_OPENED =
+    "Nothing was opened: the text on the page is not kept and would be lost. Delete it first.";
+  const CYRILLIC = new Uint8Array([0xcc, 0xee, 0xf1, 0xf2]);
+
+  // MUTATION: the new choice changes only the preview -> observed red
+  it("the preview and the number of bad characters follow the chosen encoding", async () => {
+    const { app, get } = await ready();
+    await openFile(app, "a.txt", new Uint8Array([0xcc, 0x98, 0x98]));
+    expect(get().ask).toMatchObject({ encoding: "windows-1251", preview: "М\u0098\u0098", bad: 2 });
+    app.tryEncoding("koi8-r");
+    expect(get().ask).toMatchObject({ encoding: "koi8-r", preview: "л≤≤", bad: 0 });
+    expect(get().ask?.choices[0]).toBe("windows-1251");
+    expect(app.text()).toBe("");
+    app.cancelAsk();
+    app.tryEncoding("windows-1251");
+    expect(get().ask).toBe(null);
+  });
+
+  // MUTATION: openText does not keep the text -> observed red
+  it("a typed text is kept when a file opens, also after the question", async () => {
+    const files: [Uint8Array, string][] = [
+      [utf8("One line."), "One line."],
+      [CYRILLIC, "Мост"],
+    ];
+    for (const [bytes, after] of files) {
+      const { app, backend, get } = await ready();
+      app.setText(SHORT, "typed");
+      let opened = await openFile(app, "a.txt", bytes);
+      if (get().ask) {
+        expect(opened).toBe(false);
+        expect(backend.rows.size).toBe(0); // "Cancel" must leave the page as it was.
+        opened = await app.chooseEncoding("windows-1251");
+      }
+      expect(opened).toBe(true);
+      expect(app.text()).toBe(after);
+      expect(get()).toMatchObject({ toast: KEPT, entryId: null, file: { name: "a.txt" } });
+      expect([...backend.rows.values()]).toMatchObject([
+        { translated: 0, fileName: null, run: { input: { text: SHORT } } },
+      ]);
+    }
+  });
+
+  // MUTATION: a file opens also when the text is not kept -> observed red
+  it("a file does not open while the text cannot be kept", async () => {
+    for (const bytes of [utf8("One line."), CYRILLIC]) {
+      const { app, get } = await ready("normal", undefined, { backend: null });
+      app.setText(SHORT, "typed");
+      let opened = await openFile(app, "a.txt", bytes);
+      if (get().ask) opened = await app.chooseEncoding("windows-1251");
+      expect(opened).toBe(false);
+      expect(app.text()).toBe(SHORT);
+      expect(get()).toMatchObject({ toast: NOT_OPENED, file: null, ask: null });
+
+      // Without a text nothing can be lost.
+      app.setText("", "typed");
+      opened = await openFile(app, "a.txt", bytes);
+      if (get().ask) opened = await app.chooseEncoding("windows-1251");
+      expect(opened).toBe(true);
+    }
+  });
+
+  // MUTATION: a refused text is kept first -> observed red
+  it("a refused file leaves a run as it is", async () => {
+    const { app, fake, backend, get, pass } = await ready("normal", {
+      hold: true,
+      planBytes: 10_000,
+    });
+    app.setText(LONG, "pasted");
+    await app.translate();
+    fake.release(3);
+    await pass();
+    const { run } = get();
+    for (const [name, size] of [
+      ["a.docx", 1],
+      ["a.txt", 12_000],
+      ["a.txt", 900_000],
+    ] as const) {
+      expect(await openFile(app, name, utf8("x".repeat(size)))).toBe(false);
+      expect(get().notice).not.toBe(null);
+      expect(get().run).toBe(run);
+    }
+    expect(run?.phase).toBe("running");
+    expect(backend.rows.size).toBe(0);
+  });
+
+  // MUTATION: the bytes of the file count, not those of the text -> observed red
+  it("the limit is for the text, not for the bytes of the file", async () => {
+    const { app, get } = await ready("normal", { planBytes: 10_000 });
+    const text = "x".repeat(9000);
+    const utf16 = new Uint8Array([0xff, 0xfe, ...utf8(text.replaceAll("x", "x\0"))]);
+    expect(await openFile(app, "a.txt", utf16)).toBe(true);
+    expect(get()).toMatchObject({ bytes: 9000, notice: null, file: { bytes: 18_002 } });
+
+    // 6,000 Cyrillic letters have 12,000 bytes in UTF-8.
+    await openFile(app, "b.txt", new Uint8Array(6000).fill(0xcc));
+    expect(await app.chooseEncoding("windows-1251")).toBe(false);
+    const refusal = "This text has 12,000 bytes. This server takes at most 10,000 bytes.";
+    expect(get()).toMatchObject({ ask: null, notice: refusal, file: { name: "a.txt" } });
+    expect(app.text()).toBe(text);
+  });
+
+  // MUTATION: the size is not looked at before the read -> observed red
+  it("a file that is much too large is not read", async () => {
+    const { app, get } = await ready("normal", { planBytes: 10_000 });
+    const read = vi.fn(async () => utf8("x"));
+    expect(await app.openFile("a.txt", 3_000_000_000, read)).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+    expect(get().notice).toContain("3,000,000,000 bytes");
+  });
+
+  // MUTATION: a failed read is not caught -> observed red
+  it("a file that the browser cannot read says so", async () => {
+    const { app, get } = await ready();
+    app.setText(SHORT, "typed");
+    const opened = await app.openFile("a.txt", 5, () => Promise.reject(new Error("gone")));
+    expect(opened).toBe(false);
+    expect(get().notice).toBe("The browser could not read this file.");
+    expect(app.text()).toBe(SHORT);
+  });
+
+  // MUTATION: the read of an older file goes on -> observed red
+  it("the last file wins, also when an older one is read later", async () => {
+    const { app, get } = await ready();
+    const slow = Promise.withResolvers<Uint8Array>();
+    const first = app.openFile("a.txt", 3, () => slow.promise);
+    // A refused file is no new file.
+    await openFile(app, "a.docx", utf8("x"));
+    expect(await openFile(app, "b.txt", utf8("Two"))).toBe(true);
+    slow.resolve(utf8("One"));
+    expect(await first).toBe(false);
+    expect(app.text()).toBe("Two");
+    expect(get().file?.name).toBe("b.txt");
+  });
+
   it("an html file that declares another encoding starts its download with a mark", async () => {
     const { app, get, finish } = await ready();
     const head = '<meta charset="windows-1251"><p>One</p>';
-    app.openFile("a.htm", new Uint8Array([...utf8(head), 0xcc]));
-    expect(get().ask?.first).toBe("windows-1251");
-    app.chooseEncoding("windows-1251");
+    await openFile(app, "a.htm", new Uint8Array([...utf8(head), 0xcc]));
+    expect(get().ask?.encoding).toBe("windows-1251");
+    await app.chooseEncoding("windows-1251");
     await app.translate();
     await finish();
     expect([...app.resultBytes().subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
@@ -1580,7 +1721,7 @@ describe("files", () => {
     const { app, get, pass, finish } = await ready();
     const source = LONG.replaceAll("\n", "\r\n");
     const bytes = new Uint8Array([0xef, 0xbb, 0xbf, ...utf8(source)]);
-    app.openFile("a.txt", bytes);
+    await openFile(app, "a.txt", bytes);
     await pass();
     expect(get().view).toBe("pieces");
     const { file, planPieces } = get();
@@ -1699,7 +1840,7 @@ describe("the rest of the page", () => {
 
   it("new translation empties the page", async () => {
     const { app, get, pass, finish } = await ready();
-    app.openFile("a.txt", utf8(LONG));
+    await openFile(app, "a.txt", utf8(LONG));
     await app.translate();
     await finish();
     app.select(3);

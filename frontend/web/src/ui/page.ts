@@ -42,6 +42,35 @@ function toTextBox(act: () => void): void {
 
 export const editText = ({ controller }: Page) => toTextBox(controller.editText);
 
+/** The text box gets the text of a file that opened, and the focus when nothing else has it. */
+async function showFile({ draft }: Page, opened: Promise<boolean>): Promise<void> {
+  if (!(await opened)) return;
+  draft.show();
+  const box = document.querySelector("textarea");
+  if (box && document.activeElement === document.body) {
+    box.setSelectionRange(0, 0);
+    box.focus();
+  }
+}
+
+/** Opens a file that the user chose or dropped. */
+export function openFile(page: Page, file: File): Promise<void> {
+  const { controller, draft } = page;
+  draft.flush();
+  const read = async () => {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    // The text of now is kept first, so the controller must have all of it.
+    draft.flush();
+    return bytes;
+  };
+  return showFile(page, controller.openFile(file.name, file.size, read));
+}
+
+export function chooseEncoding(page: Page, encoding: string): Promise<void> {
+  page.draft.flush();
+  return showFile(page, page.controller.chooseEncoding(encoding));
+}
+
 export const newTranslation = ({ controller, draft }: Page) =>
   toTextBox(() => draft.replace(controller.newTranslation));
 

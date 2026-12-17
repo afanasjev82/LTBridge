@@ -3,6 +3,7 @@ import {
   estimateMs,
   figures,
   fmtAbout,
+  fmtBytes,
   fmtClock,
   fmtNumber,
   fmtSpeed,
@@ -305,6 +306,21 @@ describe("formats", () => {
     [1234.5, "1,235"],
   ])("a speed is never 0: %d -> %s", (speed, shown) => {
     expect(fmtSpeed(speed)).toBe(shown);
+  });
+
+  // MUTATION: 1 KB is 1,024 bytes -> observed red
+  it.each([
+    [0, "0 bytes"],
+    [1, "1 byte"],
+    [999, "999 bytes"],
+    [1000, "1 KB"],
+    [151_400, "151 KB"],
+    [999_499, "999 KB"],
+    [999_500, "1.0 MB"],
+    [4_960_000, "5.0 MB"],
+    [12_300_000, "12 MB"],
+  ])("a file of %d bytes is %s", (bytes, shown) => {
+    expect(fmtBytes(bytes)).toBe(shown);
   });
 
   // MUTATION: the least time is 0 s -> observed red

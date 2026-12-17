@@ -3,6 +3,7 @@
 import { type ApiError, backoffMs, createApi, type FetchLike, type Result } from "../core/api";
 import { estimateMs, figures, type Kv, saveSpeed } from "../core/figures";
 import {
+  badCharacters,
   declaredEncoding,
   decodeAs,
   downloadBom,
@@ -68,7 +69,15 @@ export type FileInfo = {
   eol: Eol;
 };
 
-export type Ask = { name: string; first: string; choices: string[]; preview: string };
+/** The question for the encoding. `preview` and `bad` are those of `encoding`, the choice of now. */
+export type Ask = {
+  name: string;
+  choices: string[];
+  encoding: string;
+  preview: string;
+  /** How many characters do not fit. */
+  bad: number;
+};
 
 export type AppState = {
   boot: Boot;
@@ -126,6 +135,7 @@ const NOT_DELETED = "The recent translations could not be deleted.";
 const TEXT_KEPT = "The text that was on the page is now in Recent.";
 const NOT_OPENED =
   "Nothing was opened: the text on the page is not kept and would be lost. Delete it first.";
+const NOT_READ = "The browser could not read this file.";
 const FILE_DROPPED = "The line ends of the file are not kept after an edit.";
 
 /**
@@ -179,6 +189,12 @@ const shownOf = (plan: Plan) => ({
 
 const bomOf = (file: FileInfo | null): boolean =>
   file !== null && downloadBom(file.kind, file.hadBom, file.declared);
+
+const lookOf = (bytes: Uint8Array, encoding: string) => ({
+  encoding,
+  preview: previewLines(bytes, encoding),
+  bad: badCharacters(decodeAs(bytes, encoding)),
+});
 
 const declaredBy = (kind: FileKind, bytes: Uint8Array) =>
   kind === "html" ? declaredEncoding(bytes) : null;
@@ -248,8 +264,16 @@ export function createController(deps: Deps): {
   boot(): Promise<void>;
   text(): string;
   setText(text: string, how: "typed" | "pasted"): void;
-  openFile(name: string, bytes: Uint8Array): void;
-  chooseEncoding(encoding: string): void;
+  /**
+   * Puts the text of a file in the place of the text of now, which is kept first as in `openEntry`.
+   * The last file wins. True = the page has the text of the file. When the bytes are not UTF-8 the
+   * page asks for the encoding first, and a file that is refused changes nothing.
+   */
+  openFile(name: string, size: number, read: () => Promise<Uint8Array>): Promise<boolean>;
+  /** Shows the file that waits in another encoding. */
+  tryEncoding(encoding: string): void;
+  /** Opens the file that waits. True = the page has its text. */
+  chooseEncoding(encoding: string): Promise<boolean>;
   cancelAsk(): void;
   setSource(code: string): void;
   setTarget(code: string): void;
@@ -321,6 +345,8 @@ export function createController(deps: Deps): {
   let opensPieces = false;
   /** The file that waits for its encoding. */
   let asked: { name: string; kind: FileKind; bytes: Uint8Array } | null = null;
+  /** The file that the user gave last. An older one can be read later. */
+  let lastFile: object | null = null;
   /**
    * A `translate` that waits for its plan, or for the key that the plan needs. Each change of the
    * text, a language or the format drops it, so a run never starts with the plan of an older text.
@@ -328,8 +354,11 @@ export function createController(deps: Deps): {
   let wish: { waitsFor: "plan" | "key" } | null = null;
   /** What `onRun` sets together with a new run. A run that was only opened is not saved again. */
   let arriving: { patch: Partial<AppState>; opened: boolean } | null = null;
-  /** The entry that waits until the text of now is kept. Each change of the page drops it. */
-  let opening: { id: string } | null = null;
+  /**
+   * The entry, or the file with the id null, that waits until the text of now is kept. Each change
+   * of the page drops it.
+   */
+  let opening: { id: string | null } | null = null;
   let booting: Promise<void> | null = null;
   /** The work on the history, one job after the other. */
   let jobs: Promise<void> = Promise.resolve();
@@ -442,6 +471,22 @@ export function createController(deps: Deps): {
     return isKept();
   }
 
+  /**
+   * Keeps the text of now, so that an entry or a file can take its place. Gives what the page says
+   * then. Null = nothing opens: the text is not kept, or the user did something else in between.
+   */
+  async function makeRoom(id: string | null): Promise<Partial<AppState> | null> {
+    const mine = { id };
+    opening = mine;
+    const kept = await keepText();
+    if (opening !== mine) return null;
+    if (!kept) {
+      store.set({ toast: NOT_OPENED });
+      return null;
+    }
+    return isSaved() ? { toast: TEXT_KEPT } : {};
+  }
+
   // The plan
 
   function onPlan(plan: PlannerState): void {
@@ -530,11 +575,26 @@ export function createController(deps: Deps): {
     change({ source, target });
   }
 
-  function openText(bytes: Uint8Array, decoded: string, info: Omit<FileInfo, "bytes" | "eol">) {
+  async function openText(
+    bytes: Uint8Array,
+    decoded: string,
+    info: Omit<FileInfo, "bytes" | "eol">,
+  ): Promise<boolean> {
+    const next = wellFormed(decoded);
+    const { caps } = store.get();
+    // The bytes of the file are another number when it is not UTF-8.
+    const refusal = caps && sizeRefusal(utf8Bytes(next), caps);
+    if (refusal !== null) {
+      store.set({ notice: refusal });
+      return false;
+    }
+    const toast = isKept() ? {} : await makeRoom(null);
+    if (toast === null) return false;
+
     opensPieces = true;
     const file = { ...info, bytes: bytes.length, eol: detectEol(decoded) };
-    const patch = { file, format: formatOf(file.kind), ask: forgetAsked() };
-    change(patch, "now", wellFormed(decoded));
+    change({ ...toast, file, format: formatOf(file.kind), ask: forgetAsked() }, "now", next);
+    return true;
   }
 
   /** After an edit the line ends of the text are those of the text box. */
@@ -722,12 +782,26 @@ export function createController(deps: Deps): {
       }
     },
 
-    openFile(name, bytes) {
-      forgetAsked();
+    async openFile(name, size, read) {
       const { caps } = store.get();
       const kind = kindOf(name);
-      const refusal = kind === null ? typeRefusal(name) : caps && sizeRefusal(bytes.length, caps);
-      if (kind === null || refusal !== null) return store.set({ ask: null, notice: refusal });
+      // In UTF-16 a letter can have two bytes and only one in UTF-8, so the text can be half as large.
+      const tooLarge = caps && sizeRefusal(size / 2, caps) && sizeRefusal(size, caps);
+      const refusal = kind === null ? typeRefusal(name) : tooLarge;
+      if (kind === null || refusal !== null) {
+        store.set({ notice: refusal });
+        return false;
+      }
+
+      const mine = {};
+      lastFile = mine;
+      const bytes = await read().catch(() => null);
+      if (lastFile !== mine) return false;
+      if (bytes === null) {
+        store.set({ notice: NOT_READ });
+        return false;
+      }
+      opening = null; // What waits is older than this file.
 
       const found = sniff(bytes, kind);
       if (found.kind === "text") {
@@ -737,15 +811,22 @@ export function createController(deps: Deps): {
       }
       asked = { name, kind, bytes };
       const { first, choices } = found;
-      store.set({ ask: { name, first, choices, preview: previewLines(bytes, first) } });
+      store.set({ ask: { name, choices, ...lookOf(bytes, first) } });
+      return false;
     },
 
-    chooseEncoding(encoding) {
-      if (asked === null) return;
+    tryEncoding(encoding) {
+      const { ask } = store.get();
+      if (asked && ask) store.set({ ask: { ...ask, ...lookOf(asked.bytes, encoding) } });
+    },
+
+    async chooseEncoding(encoding) {
+      if (asked === null) return false;
       const { name, kind, bytes } = asked;
+      store.set({ ask: forgetAsked() });
       const declared = declaredBy(kind, bytes);
       const decoded = decodeAs(bytes, encoding);
-      openText(bytes, decoded, { name, kind, encoding, hadBom: false, declared });
+      return openText(bytes, decoded, { name, kind, encoding, hadBom: false, declared });
     },
 
     cancelAsk: () => store.set({ ask: forgetAsked() }),
@@ -792,16 +873,8 @@ export function createController(deps: Deps): {
       }
       if (entry.run === null) return store.set({ toast: ONLY_FIGURES });
 
-      const mine = { id };
-      opening = mine;
-      const mustKeep = !isKept();
-      if (mustKeep) {
-        const kept = await keepText();
-        // The user changed the text, or chose another entry.
-        if (opening !== mine) return;
-        if (!kept) return store.set({ toast: NOT_OPENED });
-      }
-      const toast = mustKeep && isSaved() ? { toast: TEXT_KEPT } : {};
+      const toast = isKept() ? {} : await makeRoom(id);
+      if (toast === null) return;
       unkept.delete(id); // From now on the page has the state of the row.
 
       const { source, target, format } = entry;

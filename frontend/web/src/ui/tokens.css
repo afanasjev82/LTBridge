@@ -424,6 +424,25 @@
     flex: none;
     accent-color: var(--acc);
   }
+  /* The file that the text came from */
+  .file {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    padding: 18px 22px 6px calc(clamp(0px, 3vw, 34px) + 22px);
+  }
+  .file i {
+    flex: none;
+    width: 52px;
+    height: 64px;
+    display: grid;
+    place-items: end center;
+    padding-bottom: 7px;
+    border-radius: 5px 16px 5px 5px;
+    background: var(--acc);
+    color: var(--on);
+    font: 600 14px var(--ui);
+  }
   .write {
     flex: 1 0 auto;
     display: grid;
@@ -653,6 +672,26 @@
     border: 1px solid var(--line);
     border-radius: var(--r);
     box-shadow: 0 12px 36px -8px #0006;
+  }
+  .field {
+    height: 42px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--card);
+    font-size: 16px;
+  }
+  /* The first lines of the file. Only a part of a long line shows. */
+  .preview {
+    max-height: 10.5em;
+    overflow: hidden;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--side);
+    font: 16px / 1.5 var(--read);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .toast {
     position: absolute;

@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import { Banner, Kept } from "./Banner";
 import { Bridge } from "./Bridge";
+import { EncodingDialog } from "./EncodingDialog";
+import { FileCard } from "./FileCard";
 import { Footer } from "./Footer";
 import { Header } from "./Header";
 import { LanguageBar } from "./LanguageBar";
 import { CardWindow, Panel } from "./Panel";
 import { Pieces } from "./Pieces";
-import { go, type Page, type Place, useApp, usePage } from "./page";
+import { go, openFile, type Page, type Place, useApp, usePage } from "./page";
 import { TopLine } from "./TopLine";
 import { Writing } from "./Writing";
 
@@ -20,8 +22,9 @@ const isS = ({ key, code }: KeyboardEvent) =>
   key.toLowerCase() === "s" || (code === "KeyS" && !/^[a-z]$/i.test(key));
 
 function onKey(page: Page, event: KeyboardEvent): void {
-  if (event.isComposing) return;
   const { controller } = page;
+  // The question for the encoding closes itself at Esc. The page under it waits.
+  if (event.isComposing || controller.store.get().ask !== null) return;
   const ctrl = event.ctrlKey || event.metaKey;
   if (event.key === "Escape") {
     // An open window closes itself. The run goes on.
@@ -49,6 +52,33 @@ function Toast() {
   return <div role="status">{toast !== null && <p className="toast">{toast}</p>}</div>;
 }
 
+/** A drag that has a file in it. A text that the user drags goes to the text box as before. */
+const hasFile = (event: DragEvent) => event.dataTransfer?.types.includes("Files") ?? false;
+
+/** A file can drop anywhere on the page. The browser would open it in the place of the page. */
+function useDrop(page: Page): void {
+  useEffect(() => {
+    const over = (event: DragEvent) => {
+      if (!hasFile(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    };
+    const drop = (event: DragEvent) => {
+      if (!hasFile(event)) return;
+      event.preventDefault();
+      // With more than one file, the first one opens.
+      const file = event.dataTransfer?.files[0];
+      if (file) void openFile(page, file);
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("drop", drop);
+    };
+  }, [page]);
+}
+
 /** The browser asks before it closes the page: a closed page loses the run. */
 function useAskBeforeLeaving(): void {
   const running = useApp((state) => state.run?.phase === "running");
@@ -64,6 +94,7 @@ export function App() {
   const page = usePage();
   const view = useApp((state) => state.view);
   useAskBeforeLeaving();
+  useDrop(page);
   // On a small screen the panel lies over the text, so it starts closed.
   const [panelOpen, setPanelOpen] = useState(isWide);
   const [pickedAt, setPickedAt] = useState<Place | null>(null);
@@ -87,6 +118,7 @@ export function App() {
       <Bridge onPick={setPickedAt} />
       <div className="body">
         <main className="main">
+          <FileCard />
           <Banner />
           <Kept />
           {view === "pieces" ? <Pieces onPick={setPickedAt} /> : <Writing />}
@@ -96,6 +128,7 @@ export function App() {
         <Toast />
       </div>
       <Footer />
+      <EncodingDialog />
     </div>
   );
 }

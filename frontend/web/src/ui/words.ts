@@ -26,6 +26,10 @@ export function reasonOf({ why, message, status }: Piece): string {
   return why === "too-long" ? "Not translated, too long" : (message ?? STATE[status]);
 }
 
+/** `UTF-8` and `UTF-16LE` in capitals, the other names as the browser knows them. */
+export const encodingName = (label: string): string =>
+  /^utf-/i.test(label) ? label.toUpperCase() : label;
+
 const browserNames = new Intl.DisplayNames("en", { type: "language" });
 
 /** The name that the server gives. Before the server has answered: the name that the browser knows. */
