@@ -1,0 +1,137 @@
+// The built page with a fake LTBridge server behind it. Each test also proves that the page obeys
+// its content security policy, has no error in the console and talks to no other server.
+import { test as base, expect, type Page, type Request } from "@playwright/test";
+import { createFake, type FakeOptions, type Scenario } from "../fake/fake";
+
+export { expect };
+
+export type Fake = ReturnType<typeof createFake>;
+
+const API_PATHS = [
+  "/bridge/info",
+  "/translate_plan",
+  "/translate",
+  "/languages",
+  "/frontend/settings",
+];
+
+/** The browser writes this for each 4xx, 5xx or cut answer. The scenarios plan such answers. */
+const PLANNED = "Failed to load resource:";
+
+// MUTATION: an <img> from another server in App.tsx -> observed red in each test that opens the page
+async function watch(page: Page, origin: string): Promise<string[]> {
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
+  page.on("console", (message) => {
+    if (message.type() !== "error" || message.text().startsWith(PLANNED)) return;
+    problems.push(`console error: ${message.text()}`);
+  });
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    // The origin of a blob: URL is the origin of the page that made it.
+    if (url.origin !== origin) problems.push(`request to another origin: ${request.url()}`);
+  });
+  await page.exposeFunction("reportViolation", (what: string) => {
+    problems.push(`policy violation: ${what}`);
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      const report = Reflect.get(window, "reportViolation") as (what: string) => void;
+      report(`${event.violatedDirective} ${event.blockedURI}`);
+    });
+  });
+  return problems;
+}
+
+async function install(page: Page, fake: Fake, options: FakeOptions): Promise<void> {
+  const { http } = options;
+  if (http) {
+    await page.addInitScript((protocol) => {
+      Object.defineProperty(PerformanceResourceTiming.prototype, "nextHopProtocol", {
+        get: () => protocol,
+      });
+    }, http);
+  }
+
+  // The fake must know when the page closes a connection.
+  const open = new Map<Request, AbortController>();
+  page.on("requestfailed", (request) => open.get(request)?.abort());
+
+  await page.route(
+    (url) => API_PATHS.includes(url.pathname),
+    async (route, request) => {
+      const closed = new AbortController();
+      open.set(request, closed);
+      const url = new URL(request.url());
+      const answer = await fake.handle(
+        {
+          method: request.method(),
+          path: url.pathname,
+          search: url.search,
+          headers: request.headers(),
+          body: request.postData() ?? "",
+        },
+        closed.signal,
+      );
+      open.delete(request);
+      try {
+        if ("cut" in answer) await route.abort();
+        else await route.fulfill(answer);
+      } catch {
+        // The page closed this connection, or the test is at its end.
+      }
+    },
+  );
+}
+
+type Fixtures = {
+  /** Puts a fake server behind the page. Call it before `openPage`. */
+  fake(scenario: Scenario | Scenario[], options?: FakeOptions): Promise<Fake>;
+};
+
+export const test = base.extend<Fixtures>({
+  page: async ({ page, baseURL }, use) => {
+    const problems = await watch(page, new URL(baseURL ?? "").origin);
+    await use(page);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    expect(problems).toEqual([]);
+  },
+
+  fake: async ({ page }, use) => {
+    await use(async (scenario, options = {}) => {
+      const fake = createFake(scenario, options);
+      await install(page, fake, options);
+      return fake;
+    });
+  },
+});
+
+/** Opens the page and waits until it knows its server, or says why not. */
+export async function openPage(page: Page): Promise<void> {
+  await page.goto("/");
+  const ready = page.getByRole("button", { name: /^Active model: (?!not known yet)/ });
+  await expect(ready.or(page.getByTestId("topline")).first()).toBeVisible();
+}
+
+const SENTENCES = [
+  "The keeper walks along the deck and looks at each joint.",
+  "A dry drain does not prove that the wall behind it is dry.",
+  "Two lamps on the east side were replaced before the evening.",
+  "The wind was calm, so the crew could finish the paint work.",
+];
+
+/**
+ * A text with this number of pieces for a fake with the normal `pieceChars` of 400: one paragraph
+ * for each piece, each different, with different lengths. Below 20 pieces the text can be so short
+ * that the page sends it whole.
+ */
+export function longText(pieces: number): string {
+  const paragraphs = Array.from({ length: pieces }, (_, i) => {
+    const sentences = Array.from(
+      { length: 3 + (i % 3) },
+      (_, k) => SENTENCES[(i + k) % SENTENCES.length],
+    );
+    return `Entry ${i + 1} of the log. ${sentences.join(" ")}`;
+  });
+  return paragraphs.join("\n\n");
+}

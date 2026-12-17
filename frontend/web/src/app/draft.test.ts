@@ -1,0 +1,99 @@
+import { beforeEach, expect, test, vi } from "vitest";
+import { createDraft } from "./draft";
+
+function setup() {
+  let text = "";
+  const given: [string, string][] = [];
+  const controller = {
+    text: () => text,
+    setText(next: string, how: "typed" | "pasted") {
+      text = next;
+      given.push([next, how]);
+    },
+  };
+  const box = {
+    value: "",
+    get textLength() {
+      return this.value.length;
+    },
+  };
+  const draft = createDraft(controller);
+  const type = (value: string) => {
+    box.value = value;
+    draft.typed();
+  };
+  return { box, controller, draft, given, type, waiting: () => draft.store.get().waiting };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+test("typing gives the text at most one time in 150 ms, and the last value always", () => {
+  const { box, draft, given, type, waiting } = setup();
+  draft.attach(box);
+  type("a");
+  vi.advanceTimersByTime(100);
+  type("ab");
+  expect(given).toEqual([]);
+  expect(waiting()).toBe(2);
+  vi.advanceTimersByTime(50);
+  expect(given).toEqual([["ab", "typed"]]);
+  expect(waiting()).toBeNull();
+  type("abc");
+  vi.advanceTimersByTime(150);
+  expect(given).toEqual([
+    ["ab", "typed"],
+    ["abc", "typed"],
+  ]);
+});
+
+test("a paste gives the text at once", () => {
+  const { box, draft, given, type } = setup();
+  draft.attach(box);
+  type("a");
+  box.value = "a long text";
+  draft.pasted();
+  expect(given).toEqual([["a long text", "pasted"]]);
+  vi.advanceTimersByTime(1000);
+  expect(given).toHaveLength(1);
+});
+
+test("flush gives a waiting value one time, and nothing when none waits", () => {
+  const { box, draft, given, type } = setup();
+  draft.attach(box);
+  draft.flush();
+  expect(given).toEqual([]);
+  type("last");
+  draft.flush();
+  vi.advanceTimersByTime(1000);
+  expect(given).toEqual([["last", "typed"]]);
+});
+
+test("another text drops the waiting value and shows in the box", () => {
+  const { box, controller, draft, given, type, waiting } = setup();
+  draft.attach(box);
+  type("not wanted");
+  draft.replace(() => controller.setText("a sample", "pasted"));
+  expect(box.value).toBe("a sample");
+  expect(waiting()).toBeNull();
+  vi.advanceTimersByTime(1000);
+  expect(given).toEqual([["a sample", "pasted"]]);
+
+  // "New translation" when the controller did not get the text yet: its text does not change.
+  type("");
+  draft.flush();
+  type("not wanted");
+  draft.replace(() => controller.setText("", "typed"));
+  expect(box.value).toBe("");
+});
+
+test("a new box shows the text, and a box that goes away gives its last value", () => {
+  const { box, controller, draft, given, type } = setup();
+  controller.setText("from before", "pasted");
+  const detach = draft.attach(box);
+  expect(box.value).toBe("from before");
+  type("the last word");
+  detach();
+  expect(given.at(-1)).toEqual(["the last word", "typed"]);
+});

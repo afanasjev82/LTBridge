@@ -1,2 +1,550 @@
 @import "tailwindcss" source(none);
 @source "./";
+
+/* The theme is on <html>. The script in the head sets it before the first paint. */
+:root {
+  --ui: "Golos Text Variable", system-ui, sans-serif;
+  --read: "Literata Variable", Georgia, serif;
+  --r: 4px;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #fff;
+  --card: #fff;
+  --ink: #231b19;
+  --soft: #6d615d;
+  --line: #e3dcd9;
+  --acc: #c0362c;
+  --on: #fff;
+  --cache: #e08a80;
+  --wait: #d9d2cf;
+  --warn: #946200;
+  --warnbg: #fdf0cf;
+  --bad: #231b19;
+  --badbg: #ece7e5;
+  --sel: #faeeec;
+  --side: #f8f4f2;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1f1715;
+  --card: #1f1715;
+  --ink: #f4ebe8;
+  --soft: #b3a39e;
+  --line: #3d302d;
+  --acc: #f06a5c;
+  --on: #1f1715;
+  --cache: #8f4139;
+  --wait: #4a3c38;
+  --warn: #f2c14e;
+  --warnbg: #3d3013;
+  --bad: #fff;
+  --badbg: #463733;
+  --sel: #3a2622;
+  --side: #2a201d;
+}
+
+@theme inline {
+  --color-soft: var(--soft);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 16px / 1.5 var(--ui);
+  }
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 3px solid var(--acc);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* The page has the height of the window. Only the text and the panel scroll. */
+  .page {
+    --gap: clamp(14px, 4vw, 56px);
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .ic {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 0 14px;
+    border-radius: calc(var(--r) * 0.7);
+    white-space: nowrap;
+    font-size: 15px;
+  }
+  .btn:hover {
+    background: var(--sel);
+  }
+  .btn:disabled {
+    background: none;
+    color: var(--soft);
+    opacity: 0.6;
+  }
+  .btn.pri {
+    min-height: 44px;
+    padding: 0 20px;
+    background: var(--acc);
+    color: var(--on);
+    font-weight: 600;
+  }
+  .btn.pri:hover {
+    background: var(--acc);
+    filter: brightness(1.08);
+  }
+  .btn.pri:disabled {
+    background: var(--wait);
+    color: var(--soft);
+    opacity: 1;
+    filter: none;
+  }
+  .btn.out {
+    border: 1px solid var(--line);
+  }
+  .btn.sq {
+    width: 40px;
+    padding: 0;
+  }
+
+  /* The header */
+  .top {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px var(--gap);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font: 600 21px var(--read);
+  }
+  .switch {
+    display: inline-flex;
+    border: 1px solid var(--line);
+    border-radius: calc(var(--r) * 0.7);
+  }
+  .switch button {
+    padding: 8px 12px;
+    font-size: 14px;
+    color: var(--soft);
+  }
+  .switch button[aria-pressed="true"] {
+    background: var(--sel);
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  /* What the page waits for, or why it cannot go on */
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    padding: 10px var(--gap);
+    background: var(--warnbg);
+    font-size: 15px;
+  }
+
+  /* The languages */
+  .cross {
+    flex: none;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 6px;
+    padding: 2px var(--gap);
+  }
+  .btn.lang {
+    justify-self: start;
+    min-height: 52px;
+    padding: 6px 0;
+    font: 500 clamp(22px, 3.4vw, 36px) / 1.1 var(--read);
+    text-align: start;
+    white-space: normal;
+  }
+  .btn.lang:hover {
+    background: none;
+    color: var(--acc);
+  }
+  .lang small {
+    font: 400 14px var(--ui);
+    color: var(--soft);
+  }
+
+  /* The colour of each state */
+  [data-st] {
+    --c: var(--wait);
+  }
+  [data-st="ok"] {
+    --c: var(--acc);
+  }
+  [data-st="cache"] {
+    --c: var(--cache);
+  }
+  [data-st="mark"] {
+    --c: var(--warn);
+  }
+  [data-st="fail"] {
+    --c: var(--bad);
+  }
+
+  /* The bridge */
+  .span {
+    position: relative;
+    flex: none;
+    height: 124px;
+    border-bottom: 1px solid var(--line);
+  }
+  .span svg {
+    position: absolute;
+    top: 0;
+    left: var(--gap);
+    width: calc(100% - 2 * var(--gap));
+    height: 118px;
+    overflow: visible;
+  }
+  .cable {
+    fill: none;
+    stroke: var(--acc);
+    stroke-width: 3.5;
+  }
+  .tower {
+    fill: var(--acc);
+  }
+  .hang {
+    stroke: var(--c);
+    stroke-width: 2;
+  }
+  .hang[data-st="run"] {
+    stroke: var(--acc);
+    stroke-dasharray: 3 4;
+  }
+  .deck {
+    position: absolute;
+    top: 88px;
+    left: var(--gap);
+    right: var(--gap);
+    height: 16px;
+    display: flex;
+    gap: 2px;
+  }
+  [data-seg] {
+    position: relative;
+    min-width: 0;
+    height: 100%;
+    overflow: hidden;
+    background: var(--c);
+  }
+  [data-seg][data-st="run"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: var(--p, 30%);
+    background: var(--acc);
+    opacity: 0.55;
+    transition: width 0.25s linear;
+  }
+
+  /* The text and the panel */
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    position: relative;
+  }
+  .main {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .side {
+    flex: none;
+    width: 312px;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    padding: 16px 18px;
+    background: var(--side);
+    border-left: 1px solid var(--line);
+  }
+  .side section {
+    display: grid;
+    gap: 12px;
+  }
+  .side h2 {
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .write {
+    flex: 1 0 auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 6px clamp(0px, 3vw, 34px);
+  }
+  .pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 260px;
+  }
+  .pane textarea {
+    flex: 1;
+    width: 100%;
+    padding: 20px 22px;
+    resize: none;
+    outline-offset: -3px;
+    font: 19px / 1.55 var(--read);
+  }
+  .pane textarea::placeholder {
+    color: var(--soft);
+    opacity: 1;
+  }
+  .short {
+    padding: 18px 22px;
+    font: 21px / 1.5 var(--read);
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+  }
+  .note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    padding: 0 22px 18px;
+    font: 500 14px / 1.4 var(--ui);
+    color: var(--c);
+  }
+  .note:first-child {
+    padding-top: 18px;
+  }
+  .note button {
+    min-height: 32px;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .sk {
+    display: block;
+    height: 11px;
+    margin: 9px 0;
+    border-radius: 6px;
+    background: var(--wait);
+    opacity: 0.55;
+  }
+  .sk:nth-of-type(2) {
+    width: 92%;
+  }
+  .sk:nth-of-type(3) {
+    width: 64%;
+  }
+  [data-st="run"] .sk {
+    animation: breathe 1.3s ease-in-out infinite alternate;
+  }
+
+  /* The footer */
+  .foot {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    padding: 10px var(--gap);
+    border-top: 1px solid var(--line);
+  }
+  .fig {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px clamp(18px, 2.6vw, 40px);
+  }
+  .fig dt {
+    font-size: 14px;
+    line-height: 1.3;
+    color: var(--soft);
+  }
+  .fig dd {
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .fig dd span {
+    font-size: 14px;
+    font-weight: 400;
+    color: var(--soft);
+  }
+
+  /* The windows. They are outside .page. */
+  .pop {
+    width: 290px;
+    max-width: var(--available-width);
+    max-height: min(380px, var(--available-height));
+    overflow: auto;
+    padding: 10px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    box-shadow: 0 12px 36px -8px #0006;
+    font-size: 15px;
+  }
+  .pop input {
+    width: 100%;
+    height: 42px;
+    margin-bottom: 6px;
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    outline-offset: -2px;
+    font-size: 16px;
+  }
+  .option {
+    padding: 9px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .option:hover,
+  .option.active {
+    background: var(--sel);
+  }
+  .option[aria-selected="true"] {
+    font-weight: 600;
+  }
+  .kv {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 6px 16px;
+    margin: 4px 6px;
+  }
+  .kv dt {
+    color: var(--soft);
+  }
+  .kv dd {
+    text-align: right;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+  .dialog {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    translate: -50% -50%;
+    z-index: 30;
+    width: min(560px, 100% - 24px);
+    max-height: calc(100% - 24px);
+    overflow: auto;
+    display: grid;
+    gap: 12px;
+    padding: 20px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    box-shadow: 0 12px 36px -8px #0006;
+  }
+  .toast {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    translate: -50% 0;
+    z-index: 30;
+    width: max-content;
+    max-width: 90%;
+    padding: 10px 18px;
+    border-radius: 8px;
+    background: var(--ink);
+    color: var(--bg);
+    font-size: 15px;
+  }
+
+  @media (max-width: 900px) {
+    .side {
+      position: absolute;
+      inset: 0 0 0 auto;
+      width: min(340px, 92%);
+      z-index: 6;
+      box-shadow: -14px 0 40px -14px #0007;
+    }
+  }
+  @media (max-width: 760px) {
+    /* One row from 360 px on */
+    .top {
+      gap: 2px;
+    }
+    .brand {
+      gap: 6px;
+      font-size: 19px;
+    }
+    .switch button {
+      padding-inline: 7px;
+    }
+    .top .sq {
+      width: 36px;
+    }
+    .write {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .pane {
+      min-height: 200px;
+    }
+    .fig {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 12px;
+    }
+    .fig dd {
+      white-space: normal;
+    }
+    .foot .btn {
+      flex: 1;
+    }
+  }
+}
+
+@keyframes breathe {
+  to {
+    opacity: 0.2;
+  }
+}
+
+/* Outside of the layers, so it wins over each rule above. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none;
+    transition: none;
+  }
+}

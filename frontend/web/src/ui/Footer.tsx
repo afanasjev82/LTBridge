@@ -1,0 +1,150 @@
+import { type ReactNode, useEffect, useState } from "react";
+import { useStore } from "../app/store";
+import { browserTimers } from "../app/timers";
+import { figures, fmtClock, fmtNumber } from "../core/figures";
+import { sizeRefusal } from "../core/route";
+import { counts } from "../core/runner";
+import { copy, download, go, useApp, usePage } from "./page";
+import { Icon } from "./parts/icons";
+
+const TICK_MS = 250;
+const SHORT_TIME_MS = 10_000;
+
+/** The time of now, again and again while `running`. */
+function useNow(running: boolean): number {
+  const [, setTicks] = useState(0);
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => setTicks((ticks) => ticks + 1), TICK_MS);
+    return () => clearInterval(timer);
+  }, [running]);
+  return browserTimers.now();
+}
+
+function fmtTime(ms: number): string {
+  if (ms < 100) return "under 0.1 s";
+  return ms < SHORT_TIME_MS ? `${(ms / 1000).toFixed(1)} s` : fmtClock(ms);
+}
+
+function Figure({ name, id, children }: { name: string; id: string; children: ReactNode }) {
+  return (
+    <div>
+      <dt>{name}</dt>
+      <dd data-testid={`figure-${id}`}>{children}</dd>
+    </div>
+  );
+}
+
+function FigureList() {
+  const { draft } = usePage();
+  const waiting = useStore(draft.store, (state) => state.waiting);
+  const chars = useApp((state) => state.chars);
+  const run = useApp((state) => state.run);
+  const copied = useApp((state) => state.copiedChars);
+  const running = run?.phase === "running";
+  const now = useNow(running);
+
+  const all = run && figures(run, copied, now);
+  const { charsDone, timeMs, tokensIn, tokensOut, speed } = all ?? {};
+  // Before a run there is nothing to report. The page never shows a 0 for that.
+  const absent = run === null ? "not measured" : running ? "measuring" : "not reported";
+  return (
+    <dl className="fig">
+      <Figure name="Characters" id="chars">
+        {all && charsDone != null ? (
+          <>
+            {fmtNumber(charsDone)} <span>of {fmtNumber(all.charsTotal)}</span>
+          </>
+        ) : (
+          fmtNumber(waiting ?? chars)
+        )}
+      </Figure>
+      <Figure name="Time" id="time">
+        {timeMs != null ? fmtTime(timeMs) : absent}
+      </Figure>
+      <Figure name="Tokens" id="tokens">
+        {tokensIn != null && tokensOut != null ? (
+          <>
+            {fmtNumber(tokensIn)} <span>in</span> {fmtNumber(tokensOut)} <span>out</span>
+          </>
+        ) : (
+          absent
+        )}
+      </Figure>
+      <Figure name="Speed" id="speed">
+        {speed != null ? (
+          <>
+            {fmtNumber(speed)} <span>per second</span>
+          </>
+        ) : (
+          absent
+        )}
+      </Figure>
+    </dl>
+  );
+}
+
+function GoButton() {
+  const page = usePage();
+  const { controller, draft } = page;
+  const waiting = useStore(draft.store, (state) => state.waiting);
+  const caps = useApp((state) => state.caps);
+  const bytes = useApp((state) => state.bytes);
+  const run = useApp((state) => state.run);
+
+  if (run?.phase === "running") {
+    return (
+      <button type="button" className="btn pri" data-testid="go" onClick={controller.cancel}>
+        Cancel
+      </button>
+    );
+  }
+  // While the user types, only the length is known. The page reads the text a moment later.
+  const empty = waiting === null ? controller.text().trim() === "" : waiting === 0;
+  const refused = caps === null || (waiting === null && sizeRefusal(bytes, caps) !== null);
+  return (
+    <button
+      type="button"
+      className="btn pri"
+      data-testid="go"
+      disabled={empty || refused}
+      onClick={() => go(page)}
+    >
+      {run?.phase === "stopped" ? `Continue, ${counts(run).waiting} left` : "Translate"}
+    </button>
+  );
+}
+
+export function Footer() {
+  const page = usePage();
+  const hasResult = useApp(({ run }) => run?.pieces.some((piece) => piece.out !== null) ?? false);
+  return (
+    <footer className="foot">
+      <FigureList />
+      <span className="flex-1 max-[760px]:hidden" />
+      {hasResult && (
+        <>
+          <button
+            type="button"
+            className="btn text-sm"
+            data-testid="copy"
+            onClick={() => void copy(page)}
+          >
+            <Icon name="copy" />
+            Copy
+          </button>
+          <button
+            type="button"
+            className="btn text-sm"
+            data-testid="download"
+            onClick={() => download(page)}
+          >
+            <Icon name="download" />
+            Download
+          </button>
+        </>
+      )}
+      <GoButton />
+    </footer>
+  );
+}
