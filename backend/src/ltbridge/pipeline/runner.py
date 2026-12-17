@@ -30,7 +30,7 @@ import logging
 import time
 from builtins import BaseExceptionGroup  # 3.11+; named so ruff's default target sees it
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 
 import httpx
@@ -72,7 +72,7 @@ from ..core.segments import (
 from ..core.text_cut import halve_text, repair_text
 from ..core.token_budget import output_cap
 from ..llm_client import Completion, LLMClient
-from .cut import by_stretch, first_cut, structure_applies
+from .cut import Cutter, by_stretch, first_cut, structure_applies
 from .engine import EngineInfo
 from .observer import (
     OUTCOME_MARKED,
@@ -127,9 +127,6 @@ def _holds_think_close(text: str) -> bool:
 
 
 _log = logging.getLogger("ltbridge.split")
-
-#: Cuts a send stretch into segments, or None when it cannot.
-_Cutter = Callable[[str, str], "list[Segment] | None"]
 
 
 @dataclass(frozen=True)
@@ -1045,7 +1042,7 @@ class _Run:
             halves = self._by_stretch(segment, lambda text, kind: halve_text(text, kind, html=html))
         return _shrinks(segment, halves)
 
-    def _by_stretch(self, segment: Segment, cutter: _Cutter) -> list[Segment] | None:
+    def _by_stretch(self, segment: Segment, cutter: Cutter) -> list[Segment] | None:
         """``cutter`` applied to each send stretch of the unit; None when nothing was cut."""
         return by_stretch(segment, cutter, html=self.job.fmt == "html")
 

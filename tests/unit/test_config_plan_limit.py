@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from collections.abc import Iterator
 
 import pytest
-from ltbridge.__main__ import _build_parser, _export_env
+from ltbridge.__main__ import _build_parser, _export_env, main
 from ltbridge.config import Config
 
 
@@ -79,3 +80,29 @@ def test_export_round_trip() -> None:
     """MUTATION: _export_env does not write the variable -> observed red."""
     _export_env(Config(llm_url="u", plan_char_limit=42), None)
     assert Config.from_env().plan_char_limit == 42
+
+
+@pytest.mark.usefixtures("clean_ltbridge_env")
+def test_main_passes_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """main() puts --plan-char-limit into the environment the worker reads. No server starts.
+
+    MUTATION: remove plan_char_limit=args.plan_char_limit in main() -> observed red.
+    """
+    started: list[bool] = []
+
+    class FakeGranian:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def serve(self) -> None:
+            started.append(True)
+
+    monkeypatch.setattr("granian.Granian", FakeGranian)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["ltbridge", "--llm-url", "u", "--llm-model", "m", "--plan-char-limit", "7"],
+    )
+    main()
+    assert started == [True]
+    assert Config.from_env().plan_char_limit == 7

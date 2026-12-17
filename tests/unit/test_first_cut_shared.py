@@ -5,8 +5,6 @@ The runner calls it, and so will the plan route, so both cut a text the same way
 MUTATION: ``first_cut`` passes ``html=False`` to ``cut_text`` -> observed red in the existing
 ``test_split_runner_fixes.py::test_html_without_tags_long_run_never_cut_inside_a_reference``
 (6 cases; this file has no test for it).
-MUTATION: ``structure_applies`` returns ``fmt == "text"`` -> observed red in
-``test_kinds`` (here) and in three tests of ``test_split_runner.py``.
 """
 
 from __future__ import annotations
@@ -45,6 +43,8 @@ def test_first_cut_covers_q(q: str, fmt: str) -> None:
 
 
 def test_kinds() -> None:
+    """MUTATION: ``structure_applies`` returns ``fmt == "text"`` -> observed red here and in
+    three tests of ``test_split_runner.py``."""
     for q, fmt in [(_TEXT, "text"), (_HTML_COMMENT, "html")]:
         pieces = first_cut(q, 300, fmt=fmt, structure=structure_applies(q, fmt))
         sent = [s for s in pieces if s.send]

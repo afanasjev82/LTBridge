@@ -127,11 +127,12 @@ class Config:
     plan_char_limit: int = 5_000_000
 
     def __post_init__(self) -> None:
-        """Normalise the loss-proof settings (no other field is touched; nothing raises).
+        """Normalise the loss-proof settings and ``plan_char_limit``; nothing raises.
 
         A ``split_expansion`` or ``split_deadline_s`` that is not finite or is negative
         takes its default; a negative ``split_max_tokens`` is 0; ``split_parallel`` and
-        ``split_max_calls`` are at least 1.
+        ``split_max_calls`` are at least 1. A negative plan_char_limit takes its default, with
+        one WARNING. Every other field is left as it is.
         """
         if not math.isfinite(self.split_expansion) or self.split_expansion < 0:
             self.split_expansion = 3.5

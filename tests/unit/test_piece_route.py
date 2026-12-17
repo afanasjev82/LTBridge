@@ -180,7 +180,10 @@ async def test_split_off_ignores_the_field() -> None:
 
 
 async def test_identity_piece_is_not_polished() -> None:
-    """The same source and target language: a piece comes back as it was sent."""
+    """The same source and target language: a piece comes back as it was sent.
+
+    MUTATION: ``polish=not piece`` dropped from ``_result_body`` -> observed red.
+    """
     payload = {"q": "abc. ", "source": "en", "target": "en"}
     engine = FakeEngine()
     assert await _post(engine, {**payload, "piece": True}) == (200, b'{"translatedText":"abc. "}')
@@ -189,7 +192,10 @@ async def test_identity_piece_is_not_polished() -> None:
 
 
 async def test_marked_piece_keeps_the_body_form() -> None:
-    """The engine always answers an empty text: the body is marked as today and holds ``q``."""
+    """The engine always answers an empty text: the body is marked as today and holds ``q``.
+
+    MUTATION: ``polish=not piece`` dropped from ``_result_body`` -> observed red.
+    """
     q = "abc def. "
     payload = {"q": q, "source": "en", "target": "ru", "piece": True}
     status, body = await _post(_answers(""), payload)
@@ -206,6 +212,8 @@ async def test_fallback_echo_of_a_piece_is_not_polished(
 ) -> None:
     """The engine fails after the grace: the streamed echo holds ``q`` with its last space and
     mark. The body that is served when the fallback hook raises holds the same text.
+
+    MUTATION: ``polish=not piece`` dropped from ``_result_body`` -> observed red (both cases).
     """
     if hook_raises:
 
