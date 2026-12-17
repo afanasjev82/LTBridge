@@ -27,3 +27,9 @@ bench/_real_bench*
 # GRAPH_REPORT.md needs a SECOND negation after the `*.md` block further down — this one alone is
 # not enough, `*.md` matches later and last match wins. Both are required; keep them in sync.
 !**/graphify-out/GRAPH_REPORT.md
+
+# The web page: packages, and what the browser tests write.
+node_modules/
+frontend/web/.e2e-dist/
+frontend/web/test-results/
+frontend/web/playwright-report/

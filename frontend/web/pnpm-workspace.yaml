@@ -1,0 +1,4 @@
+# A package version must be at least 7 days old (in minutes).
+minimumReleaseAge: 10080
+# Refuse a version with weaker publish evidence than the versions before it.
+trustPolicy: no-downgrade
