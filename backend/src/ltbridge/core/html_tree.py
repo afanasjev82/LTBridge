@@ -140,7 +140,7 @@ class Node:
     children: tuple[Node, ...] = ()
 
 
-def _tag_end(text: str, pos: int) -> tuple[int, bool]:
+def _tag_end(text: str, pos: int, *, over_lt: bool = False) -> tuple[int, bool]:
     """``(index of the > closing the tag whose attributes start at pos, self-closing)``,
     skipping quoted attribute values; ``(-1, False)`` when the end of the text comes first
     (inside a quoted value or not) or a ``<`` appears outside a quoted value first.
@@ -149,6 +149,8 @@ def _tag_end(text: str, pos: int) -> tuple[int, bool]:
     tokenizer's "before attribute value" state); anywhere else it is an ordinary character. The
     tag is self-closing when the ``>`` directly follows a ``/`` read outside an attribute value
     (``<br/>``, ``<a b="x"/>``); the ``/`` of an unquoted value (``<a href=/>``) is not one.
+
+    With ``over_lt`` a ``<`` is an ordinary character of the tag, as it is for a browser.
     """
     quote = ""
     named = False  # an attribute name was read and no value yet: "=" starts its value
@@ -163,7 +165,7 @@ def _tag_end(text: str, pos: int) -> tuple[int, bool]:
             continue
         if ch == ">":
             return i, slash
-        if ch == "<":
+        if ch == "<" and not over_lt:
             return -1, False
         slash = False
         if before_value:
@@ -465,24 +467,48 @@ def stray_markup_count(text: str) -> int:
     )
 
 
-#: What can close unterminated markup in the text that follows it (:func:`ends_open`): the
-#: end of a tag, also after an open attribute value, of a comment and of a ``<?...>``.
-_OPEN_ENDS = (">", '">', "'>", "-->", "?>")
+#: A ``<`` after which a browser no longer reads text: before an ASCII letter, ``/`` (any
+#: character after it), ``!`` or ``?``, or at the end of the text.
+_BROWSER_OPEN = re.compile(r"<(?:(/?)([A-Za-z])|[/!?]|\Z)")
 
 
 def ends_open(text: str) -> bool:
     """True when ``text`` ends inside an open ``<``: text put after it could become part of a
     tag or a comment, and a browser would then hide it.
 
-    The stripped text ends with ``<`` or ``</``, or it holds unterminated markup
-    (:func:`stray_markup_count`) that one of :data:`_OPEN_ENDS` after it closes. A stray
-    ``<`` that meets later markup of the same text (``<td</td>``) does not count: text after
-    the end cannot join it. ``a < b`` and ``<3`` are text."""
+    The stripped text is read from its start by the rules of a browser, not by those of
+    :func:`tokenize_html`: a ``<`` does not end an open tag (``<p <5`` is open, ``<td</td>`` is
+    one closed tag), and ``<!``, ``<?`` and ``</`` before a character that is not a letter open
+    a comment up to the next ``>``. The body of a ``script`` or ``style`` element is skipped.
+    An element without its end tag, a ``script`` too, is not an open ``<``. ``a < b`` and
+    ``<3`` are text."""
     text = text.strip()
-    if text.endswith(("<", "</")):
-        return True
-    strays = stray_markup_count(text)
-    return strays > 0 and any(stray_markup_count(text + end) < strays for end in _OPEN_ENDS)
+    finder = _Finder(text)
+    pos = 0
+    while (m := _BROWSER_OPEN.search(text, pos)) is not None:
+        lt = m.start()
+        if m.group(2) is None:
+            if text.startswith("<!--", lt) and not text.startswith(("<!-->", "<!--->"), lt):
+                span = finder.find(_COMMENT_CLOSE, lt + 4)
+            else:
+                span = finder.find(_GT, lt)
+            if span is None:
+                return True
+            pos = span[1]
+            continue
+        name_end = _BROWSER_NAME_END.search(text, m.start(2))
+        if name_end is None:
+            return True
+        gt, self_closing = _tag_end(text, name_end.start(), over_lt=True)
+        if gt == -1:
+            return True
+        pos = gt + 1
+        name = text[m.start(2) : name_end.start()].translate(_ASCII_LOWER)
+        if name in RAW_TAGS and not m.group(1) and not self_closing:
+            closer = finder.find(_RAW_CLOSE[name], pos)
+            if closer is not None:
+                pos = closer[0]
+    return False
 
 
 #: Elements whose content a browser does not show as text: it reads what follows the start tag

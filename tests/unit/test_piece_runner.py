@@ -83,6 +83,22 @@ def _replies(*replies: Reply) -> Callable[[str, dict[str, Any]], Reply]:
         ("a <!-- b", True),
         ("a <!-- b <i>c</i>", True),
         ('x <a href="u <b>x</b>', True),
+        # A tag left open goes on over a later "<".
+        ("<p <5", True),
+        ("<b<5", True),
+        ("</b<5", True),
+        ("<p href<5", True),
+        ("<i <=", True),
+        ('<b <"', True),
+        ("<b < a", True),
+        ('a <b title="x>y" <5', True),
+        # "</" before a character that is not a letter opens a comment up to the next ">".
+        ("</ b", True),
+        ("</5", True),
+        ('</"', True),
+        ("a <? b", True),
+        ("a <!doctype b", True),
+        ("<script>if (a <b) c();</script> d <p <5", True),
         ("", False),
         ("a < b", False),
         ("5 <3", False),
@@ -90,11 +106,21 @@ def _replies(*replies: Reply) -> Callable[[str, dict[str, Any]], Reply]:
         ("a &lt;", False),
         ("<table><tr><td</td></tr></table> text", False),
         ("<p>a <b</b> g</p>", False),
+        ("a <b <5> c", False),
+        ("a </ b> c", False),
+        ("a </> b", False),
+        ("a <!--> b", False),
+        ("a <!-- <b --> c", False),
+        ("a <? b> c", False),
+        ('<b title="x>y">a</b>', False),
+        ('<p "a>b', False),
+        ("<script>a = '<i d=' + b;</script> c", False),
     ],
 )
 def test_ends_open_table(text: str, expected: bool) -> None:
-    """MUTATION: the ``stray_markup_count`` comparison removed (only ``<`` and ``</`` at the
-    end count) -> observed red."""
+    """MUTATIONS, each one observed red: only a ``<`` at the end counts; a ``<`` ends the scan
+    of a tag (``over_lt`` off); ``</`` before a non-letter is text; the body of a ``script``
+    is read as markup."""
     assert ends_open(text) is expected
 
 
@@ -264,6 +290,28 @@ async def test_copied_open_end_is_marked_with_the_source() -> None:
     assert result.fallback == "incomplete"
     assert result.untranslated_chars == len(q)
     assert result.stats.failed_checks["join"] == 1
+
+
+@pytest.mark.parametrize("stray", ["<b <5", "</ b"])
+async def test_open_end_kept_or_moved_by_the_engine_is_not_accepted(stray: str) -> None:
+    """The source piece holds the malformed markup, so the tags check passes: only
+    ``ends_open`` sees that the answer ends inside it.
+
+    MUTATION: ``ends_open`` with the closer list of its first version -> observed red."""
+
+    def moved(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content=f"{unit.replace(stray + ' ', '')} {stray}" if stray in unit else unit)
+
+    inside = f"Every new item {stray} is saved quickly and well."
+    at_end = f"Every new item is saved quickly. {stray}"
+    for q, reply in ((inside, moved), (at_end, _echo)):
+        result, _ = await run(q, fmt="html", engine=FakeEngine(reply=reply), piece=True)
+        assert "hidden" in result.stats.failed_checks
+        if result.fallback is None:
+            assert not ends_open(result.translated)
+        else:
+            assert result.translated == q
+        assert result.stats.calls <= 64
 
 
 async def test_open_end_is_accepted_without_piece() -> None:
