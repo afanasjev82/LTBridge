@@ -19,6 +19,21 @@ const MARKUP = new RegExp(
   ].join("|"),
   "gi",
 );
+const TAG_NAME = /^<\/?([a-z][^ \t\n\f\r/>]*)/i;
+
+/** The tags that end a word. The blocks are the ones of the server (`BLOCK_TAGS`). */
+const BREAKS = new Set(
+  (
+    "p div ul ol table h1 h2 h3 h4 h5 h6 blockquote section article pre tr td th li dt dd thead " +
+    "tbody tfoot dl caption figure figcaption header footer nav aside main address details " +
+    "summary br hr"
+  ).split(" "),
+);
+
+/** A number, or one of the names that the page knows. */
+const REFERENCE =
+  /&(?:#[xX]([0-9a-fA-F]+)|#([0-9]+)|(nbsp)|(?:amp|lt|gt|quot|copy|reg|trade|euro));/g;
+const LAST_CODE_POINT = 0x10ffff;
 
 /** The text with U+FFFD in the place of each lone surrogate. The length in UTF-16 units stays. */
 export function wellFormed(s: string): string {
@@ -55,20 +70,30 @@ export function endsOpen(html: string): boolean {
 
 /**
  * The parts of html that a browser shows as text: no tag, no attribute, no comment, no script and
- * no style. What follows an open tag is hidden, so it is not a part. Gives one part at a time,
- * because a caller can often stop early.
+ * no style. What follows an open tag is hidden, so it is not a part. A block tag or a line break
+ * gives a space, and each other tag gives nothing: a word can go on in the next part. Gives one
+ * part at a time, because a caller can often stop early.
  */
 export function* outsideTags(html: string): Generator<string> {
   let end = 0;
   for (const { 0: markup, index } of html.matchAll(MARKUP)) {
-    yield withoutNames(html.slice(end, index));
+    yield withoutReferences(html.slice(end, index));
     if (markup === "<") return;
+    const name = TAG_NAME.exec(markup)?.[1];
+    if (name !== undefined && BREAKS.has(name.toLowerCase())) yield " ";
     end = index + markup.length;
   }
-  yield withoutNames(html.slice(end));
+  yield withoutReferences(html.slice(end));
 }
 
-/** The name in "&nbsp;" is not a word of the text. */
-function withoutNames(text: string): string {
-  return text.replace(/&(nbsp|amp|lt|gt|quot);/g, (_, name) => (name === "nbsp" ? " " : "&"));
+/**
+ * Html with the character in the place of each numeric reference. The name in "&nbsp;" or "&copy;"
+ * is not a word of the text: the first gives a space, each other known name a sign.
+ */
+export function withoutReferences(html: string): string {
+  return html.replace(REFERENCE, (_, hex?: string, decimal?: string, nbsp?: string) => {
+    if (hex === undefined && decimal === undefined) return nbsp ? " " : "&";
+    const code = hex === undefined ? Number(decimal) : Number.parseInt(hex, 16);
+    return code > LAST_CODE_POINT ? "\uFFFD" : String.fromCodePoint(code);
+  });
 }

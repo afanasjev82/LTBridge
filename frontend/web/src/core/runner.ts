@@ -1,7 +1,7 @@
 // Sends the pieces of a text and decides for each answer whether the piece is translated.
 import { type Api, backoffMs, type Result, type TranslateAnswer } from "./api";
 import { GONE_STEPS_MS, NO_ANSWER, type Timers } from "./planner";
-import { countChars, endsOpen, hasLetters, outsideTags } from "./text";
+import { countChars, endsOpen, hasLetters, outsideTags, withoutReferences } from "./text";
 import type { Format, PieceStatus, PlanPiece, Stats, TranslateRequest, Why } from "./types";
 
 /**
@@ -83,15 +83,17 @@ const isOpen = (piece: Piece) => piece.status === "wait" || piece.status === "ru
 const isGood = ({ status }: Pick<Piece, "status">) => status === "ok" || status === "cache";
 const goodStatus = (stats: Stats | null) => (stats?.cache === "hit" ? "cache" : "ok");
 
-/** The older good translation of an open piece, or null. */
+/** The older good translation of an open piece, or null. With a reason, `out` is no good one. */
 function olderOf(piece: Piece): Piece | null {
   if (!isOpen(piece) || piece.out === null) return null;
+  if (piece.why !== null || piece.message !== null) return null;
   return { ...piece, status: goodStatus(piece.stats), againAtMs: null, retryFailed: true };
 }
 
 /** The input with a number of requests that can work: whole and at least 1. */
 function usable(input: RunInput): RunInput {
-  return { ...input, parallel: Math.max(1, Math.floor(input.parallel) || 1) };
+  const { parallel } = input;
+  return { ...input, parallel: Number.isFinite(parallel) ? Math.max(1, Math.floor(parallel)) : 1 };
 }
 
 function piecesOf({ text, pieces }: RunInput): Piece[] {
@@ -115,14 +117,26 @@ function showsLetters(text: string, format: Format): boolean {
   return false;
 }
 
-/** True with 5 or more words that hold a letter. A word ends at white space or at a tag. */
+/** True with 5 or more words that hold a letter. A word can go on from one part to the next. */
 function isSentence(text: string, format: Format): boolean {
   let words = 0;
+  let counted = false; // The word of now is in `words`.
   for (const part of visible(text, format)) {
-    words += part.split(/\s+/).filter(hasLetters).length;
+    for (const [i, word] of part.split(/\s+/).entries()) {
+      if (i > 0) counted = false;
+      if (counted || !hasLetters(word)) continue;
+      counted = true;
+      words++;
+    }
     if (words >= WORDS_OF_A_SENTENCE) return true;
   }
   return false;
+}
+
+/** `any` also counts the letters of a tag: an attribute can hold a text of the user. */
+function isRepeated(q: string, { format, checkUnchanged }: RunInput): boolean {
+  if (checkUnchanged === "sentence") return isSentence(q, format);
+  return hasLetters(format === "html" ? withoutReferences(q) : q);
 }
 
 /** What a 200 answer is worth. Only a text that can be a translation gives `ok` or `cache`. */
@@ -142,7 +156,7 @@ function judge(q: string, answer: TranslateAnswer, input: RunInput): Outcome {
     const hides = input.pieces !== null && format === "html" && endsOpen(text);
     return { status: "mark", why: "fallback", message: null, out: hides ? null : text };
   }
-  if (text === q && (input.checkUnchanged === "any" ? hasLetters(q) : isSentence(q, format))) {
+  if (text === q && isRepeated(q, input)) {
     return { status: "mark", why: "unchanged", message: UNCHANGED, out: text };
   }
   return { status: goodStatus(stats), why: null, message: null, out: text };

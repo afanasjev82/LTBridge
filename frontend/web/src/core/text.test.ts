@@ -120,14 +120,19 @@ describe("endsOpen", () => {
 
 describe("outsideTags", () => {
   // MUTATION: the text after an open tag is also a part -> observed red
+  // MUTATION: each tag gives a space -> observed red
   it.each([
     ["a < b", "a < b"],
-    ['<p title="x>y">One</p><p>two</p>', "One|two"],
+    ['<p title="x>y">One</p><p>two</p>', " One  two "],
+    ["<b>A</b><i>B</i><!-- x --><BR/>C<pre-x>D", "AB CD"],
     ["<style>p { a: b }</style>One<script>two()</script><!-- three -->", "One"],
     ["Fish&nbsp;&amp; chips", "Fish & chips"],
+    ["&#72;&#x69;&#X21; &#38;lt; &#128512;", "Hi! &lt; \u{1F600}"],
+    ["&#x110000; &#99999999999999999999;", "\uFFFD \uFFFD"],
+    ["&copy;&reg;&trade;&euro; &eacute;", "&&&& &eacute;"],
     ["One <b two three", "One "],
     ["", ""],
-  ])("gives what a reader sees: %j", (html, parts) => {
-    expect([...outsideTags(html)].filter((part) => part !== "").join("|")).toBe(parts);
+  ])("gives what a reader sees: %j", (html, seen) => {
+    expect([...outsideTags(html)].join("")).toBe(seen);
   });
 });

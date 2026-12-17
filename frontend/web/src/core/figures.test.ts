@@ -275,6 +275,12 @@ describe("formats", () => {
     expect(fmtNumber(1234.4)).toBe("1,234");
   });
 
+  // MUTATION: without the "+ 0" -> observed red
+  it("a number is never -0", () => {
+    expect(fmtNumber(-0)).toBe("0");
+    expect(fmtNumber(-0.4)).toBe("0");
+  });
+
   // MUTATION: the least time is 0 s -> observed red
   it("a span is at least 1 s", () => {
     expect(fmtAbout(0)).toBe("about 1 s");

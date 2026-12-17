@@ -133,6 +133,7 @@ describe("the requests", () => {
     [-3, 1],
     [Number.NaN, 1],
     [2.9, 2],
+    [Number.POSITIVE_INFINITY, 1],
   ])("the parallel number %d is used as %d", async (parallel, used) => {
     const { runner, now, pass, having, states } = setup(() => new Promise(() => {}));
     runner.start(planned(5, { parallel }));
@@ -364,6 +365,20 @@ describe("a 200 answer", () => {
       ["<style>p a b c d { color: red }</style>\n<p>Samsung</p>", { format: "html" }, "ok", "mark"],
       ["<!-- one two three four five --><p>Samsung</p>", { format: "html" }, "ok", "mark"],
       ["<p>Black &amp; White &nbsp; Red</p>", { format: "html" }, "ok", "mark"],
+      // A tag inside a word does not end it, but a block or a line break does.
+      [
+        "<p><b>W</b>ater <b>P</b>ump <i>M</i>odel<!-- x --> X</p>",
+        { format: "html" },
+        "ok",
+        "mark",
+      ],
+      ["One<br>Two<BR/>Three<hr>Four<td>Five", { format: "html" }, "mark", "mark"],
+      // "&#65;" is A, "&#160;" is a space.
+      ["&#65; &#x42;&#160;&#67; &#1055; &#x41F;", { format: "html" }, "mark", "mark"],
+      ["&#1055;&#x41F;", { format: "html" }, "ok", "mark"],
+      ["&copy; &reg; &trade; &euro; 5", { format: "html" }, "ok", "ok"],
+      // In a plain text they are no references.
+      ["&copy; 2024", {}, "ok", "mark"],
     ])("%j", async (text, more, sentence, any) => {
       expect(await statusOf(text, { ...more, checkUnchanged: "sentence" })).toBe(sentence);
       expect(await statusOf(text, { ...more, checkUnchanged: "any" })).toBe(any);
@@ -388,6 +403,8 @@ describe("a 200 answer", () => {
     ["<p>Hello</p>", "<p>&nbsp;</p>"],
     ["<p>Hello</p>", "<!-- hello --><style>p { color: red }</style>"],
     ["<p>Hello</p>", "<p hello"],
+    ["<p>&#1055;&#x43E;</p>", "<p></p>"],
+    ["<p>Hello</p>", "<p>&copy;</p>"],
   ])("html without its text is an empty answer: %j -> %j", async (text, translatedText) => {
     for (const fallback of [undefined, "incomplete"]) {
       const { runner, pass, piece } = withFetch(
@@ -402,6 +419,8 @@ describe("a 200 answer", () => {
   it.each([
     ['<img src="car.png">\n<p>12 500</p>', '<img src="car.png">\n<p>12,500</p>', "html"],
     ["<td>&nbsp;</td>", "<td> </td>", "html"],
+    ["<td>&copy; 2024</td>", "<td>2024</td>", "html"],
+    ["<p>Hello</p>", "<p>&#1055;</p>", "html"],
     ["Hello", "<p></p>", "text"],
   ] as const)("no text was lost: %j -> %j as %s", async (text, translatedText, format) => {
     const { runner, pass, piece } = withFetch(server(() => json(200, { translatedText })));
@@ -1076,6 +1095,24 @@ describe("the state", () => {
     await pass();
     expect(sent.map((each) => each.i)).toEqual([6, 17]);
     expect(counts(now())).toMatchObject({ translated: 24, notTranslated: 0 });
+  });
+
+  // MUTATION: `olderOf` looks only at `out` -> observed red
+  it("load does not take the text of a marked answer for a good translation", async () => {
+    const first = await withFake("fallbackMark");
+    first.runner.start(first.input);
+    await first.pass();
+    const { input, pieces, activeMs } = first.now();
+    const open = pieces.map((each): Piece => (each.i === 6 ? { ...each, status: "wait" } : each));
+    expect(open[6]).toMatchObject({ why: "fallback", out: first.slices[6] });
+
+    const { runner, now, pass, piece } = withFetch(server((_, body) => good(body)));
+    runner.load({ input, pieces: open, activeMs });
+    expect(piece(6).status).toBe("wait");
+    expect(now().phase).toBe("stopped");
+    runner.resume();
+    await pass();
+    expect(piece(6)).toMatchObject({ status: "ok", out: fakeTranslate(first.slices[6] ?? "") });
   });
 
   it("a loaded run that did not end is stopped and can continue", async () => {

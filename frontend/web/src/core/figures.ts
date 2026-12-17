@@ -143,7 +143,8 @@ export function estimateMs(kv: Kv | null, model: string, chars: number): number 
   return Math.round((chars / speed) * 1000);
 }
 
-export const fmtNumber = (n: number): string => Math.round(n).toLocaleString("en-US");
+// "+ 0" makes 0 from -0.
+export const fmtNumber = (n: number): string => (Math.round(n) + 0).toLocaleString("en-US");
 
 export function fmtClock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
