@@ -22,9 +22,11 @@ function onKey(page: Page, event: KeyboardEvent): void {
     if (document.querySelector('[role="dialog"]') === null) controller.cancel();
   } else if (ctrl && event.key === "Enter") {
     event.preventDefault();
-    go(page);
+    // A key that is held down sends more events.
+    if (!event.repeat) go(page);
   } else if (ctrl && event.shiftKey && isS(event)) {
     event.preventDefault();
+    if (event.repeat) return;
     page.draft.flush();
     controller.swap();
   }

@@ -146,6 +146,13 @@ export function estimateMs(kv: Kv | null, model: string, chars: number): number 
 // "+ 0" makes 0 from -0.
 export const fmtNumber = (n: number): string => (Math.round(n) + 0).toLocaleString("en-US");
 
+/** A speed is never shown as 0. Below 10 it has one decimal. */
+export function fmtSpeed(perSecond: number): string {
+  if (perSecond < 0.1) return "under 0.1";
+  const tenths = Math.round(perSecond * 10) / 10;
+  return tenths < 10 ? tenths.toFixed(1) : fmtNumber(perSecond);
+}
+
 export function fmtClock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;

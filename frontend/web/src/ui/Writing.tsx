@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { LONG_SAMPLE, SHORT_SAMPLE } from "../app/samples";
+import { LONG_SAMPLE, SAMPLE_SOURCE, SHORT_SAMPLE, sampleTarget } from "../app/samples";
 import { useStore } from "../app/store";
 import { counts } from "../core/runner";
 import { useApp, usePage } from "./page";
@@ -17,7 +17,12 @@ function Source() {
   useEffect(() => (box.current ? draft.attach(box.current) : undefined), [draft]);
 
   function trySample(sample: string): void {
-    draft.replace(() => controller.setText(sample, "pasted"));
+    draft.replace(() => {
+      const { target, languages } = controller.store.get();
+      controller.setSource(SAMPLE_SOURCE);
+      controller.setTarget(sampleTarget(target, languages));
+      controller.setText(sample, "pasted");
+    });
     // The button goes away.
     box.current?.focus();
   }
@@ -66,7 +71,7 @@ function Problem() {
   if (!first) return null;
   return (
     <p className="line note" data-testid="problem">
-      {bad.length === 1 ? reasonOf(first) : controller.summary()}
+      {run.pieces.length === 1 ? reasonOf(first) : controller.summary()}
       {bad.some((piece) => piece.why !== "too-long") && (
         <button type="button" className="btn out" onClick={controller.retryAll}>
           Retry

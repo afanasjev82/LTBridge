@@ -5,6 +5,7 @@ import {
   fmtAbout,
   fmtClock,
   fmtNumber,
+  fmtSpeed,
   groupPlates,
   type Kv,
   percent,
@@ -279,6 +280,20 @@ describe("formats", () => {
   it("a number is never -0", () => {
     expect(fmtNumber(-0)).toBe("0");
     expect(fmtNumber(-0.4)).toBe("0");
+  });
+
+  // MUTATION: one decimal only below 9 -> observed red
+  it.each([
+    [0, "under 0.1"],
+    [0.0999, "under 0.1"],
+    [0.1, "0.1"],
+    [0.96, "1.0"],
+    [9.94, "9.9"],
+    [9.96, "10"],
+    [10.4, "10"],
+    [1234.5, "1,235"],
+  ])("a speed is never 0: %d -> %s", (speed, shown) => {
+    expect(fmtSpeed(speed)).toBe(shown);
   });
 
   // MUTATION: the least time is 0 s -> observed red

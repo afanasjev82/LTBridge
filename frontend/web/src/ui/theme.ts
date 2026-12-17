@@ -2,6 +2,8 @@
 export type Theme = "light" | "dark";
 
 const KEY = "ltbridge.theme";
+/** The user chose on this visit. The browser can refuse to keep the choice. */
+let chosen = false;
 
 export const themeNow = (): Theme =>
   document.documentElement.dataset.theme === "dark" ? "dark" : "light";
@@ -12,6 +14,7 @@ function show(theme: Theme): void {
 
 export function chooseTheme(theme: Theme): void {
   show(theme);
+  chosen = true;
   try {
     localStorage.setItem(KEY, theme);
   } catch {
@@ -20,6 +23,7 @@ export function chooseTheme(theme: Theme): void {
 }
 
 function isChosen(): boolean {
+  if (chosen) return true;
   try {
     const stored = localStorage.getItem(KEY);
     return stored === "light" || stored === "dark";

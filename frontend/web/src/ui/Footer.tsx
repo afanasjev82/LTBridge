@@ -1,7 +1,7 @@
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useStore } from "../app/store";
 import { browserTimers } from "../app/timers";
-import { figures, fmtClock, fmtNumber } from "../core/figures";
+import { figures, fmtClock, fmtNumber, fmtSpeed } from "../core/figures";
 import { sizeRefusal } from "../core/route";
 import { counts } from "../core/runner";
 import { copy, download, go, useApp, usePage } from "./page";
@@ -76,7 +76,7 @@ function FigureList() {
       <Figure name="Speed" id="speed">
         {speed != null ? (
           <>
-            {fmtNumber(speed)} <span>per second</span>
+            {fmtSpeed(speed)} <span>per second</span>
           </>
         ) : (
           absent
@@ -123,6 +123,7 @@ function GoButton() {
   }
   // While the user types, only the length is known. The page reads the text a moment later.
   const empty = waiting === null ? controller.text().trim() === "" : waiting === 0;
+  const canContinue = run?.phase === "stopped" || run?.phase === "need-key";
   const refused = caps === null || (waiting === null && sizeRefusal(bytes, caps) !== null);
   return (
     <button
@@ -132,7 +133,7 @@ function GoButton() {
       disabled={empty || refused}
       onClick={oneClick(() => go(page))}
     >
-      {run?.phase === "stopped" ? `Continue, ${counts(run).waiting} left` : "Translate"}
+      {canContinue ? `Continue, ${counts(run).waiting} left` : "Translate"}
     </button>
   );
 }

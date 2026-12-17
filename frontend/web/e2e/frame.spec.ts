@@ -111,6 +111,26 @@ test("copy and download give the result", async ({ page, context, fake }) => {
   expect(await readFile(await download.path(), "utf8")).toBe(SIXTY.toUpperCase());
 });
 
+// MUTATION: an <input> in the place of the <textarea> in `toClipboard` -> observed red
+test("copy without navigator.clipboard keeps the line breaks", async ({ page, fake }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, "clipboard", { get: () => undefined });
+  });
+  await fake("normal");
+  await openPage(page);
+  expect(await page.evaluate(() => navigator.clipboard)).toBe(undefined);
+  await translate(page, "One line.\nTwo lines.\n\n  Three.");
+  const result = "ONE LINE.\nTWO LINES.\n\n  THREE.";
+  await expect(resultOf(page)).toHaveText(result, { useInnerText: true });
+
+  await page.getByTestId("copy").click();
+  await expect(page.getByText("Copied", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("copy")).toBeFocused();
+  await boxOf(page).fill("");
+  await page.keyboard.press("Control+V");
+  await expect(boxOf(page)).toHaveValue(result);
+});
+
 // MUTATION: no `draft.flush()` in `hasResult` -> observed red
 test("copy after a change gives no old result", async ({ page, context, fake }) => {
   await fake("normal");
@@ -158,6 +178,27 @@ test("the samples fill the text box", async ({ page, fake }) => {
   await expect(boxOf(page)).toBeFocused();
   await expect(buttonOf(page, "Try a short text")).toHaveCount(0);
   await expect(page.getByTestId("go")).toBeEnabled();
+});
+
+// MUTATION: a sample does not change the languages -> observed red
+test("a sample is translated from English into another language", async ({ page, fake }) => {
+  const server = await fake("normal");
+  await openPage(page);
+  await buttonOf(page, "Try a short text").click();
+  await expect(buttonOf(page, "Source language: English")).toBeVisible();
+  // This server has no German.
+  await expect(buttonOf(page, "Target language: Russian")).toBeVisible();
+  await page.getByTestId("go").click();
+  await expect(resultOf(page)).toBeVisible();
+  expect(JSON.parse(server.log.at(-1)?.body ?? "")).toMatchObject({ source: "en", target: "ru" });
+
+  // A target that fits stays.
+  await buttonOf(page, "Target language: Russian").click();
+  await page.getByRole("option", { name: "Estonian" }).click();
+  await boxOf(page).fill("");
+  await buttonOf(page, "Try a long text").click();
+  await expect(buttonOf(page, "Source language: English")).toBeVisible();
+  await expect(buttonOf(page, "Target language: Estonian")).toBeVisible();
 });
 
 test("figures without data say not reported", async ({ page, fake }) => {
@@ -223,6 +264,18 @@ test("the message of an answer without a translation stays in view", async ({ pa
   await expect(buttonOf(page, "Retry")).toBeInViewport({ ratio: 1 });
 });
 
+// MUTATION: the note shows the reason when one piece is bad -> observed red
+test("the reason of one piece is not said about a long text", async ({ page, fake }) => {
+  // Only the 7th piece gets a mark: the next one would be the 18th.
+  const server = await fake("fallbackMark");
+  await openPage(page);
+  await translate(page, longText(17));
+  const message = page.getByTestId("problem");
+  await expect(message).toContainText("1 piece is not translated.");
+  await expect(message).not.toContainText("source text kept");
+  expect(server.log.filter((request) => request.path === "/translate")).toHaveLength(17);
+});
+
 // MUTATION: the result is shown when no piece has an answer -> observed red
 test("no answer is not shown as a translation", async ({ page, fake }) => {
   const server = await fake("normal");
@@ -283,6 +336,47 @@ test("cancel and continue", async ({ page, fake }) => {
   await expect(page.getByTestId("go")).toHaveText("Cancel");
   server.release();
   await expect(resultOf(page)).toHaveText(SIXTY.toUpperCase());
+});
+
+// MUTATION: the button says "Translate" in the phase `need-key` -> observed red
+test("a run that needs a key can continue", async ({ page, fake }) => {
+  const server = await fake("key403");
+  await openPage(page);
+  await translate(page, SIXTY);
+  const button = page.getByTestId("go");
+  await expect(button).toHaveText("Continue, 1 left");
+  server.set("normal");
+  await button.click();
+  await expect(resultOf(page)).toHaveText(SIXTY.toUpperCase());
+});
+
+// MUTATION: `onKey` does not look at `event.repeat` -> observed red
+test("a key that is held down acts one time", async ({ page, fake }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("ltbridge.langs.v1", JSON.stringify({ source: "ru", target: "en" }));
+  });
+  const server = await fake("normal");
+  await openPage(page);
+  await type(page, SIXTY);
+  await page.keyboard.down("Control");
+  await page.keyboard.down("Enter");
+  await expect(resultOf(page)).toBeVisible();
+  // Playwright sends the second `down` of a key with `repeat`.
+  await page.keyboard.down("Enter");
+  await page.waitForTimeout(300);
+  await page.keyboard.up("Enter");
+  expect(server.log.filter((request) => request.path === "/translate")).toHaveLength(1);
+  expect(await boxOf(page).inputValue()).toBe(SIXTY);
+
+  await page.keyboard.down("Shift");
+  await page.keyboard.down("S");
+  await expect(buttonOf(page, "Source language: English")).toBeVisible();
+  await page.keyboard.down("S");
+  await page.waitForTimeout(300);
+  await expect(buttonOf(page, "Source language: English")).toBeVisible();
+  await page.keyboard.up("S");
+  await page.keyboard.up("Shift");
+  await page.keyboard.up("Control");
 });
 
 test("languages", async ({ page, fake }) => {
@@ -379,6 +473,30 @@ test.describe("a dark system", () => {
     await page.reload();
     await expect(themeOf(page)).toHaveAttribute("data-theme", "light");
   });
+
+  // MUTATION: the choice is only in `localStorage` -> observed red
+  test("the choice wins also when the browser keeps nothing", async ({ page, fake }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "localStorage", {
+        get: () => {
+          throw new DOMException("refused", "SecurityError");
+        },
+      });
+    });
+    await fake("normal");
+    await openPage(page);
+    await expect(themeOf(page)).toHaveAttribute("data-theme", "dark");
+    await buttonOf(page, "Light or dark theme").click();
+    await expect(themeOf(page)).toHaveAttribute("data-theme", "light");
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      // The page gets the event before its next frame.
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+      await expect(themeOf(page)).toHaveAttribute("data-theme", "light");
+    }
+  });
 });
 
 test.describe("a light system", () => {
@@ -408,6 +526,59 @@ test("the policy is present and exact", async ({ page, fake }) => {
     `default-src 'none'; script-src 'self' 'sha256-${hash}'; style-src 'self'; font-src 'self'; ` +
       "img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'",
   );
+});
+
+/** The number of the recent translations that this browser keeps. */
+const keptBy = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<number>((done, fail) => {
+        const open = indexedDB.open("ltbridge");
+        open.onerror = () => fail(open.error);
+        open.onsuccess = () => {
+          const count = open.result.transaction("recent").objectStore("recent").count();
+          count.onerror = () => fail(count.error);
+          count.onsuccess = () => {
+            open.result.close();
+            done(count.result);
+          };
+        };
+      }),
+  );
+
+// MUTATION: main.tsx waits for `openIdbBackend` alone -> observed red
+test("the page starts without a store that does not open", async ({ page, context, fake }) => {
+  // Another page holds the store, and a delete waits for it. So each new `open` waits too.
+  const other = await context.newPage();
+  await other.goto("/favicon.ico");
+  await other.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        const open = indexedDB.open("ltbridge", 1);
+        open.onupgradeneeded = () => {
+          open.result.createObjectStore("recent", { keyPath: "id" });
+        };
+        open.onsuccess = () => {
+          indexedDB.deleteDatabase("ltbridge").onblocked = () => done();
+        };
+      }),
+  );
+  await fake("normal");
+  await openPage(page);
+  await translate(page, SIXTY);
+  await expect(resultOf(page)).toBeVisible();
+
+  // The store opens now, but this page does not use it any more.
+  await other.close();
+  await translate(page, "One more. ");
+  await expect(resultOf(page)).toContainText("ONE MORE.");
+  await page.waitForTimeout(300);
+  expect(await keptBy(page)).toBe(0);
+
+  // The next page uses it.
+  await page.reload();
+  await translate(page, SIXTY);
+  await expect.poll(() => keptBy(page)).toBe(1);
 });
 
 test("server down at load", async ({ page, fake }) => {

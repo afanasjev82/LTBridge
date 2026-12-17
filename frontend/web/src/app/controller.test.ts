@@ -8,7 +8,7 @@ import type { HistoryBackend, HistoryEntry } from "../core/history";
 import { counts } from "../core/runner";
 import type { PieceStatus, Plan, TranslateRequest } from "../core/types";
 import { type AppState, createController, type Deps } from "./controller";
-import { LONG_SAMPLE, SHORT_SAMPLE } from "./samples";
+import { LONG_SAMPLE, SHORT_SAMPLE, sampleTarget } from "./samples";
 
 const UNCHANGED = "The server returned the text unchanged. It is possibly not translated";
 const NO_FIT = "The server sent a plan that does not fit the text";
@@ -1284,5 +1284,16 @@ describe("the rest of the page", () => {
     expect(LONG_SAMPLE.length).toBeLessThanOrEqual(30_000);
     const parts = LONG_SAMPLE.split("\n\n");
     expect(new Set(parts).size).toBe(parts.length);
+  });
+
+  it("a sample is never translated into its own language", () => {
+    const list = (...codes: string[]) =>
+      codes.map((code) => ({ code, name: code, targets: codes }));
+    expect(sampleTarget("ru", list("en", "ru", "de"))).toBe("ru");
+    expect(sampleTarget("en", list("en", "ru", "de"))).toBe("de");
+    expect(sampleTarget("en", list("en", "ru", "et"))).toBe("ru");
+    // Nothing else is known.
+    expect(sampleTarget("en", list("en"))).toBe("en");
+    expect(sampleTarget("en", [])).toBe("en");
   });
 });

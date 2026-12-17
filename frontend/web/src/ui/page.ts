@@ -21,12 +21,10 @@ export function useApp<S>(selector: (state: AppState) => S): S {
   return useStore(usePage().controller.store, selector);
 }
 
-/** Translate, or go on with a run that was cancelled. */
+/** Translate, or go on with a run that did not end. */
 export function go({ controller, draft }: Page): void {
   draft.flush();
-  // A change of the text ends the run, so this is read after it.
-  if (controller.store.get().run?.phase === "stopped") controller.resume();
-  else void controller.translate();
+  void controller.translate();
 }
 
 /** "Copied", and how many pieces are not translated. */

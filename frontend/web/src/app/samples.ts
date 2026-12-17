@@ -1,4 +1,15 @@
 // The two texts that the empty page offers. They are invented.
+import type { Language } from "../core/types";
+
+/** The language of the samples. */
+export const SAMPLE_SOURCE = "en";
+
+/** The target for a sample: the chosen one, else German, else the first language that fits. */
+export function sampleTarget(target: string, languages: Language[]): string {
+  if (target !== SAMPLE_SOURCE) return target;
+  const fits = languages.filter(({ code }) => code !== SAMPLE_SOURCE);
+  return (fits.find(({ code }) => code === "de") ?? fits[0])?.code ?? target;
+}
 
 export const SHORT_SAMPLE =
   "The old bridge opens at eight in the morning, and the first boats are already waiting.";

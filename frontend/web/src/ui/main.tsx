@@ -8,6 +8,7 @@ import { createController } from "../app/controller";
 import { createDraft } from "../app/draft";
 import { openIdbBackend } from "../app/idb";
 import { browserTimers } from "../app/timers";
+import type { HistoryBackend } from "../core/history";
 import { App } from "./App";
 import { PageContext } from "./page";
 
@@ -30,13 +31,21 @@ function newId(): string {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+const STORE_WAIT_MS = 2000;
+
+/** The store can wait for another page without an end. Then this page starts with no history. */
+function openHistory(): Promise<HistoryBackend | null> {
+  const late = browserTimers.sleep(STORE_WAIT_MS, new AbortController().signal).then(() => null);
+  return Promise.race([openIdbBackend(), late]);
+}
+
 const [navigation] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
 
 const controller = createController({
   fetchFn: (input, init) => fetch(input, init),
   timers: browserTimers,
   kv: openKv(),
-  backend: await openIdbBackend(),
+  backend: await openHistory(),
   protocol: navigation?.nextHopProtocol,
   newId,
 });
