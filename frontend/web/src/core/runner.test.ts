@@ -1,0 +1,734 @@
+import { describe, expect, it } from "vitest";
+import {
+  createFake,
+  type FakeOptions,
+  fakePlan,
+  fakeTranslate,
+  type Scenario,
+} from "../../fake/fake";
+import { fakeFetch } from "../../fake/fetch";
+import { manualTimers } from "../../fake/timers";
+import { createApi, type FetchLike, type Result, type TranslateAnswer } from "./api";
+import { counts, createRunner, type Piece, type RunInput, type RunState } from "./runner";
+import type { PieceStatus, PlanPiece, TranslateRequest } from "./types";
+
+const UNCHANGED = "The server returned the text unchanged. It is possibly not translated";
+const NO_TEXT = "The server returned no text";
+const NO_ANSWER = "No answer from the server";
+
+/** `count` paragraphs, each with a different text. */
+const paragraphs = (count: number, word = "Paragraph") =>
+  Array.from({ length: count }, (_, i) => `${word} ${i + 1} is about a synthetic topic.`).join(
+    "\n\n",
+  );
+
+const inputOf = (text: string, pieces: PlanPiece[] | null, more?: Partial<RunInput>): RunInput => ({
+  text,
+  pieces,
+  source: "en",
+  target: "ru",
+  format: "text",
+  parallel: 8,
+  checkUnchanged: true,
+  ...more,
+});
+
+/** A plan with one piece for each paragraph, without a server. */
+const planned = (count: number, more?: Partial<RunInput>, word?: string) => {
+  const text = paragraphs(count, word);
+  const pieces = [...text.matchAll(/\n+|[^\n]+/g)].map(
+    (part): PlanPiece => ({ o: part.index, n: part[0].length, t: part[0].trim() !== "" }),
+  );
+  return inputOf(text, pieces, more);
+};
+
+type Sent = { at: number; i: number; req: TranslateRequest; signal: AbortSignal | undefined };
+type Call = (req: TranslateRequest, signal?: AbortSignal) => Promise<Result<TranslateAnswer>>;
+
+/** The runner with a clock of the test. `sent` has each request, its time and its piece number. */
+function setup(translate: Call) {
+  const timers = manualTimers();
+  const states: RunState[] = [];
+  const sent: Sent[] = [];
+  const runner = createRunner({
+    api: {
+      translate(req, signal) {
+        const i = Number(/\d+/.exec(req.q)?.[0]) - 1;
+        sent.push({ at: timers.now(), i, req, signal });
+        return translate(req, signal);
+      },
+    },
+    timers,
+    onChange: (state) => states.push(state),
+  });
+  /** The state of now. A test that uses it has started a run. */
+  const now = (): RunState => {
+    const state = runner.state();
+    if (!state) throw new Error("no run");
+    return state;
+  };
+  /** Lets all answers come in that can come without a timer. */
+  const pass = async (ms = 0) => {
+    for (let round = 0; round < 30; round++) await timers.advance(0);
+    await timers.advance(ms);
+    for (let round = 0; round < 30; round++) await timers.advance(0);
+  };
+  const piece = (i: number): Piece => {
+    const found = now().pieces[i];
+    if (!found) throw new Error(`no piece ${i}`);
+    return found;
+  };
+  const having = (...status: PieceStatus[]) =>
+    now()
+      .pieces.filter((each) => status.includes(each.status))
+      .map((each) => each.i);
+  const timesOf = (q: string) => sent.filter((each) => each.req.q === q).map((each) => each.at);
+  return { runner, timers, states, sent, now, pass, piece, having, timesOf };
+}
+
+const withFetch = (fetchFn: FetchLike) => setup(createApi(fetchFn, () => null).translate);
+
+/** The fake gives the plan first, because it knows the numbers of the pieces only from it. */
+async function withFake(scenario: Scenario, options?: FakeOptions, more?: Partial<RunInput>) {
+  const fake = createFake("normal", options);
+  const text = paragraphs(24);
+  const api = createApi(fakeFetch(fake), () => null);
+  const answer = await api.plan({ q: text, source: "en", target: "ru", format: "text" });
+  if (!answer.ok) throw new Error("no plan");
+  const input = inputOf(text, answer.value.pieces, more);
+  const slices = answer.value.pieces
+    .filter((each) => each.t)
+    .map((each) => text.slice(each.o, each.o + each.n));
+  expect(slices).toHaveLength(24);
+  fake.log.length = 0;
+  fake.set(scenario);
+  return { fake, input, slices, ...setup(api.translate) };
+}
+
+const json = (status: number, body: unknown, headers?: Record<string, string>) =>
+  new Response(JSON.stringify(body), { status, headers });
+
+/** A server that answers with `answer`. `count` is the number of the request, from 1. */
+function server(answer: (count: number, body: TranslateRequest) => Response): FetchLike {
+  let count = 0;
+  return async (_path, init) => answer(++count, JSON.parse(String(init?.body)));
+}
+
+const good = (body: TranslateRequest) => json(200, { translatedText: fakeTranslate(body.q) });
+
+const range = (from: number, to: number) =>
+  Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+describe("the requests", () => {
+  it("order and parallel limit", async () => {
+    const { fake, input, slices, runner, now, pass, sent, having } = await withFake("normal", {
+      hold: true,
+    });
+    runner.start(input);
+    await pass();
+    expect(fake.log.map((each) => JSON.parse(each.body).q)).toEqual(slices.slice(0, 8));
+    expect(having("run")).toEqual(range(0, 7));
+    expect(counts(now())).toMatchObject({ total: 24, running: 8, waiting: 16, translated: 0 });
+
+    fake.release();
+    await pass();
+    expect(fake.peak()).toBe(8);
+    expect(sent.map((each) => each.i)).toEqual(range(0, 23));
+    expect(having("ok")).toEqual(range(0, 23));
+    expect(now().phase).toBe("done");
+    expect(now().pieces.map((each) => each.out)).toEqual(slices.map(fakeTranslate));
+    expect(now().doneThisRun).toBe(24);
+    // 24 good answers do not raise the number above the one of the input.
+    expect(now().parallelNow).toBe(8);
+  });
+
+  it("piece requests carry the piece field and one source", async () => {
+    const { fake, input, runner, pass } = await withFake("normal", {}, { source: "et" });
+    runner.start({ ...input, format: "html" });
+    await pass();
+    expect(fake.log).toHaveLength(24);
+    for (const { body } of fake.log) {
+      const { q, ...rest } = JSON.parse(body);
+      expect(rest).toEqual({ source: "et", target: "ru", format: "html", piece: true });
+    }
+  });
+
+  it("one request for a whole text", async () => {
+    const { fake, input, runner, now, pass } = await withFake("normal");
+    runner.start({ ...input, pieces: null });
+    await pass();
+    expect(fake.log.map((each) => JSON.parse(each.body))).toEqual([
+      { q: input.text, source: "en", target: "ru", format: "text" },
+    ]);
+    expect(now()).toMatchObject({ phase: "done", pieces: [{ i: 0, o: 0, n: input.text.length }] });
+    expect(now().pieces[0]?.out).toBe(fakeTranslate(input.text));
+  });
+
+  it("a piece has its place in UTF-16 units and its length in characters", async () => {
+    const text = "\u{1F600} one\n\ntwo";
+    const { runner, now, pass } = withFetch(server((_, body) => good(body)));
+    runner.start(inputOf(text, fakePlan(text, 5, 131072).pieces));
+    await pass();
+    expect(now().pieces).toMatchObject([
+      { i: 0, o: 0, n: 6, chars: 5, out: "\u{1F600} ONE" },
+      { i: 1, o: 8, n: 3, chars: 3, out: "TWO" },
+    ]);
+  });
+
+  // MUTATION: a piece with `x` starts as `wait` -> observed red
+  it("a too long piece is never sent", async () => {
+    const { input, slices, runner, sent, now, pass, piece } = await withFake("normal");
+    const long = input.pieces?.filter((each) => each.t)[4];
+    const pieces = input.pieces?.map(
+      (each): PlanPiece => (each === long ? { ...each, x: true } : each),
+    );
+    runner.start({ ...input, pieces: pieces ?? null });
+    await pass();
+    expect(piece(4)).toMatchObject({ status: "mark", why: "too-long", out: null });
+    expect(counts(now())).toMatchObject({ total: 24, translated: 23, notTranslated: 1 });
+    const before = now();
+    runner.retry([4]);
+    await pass();
+    expect(runner.state()).toBe(before);
+
+    runner.retry([4, 5]);
+    await pass();
+    expect(sent.map((each) => each.req.q)).not.toContain(slices[4]);
+    expect(sent).toHaveLength(24);
+    expect(piece(4)).toMatchObject({ status: "mark", why: "too-long" });
+    expect(now().phase).toBe("done");
+  });
+
+  it("a plan with no piece to send ends at once", () => {
+    const { runner, states, sent } = withFetch(server((_, body) => good(body)));
+    runner.start(inputOf("\n\n\n", [{ o: 0, n: 3, t: false }]));
+    expect(states).toMatchObject([{ phase: "done", pieces: [], activeMs: 0, startedAtMs: null }]);
+    expect(sent).toHaveLength(0);
+  });
+});
+
+describe("a 200 answer", () => {
+  it("cache hits", async () => {
+    const { input, runner, now, pass, having } = await withFake("cacheHits");
+    runner.start(input);
+    await pass();
+    expect(having("cache")).toEqual([4, 13, 22]);
+    expect(counts(now())).toMatchObject({ cache: 3, translated: 24, notTranslated: 0 });
+  });
+
+  // MUTATION: the field `fallback` is not read -> observed red
+  it("a marked answer is never ok", async () => {
+    const run = await withFake("fallbackMark", {}, { checkUnchanged: false });
+    run.runner.start(run.input);
+    await run.pass();
+    expect(run.having("mark")).toEqual([6, 17]);
+    for (const i of [6, 17]) {
+      expect(run.piece(i)).toMatchObject({ why: "fallback", out: run.slices[i] });
+    }
+    expect(counts(run.now())).toMatchObject({ translated: 22, notTranslated: 2 });
+    expect(run.now().phase).toBe("done");
+  });
+
+  // MUTATION: the mark is read by its truth value -> observed red
+  it("an empty string in fallback is also a mark, and a cache hit does not hide it", async () => {
+    const body = { translatedText: "Half a text", fallback: "" };
+    const headers = { "X-Translate-Stats": "1", "X-Translate-Cache": "hit" };
+    const { runner, pass, piece } = withFetch(server(() => json(200, body, headers)));
+    runner.start(planned(1));
+    await pass();
+    expect(piece(0)).toMatchObject({ status: "mark", why: "fallback", out: "Half a text" });
+    expect(piece(0).stats).toEqual({ cache: "hit" });
+  });
+
+  // MUTATION: no check for an empty answer -> observed red
+  it.each(["", " \n"])("an empty answer is a mark: %j", async (translatedText) => {
+    for (const fallback of [undefined, "incomplete"]) {
+      const { runner, pass, piece } = withFetch(
+        server(() => json(200, { translatedText, fallback })),
+      );
+      runner.start(planned(1));
+      await pass();
+      // No `out`: the join then gives the source text and not a hole.
+      expect(piece(0)).toMatchObject({
+        status: "mark",
+        why: "empty",
+        message: NO_TEXT,
+        out: null,
+      });
+    }
+  });
+
+  // MUTATION: the check for an unchanged answer is always on -> observed red
+  it("an unchanged answer is a mark only with checkUnchanged", async () => {
+    for (const checkUnchanged of [true, undefined]) {
+      const on = await withFake("unchanged", {}, { checkUnchanged });
+      on.runner.start({ ...on.input, pieces: null });
+      await on.pass();
+      expect(on.piece(0)).toMatchObject({
+        status: "mark",
+        why: "unchanged",
+        message: UNCHANGED,
+        out: on.input.text,
+      });
+    }
+
+    const off = await withFake("unchanged", {}, { checkUnchanged: false });
+    off.runner.start(off.input);
+    await off.pass();
+    expect(off.having("ok")).toEqual(range(0, 23));
+  });
+
+  it("a piece without letters can come back unchanged", async () => {
+    const { runner, pass, piece } = withFetch(server((_, body) => good(body)));
+    runner.start(inputOf("12 500", null));
+    await pass();
+    expect(piece(0)).toMatchObject({ status: "ok", out: "12 500" });
+  });
+
+  it("an answer that is not JSON or has no text is a mark", async () => {
+    const answers = [() => new Response("<html>", { status: 200 }), () => json(200, {})];
+    for (const answer of answers) {
+      const { runner, now, pass, piece } = withFetch(server(answer));
+      runner.start(planned(1));
+      await pass();
+      expect(piece(0)).toMatchObject({ status: "mark", why: "refused", out: null });
+      expect(now().phase).toBe("done");
+    }
+  });
+
+  it("keeps the statistics and the time of the request", async () => {
+    const { fake, input, runner, now, pass, piece } = await withFake("normal", { hold: true });
+    runner.start(input);
+    await pass(700);
+    fake.release(1);
+    await pass();
+    expect(piece(0)).toMatchObject({ ms: 700, stats: { calls: 1, timeMs: 250, cache: "miss" } });
+    const repaired = now().pieces.map((each) => ({ ...each, stats: { repairs: 2 } }));
+    expect(counts({ ...now(), pieces: repaired }).repairs).toBe(48);
+    expect(counts(now()).repairs).toBe(0);
+  });
+});
+
+describe("429", () => {
+  it("429 waits, halves and recovers", async () => {
+    const { input, slices, runner, states, now, pass, having, timesOf } = await withFake("busy429");
+    runner.start(input);
+    await pass();
+    const lower = states.filter((state) => state.parallelNow < 8);
+    expect(lower[0]?.parallelNow).toBe(4);
+    expect(lower[0]?.pieces[0]).toMatchObject({ status: "wait", againAtMs: 1000 });
+    expect(having("wait")).toEqual([0, 1, 2]);
+    expect(now().phase).toBe("running");
+
+    await pass(999);
+    expect(timesOf(slices[0] ?? "")).toEqual([0]);
+    await pass(1);
+    expect(having("ok")).toEqual(range(0, 23));
+    for (const i of [0, 1, 2]) expect(timesOf(slices[i] ?? "")).toEqual([0, 1000]);
+    expect(states.flatMap((state) => state.pieces).filter((p) => p.status === "fail")).toEqual([]);
+    // Three halvings give 1. Then 24 good answers raise it two times.
+    expect(Math.min(...states.map((state) => state.parallelNow))).toBe(1);
+    expect(now()).toMatchObject({ phase: "done", parallelNow: 3 });
+  });
+
+  // MUTATION: the limit is `input.parallel`, not `parallelNow` -> observed red
+  it("starts no request while too many are open after a 429", async () => {
+    const { input, runner, states, now, pass } = await withFake("busy429");
+    runner.start(input);
+    await pass(5000);
+    expect(counts(now()).translated).toBe(24);
+    let before: RunState | undefined;
+    for (const state of states) {
+      const starts = state.pieces.some(
+        (each, i) => each.status === "run" && before?.pieces[i]?.status !== "run",
+      );
+      if (starts) expect(counts(state).running).toBeLessThanOrEqual(state.parallelNow);
+      before = state;
+    }
+  });
+
+  it("the 429 steps without Retry-After, with no limit on the tries", async () => {
+    const { runner, now, pass, sent } = withFetch(
+      server((count, body) => (count <= 8 ? json(429, {}) : good(body))),
+    );
+    runner.start(planned(1));
+    for (let second = 0; second < 80; second++) await pass(1000);
+    const times = sent.map((each) => each.at / 1000);
+    const steps = times.slice(1).map((at, i) => at - (times[i] ?? 0));
+    expect(steps).toEqual([1, 2, 4, 8, 15, 15, 15, 15]);
+    expect(now()).toMatchObject({ phase: "done", parallelNow: 1, pieces: [{ status: "ok" }] });
+  });
+
+  it("the steps start again after another answer", async () => {
+    const status = [429, 429, 503, 429, 200];
+    const { runner, pass, sent } = withFetch(
+      server((count, body) =>
+        status[count - 1] === 200 ? good(body) : json(status[count - 1] ?? 500, {}),
+      ),
+    );
+    runner.start(planned(1));
+    for (let second = 0; second < 10; second++) await pass(1000);
+    expect(sent.map((each) => each.at)).toEqual([0, 1000, 3000, 5000, 6000]);
+  });
+
+  it("a later piece goes on while an earlier one waits", async () => {
+    const { runner, pass, having } = withFetch(
+      server((count, body) => (count === 1 ? json(429, {}, { "Retry-After": "60" }) : good(body))),
+    );
+    runner.start(planned(5, { parallel: 1 }));
+    await pass();
+    expect(having("ok")).toEqual([1, 2, 3, 4]);
+    expect(having("wait")).toEqual([0]);
+  });
+});
+
+describe("no answer", () => {
+  it("network cut gives two more tries, then fail", async () => {
+    const { input, slices, runner, now, pass, piece, having, timesOf } =
+      await withFake("networkCut");
+    runner.start(input);
+    await pass(2000);
+    expect(piece(13)).toMatchObject({ status: "wait", againAtMs: 10_000 });
+    expect(now().phase).toBe("running");
+    await pass(8000);
+    await pass(60_000);
+    expect(timesOf(slices[13] ?? "")).toEqual([0, 2000, 10_000]);
+    expect(piece(13)).toMatchObject({ status: "fail", why: null, message: NO_ANSWER, out: null });
+    expect(having("ok")).toHaveLength(23);
+    expect(counts(now())).toMatchObject({ translated: 23, notTranslated: 1 });
+    expect(now()).toMatchObject({ phase: "done", activeMs: 10_000 });
+  });
+
+  it("503 the same", async () => {
+    const { input, runner, sent, now, pass, having } = await withFake("down503");
+    runner.start(input);
+    await pass(10_000);
+    expect(having("fail")).toEqual(range(0, 23));
+    expect(sent).toHaveLength(72);
+    expect(now().phase).toBe("done");
+  });
+});
+
+describe("403 and the other errors", () => {
+  it("403 stops the run and keeps finished pieces", async () => {
+    let key: string | null = null;
+    let answered = 0;
+    const fetchFn = server((_, body) => {
+      if (body.api_key !== "k" && answered >= 5) return json(403, { error: "Invalid API key" });
+      answered++;
+      return good(body);
+    });
+    const { runner, now, pass, having, sent } = setup(createApi(fetchFn, () => key).translate);
+    runner.start(planned(24));
+    await pass(5000);
+    expect(now()).toMatchObject({ phase: "need-key", startedAtMs: null, activeMs: 0 });
+    expect(having("ok")).toEqual(range(0, 4));
+    expect(having("wait")).toEqual(range(5, 23));
+    const before = sent.length;
+    await pass(60_000);
+    expect(sent).toHaveLength(before);
+
+    key = "k";
+    runner.resume();
+    await pass();
+    expect(having("ok")).toEqual(range(0, 23));
+    expect(now().phase).toBe("done");
+  });
+
+  it("another error marks the piece with the server text", async () => {
+    const { runner, now, pass, piece } = withFetch(
+      server((count, body) =>
+        count === 1 ? json(400, { error: "Invalid request: x" }) : good(body),
+      ),
+    );
+    runner.start(planned(3));
+    await pass();
+    expect(piece(0)).toMatchObject({
+      status: "mark",
+      why: "refused",
+      message: "Invalid request: x",
+      out: null,
+    });
+    expect(counts(now())).toMatchObject({ translated: 2, notTranslated: 1 });
+    expect(now().phase).toBe("done");
+  });
+});
+
+describe("cancel, continue and retry", () => {
+  it("cancel keeps finished pieces and continue ends the run", async () => {
+    const run = await withFake("normal", { hold: true });
+    const { fake, input, runner, now, pass, having, sent } = run;
+    runner.start(input);
+    await pass();
+    fake.release(6);
+    await pass();
+    const open = sent.filter((each) => having("run").includes(each.i));
+    expect(open).toHaveLength(8);
+    runner.cancel();
+    expect(open.every((each) => each.signal?.aborted)).toBe(true);
+    await pass(60_000);
+    expect(having("ok")).toEqual(range(0, 5));
+    expect(having("wait")).toEqual(range(6, 23));
+    expect(now().phase).toBe("stopped");
+    expect(counts(now())).toMatchObject({ waiting: 18, running: 0 });
+    expect(sent).toHaveLength(14);
+
+    runner.resume();
+    fake.release();
+    await pass();
+    expect(having("ok")).toEqual(range(0, 23));
+    expect(now().phase).toBe("done");
+    expect(sent.slice(14).map((each) => each.i)).toEqual(range(6, 23));
+  });
+
+  it("activeMs is only the time in which the run runs", async () => {
+    const { fake, input, runner, now, pass } = await withFake("normal", { hold: true });
+    runner.start(input);
+    expect(now()).toMatchObject({ activeMs: 0, startedAtMs: 0 });
+    await pass(1000);
+    runner.cancel();
+    expect(now()).toMatchObject({ activeMs: 1000, startedAtMs: null });
+    await pass(5000);
+    runner.resume();
+    expect(now()).toMatchObject({ activeMs: 1000, startedAtMs: 6000 });
+    await pass(2000);
+    fake.release();
+    await pass(100);
+    expect(now()).toMatchObject({ phase: "done", activeMs: 3000, startedAtMs: null });
+  });
+
+  it("retry sends only the named pieces", async () => {
+    const { fake, input, slices, runner, sent, now, pass, piece } = await withFake("fallbackMark");
+    runner.start(input);
+    await pass();
+    fake.set("normal");
+    runner.retry([6, 17]);
+    const cleared = { status: "run", why: null, message: null, out: null, stats: null, ms: null };
+    expect(piece(6)).toMatchObject(cleared);
+    expect(now().phase).toBe("running");
+    await pass();
+    expect(sent.slice(24).map((each) => each.req.q)).toEqual([slices[6], slices[17]]);
+    expect(counts(now())).toMatchObject({ translated: 24, notTranslated: 0 });
+    expect(now().phase).toBe("done");
+
+    runner.retry([3], { noCache: true });
+    await pass();
+    runner.retry([3]);
+    await pass();
+    expect(sent.slice(26).map((each) => [each.i, each.req.no_cache])).toEqual([
+      [3, true],
+      [3, undefined],
+    ]);
+  });
+
+  it("a failed piece gets all its tries again", async () => {
+    const { input, slices, runner, pass, piece, timesOf } = await withFake("networkCut");
+    runner.start(input);
+    await pass(10_000);
+    runner.retry([13]);
+    await pass(10_000);
+    expect(timesOf(slices[13] ?? "")).toEqual([0, 2000, 10_000, 10_000, 12_000, 20_000]);
+    expect(piece(13).status).toBe("fail");
+  });
+
+  it("retry of a waiting piece keeps the time that the server asked for", async () => {
+    const { runner, pass, sent } = withFetch(
+      server((count, body) => (count === 1 ? json(429, {}, { "Retry-After": "30" }) : good(body))),
+    );
+    runner.start(planned(1));
+    await pass(1000);
+    runner.retry([0]);
+    await pass(60_000);
+    expect(sent.map((each) => each.at)).toEqual([0, 30_000]);
+  });
+
+  it("no_cache stays when the piece must wait", async () => {
+    const { runner, pass, sent } = withFetch(
+      server((count, body) => (count === 2 ? json(429, {}) : good(body))),
+    );
+    runner.start(planned(1));
+    await pass();
+    runner.retry([0], { noCache: true });
+    await pass(1000);
+    expect(sent.map((each) => each.req.no_cache)).toEqual([undefined, true, true]);
+  });
+
+  it("calls that do not fit the phase do nothing", async () => {
+    const { fake, input, runner, states, sent, now, pass } = await withFake("normal", {
+      hold: true,
+    });
+    runner.cancel();
+    runner.resume();
+    runner.retry([0]);
+    expect(runner.state()).toBeNull();
+    expect(states).toHaveLength(0);
+
+    runner.start(input);
+    const running = now();
+    runner.start({ ...input, target: "et" });
+    runner.resume();
+    runner.retry([]);
+    runner.retry([99, -1]);
+    expect(now()).toBe(running);
+    // A piece with an open request is not sent a second time.
+    runner.retry([0]);
+    expect(now()).toBe(running);
+    await pass();
+    expect(sent).toHaveLength(8);
+
+    fake.release();
+    await pass();
+    const done = now();
+    runner.cancel();
+    runner.resume();
+    expect(now()).toBe(done);
+  });
+});
+
+describe("an older run", () => {
+  it("a late answer changes nothing", async () => {
+    const { fake, input, runner, now, pass } = await withFake("normal", { hold: true });
+    runner.start(input);
+    await pass();
+    runner.cancel();
+    const other = planned(24, {}, "Another");
+    runner.start(other);
+    fake.release();
+    await pass();
+    const sources = other.pieces?.filter((each) => each.t) ?? [];
+    expect(now().pieces.map((each) => each.out)).toEqual(
+      sources.map((each) => fakeTranslate(other.text.slice(each.o, each.o + each.n))),
+    );
+  });
+
+  // MUTATION: the answer of a cancelled request is used -> observed red
+  it("a late answer changes nothing, also from a client that does not stop", async () => {
+    const answers: (() => void)[] = [];
+    const { runner, states, pass } = setup(
+      ({ q }) =>
+        new Promise((done) => {
+          const value = { text: `late ${q}`, fallback: null, detected: null, stats: {} };
+          answers.push(() => done({ ok: true, value }));
+        }),
+    );
+    const answerAll = async () => {
+      for (const answer of answers.splice(0)) answer();
+      await pass();
+    };
+    const steps = [
+      () => runner.cancel(),
+      () => {
+        runner.cancel();
+        runner.resume();
+      },
+      () => {
+        runner.cancel();
+        runner.start(planned(3, {}, "Another"));
+      },
+      () => runner.load({ input: planned(2), pieces: [], activeMs: 0 }),
+      () => runner.dispose(),
+    ];
+    for (const step of steps) {
+      runner.cancel();
+      runner.start(planned(3));
+      const late = answers.splice(0);
+      step();
+      const before = runner.state();
+      const reported = states.length;
+      for (const answer of late) answer();
+      await pass();
+      expect(runner.state()).toBe(before);
+      expect(states).toHaveLength(reported);
+      await answerAll();
+    }
+    expect(runner.state()).toBeNull();
+  });
+
+  it("a wait that ends after cancel sends nothing", async () => {
+    const { runner, pass, sent, now } = withFetch(server(() => json(503, {})));
+    runner.start(planned(2));
+    await pass();
+    runner.cancel();
+    await pass(60_000);
+    expect(sent).toHaveLength(2);
+    expect(now().phase).toBe("stopped");
+    runner.resume();
+    await pass();
+    runner.dispose();
+    await pass(60_000);
+    expect(sent).toHaveLength(4);
+  });
+
+  it("dispose and load cancel the open requests", () => {
+    const { runner, sent } = setup(() => new Promise(() => {}));
+    runner.start(planned(2));
+    runner.load({ input: planned(1), pieces: [], activeMs: 0 });
+    runner.start(planned(1));
+    runner.dispose();
+    expect(sent.map((each) => each.signal?.aborted)).toEqual([true, true, true]);
+  });
+});
+
+describe("the state", () => {
+  // MUTATION: each change copies all pieces -> observed red
+  it("only the changed piece object is new", async () => {
+    for (const { parallel, same } of [
+      { parallel: 24, same: 23 },
+      // Here the answer also starts the next piece.
+      { parallel: 8, same: 22 },
+    ]) {
+      const { fake, input, runner, now, pass } = await withFake(
+        "normal",
+        { hold: true },
+        { parallel },
+      );
+      runner.start(input);
+      await pass();
+      const before = now();
+      fake.release(1);
+      await pass();
+      expect(now().pieces).not.toBe(before.pieces);
+      expect(now().pieces.filter((each, i) => each === before.pieces[i])).toHaveLength(same);
+      expect(before.pieces[0]?.status).toBe("run");
+    }
+  });
+
+  it("load restores a saved run", async () => {
+    const first = await withFake("fallbackMark");
+    first.runner.start(first.input);
+    await first.pass();
+    const { input, pieces, activeMs } = first.now();
+    const saved = JSON.parse(JSON.stringify({ input, pieces, activeMs: activeMs + 500 }));
+
+    const { runner, now, pass, sent, states } = withFetch(server((_, body) => good(body)));
+    runner.load(saved);
+    expect(states).toHaveLength(1);
+    expect(now()).toMatchObject({ phase: "done", activeMs: 500, parallelNow: 8 });
+    expect(now().pieces).toEqual(pieces);
+    runner.retry([6, 17]);
+    await pass();
+    expect(sent.map((each) => each.i)).toEqual([6, 17]);
+    expect(counts(now())).toMatchObject({ translated: 24, notTranslated: 0 });
+  });
+
+  it("a loaded run that did not end is stopped and can continue", async () => {
+    const { fake, input, runner, now, pass } = await withFake("busy429", { hold: true });
+    runner.start(input);
+    fake.release(4);
+    await pass();
+    const { pieces, activeMs } = now();
+    expect(pieces[0]).toMatchObject({ status: "wait", againAtMs: 1000 });
+
+    const second = withFetch(server((_, body) => good(body)));
+    second.runner.load({ input, pieces, activeMs });
+    expect(second.now().phase).toBe("stopped");
+    expect(second.having("run")).toEqual([]);
+    // The time of the next try is a time of the older clock.
+    expect(second.now().pieces.every((each) => each.againAtMs === null)).toBe(true);
+    expect(second.sent).toHaveLength(0);
+    second.runner.resume();
+    await second.pass();
+    expect(second.having("ok")).toEqual(range(0, 23));
+    expect(second.sent).toHaveLength(23);
+  });
+});

@@ -17,7 +17,8 @@ export type Timers = { now(): number; sleep(ms: number, signal: AbortSignal): Pr
 
 const DELAY_MS = 600;
 /** The waits before the two more tries when there is no answer. */
-const GONE_STEPS_MS = [2000, 8000];
+export const GONE_STEPS_MS = [2000, 8000];
+export const NO_ANSWER = "No answer from the server";
 
 export function createPlanner(deps: {
   api: Pick<Api, "plan">;
@@ -78,7 +79,7 @@ export function createPlanner(deps: {
       } else {
         waitMs = GONE_STEPS_MS[goneCount++];
       }
-      if (waitMs === undefined) return set({ kind: "error", message: "No answer from the server" });
+      if (waitMs === undefined) return set({ kind: "error", message: NO_ANSWER });
       await timers.sleep(waitMs, signal);
     }
     return { kind: "none" };
