@@ -16,7 +16,7 @@ import pytest
 from ltbridge.config import Config
 from ltbridge.core import errors
 
-from tests.unit.fake_engine import FakeEngine, Reply, post_translate
+from tests.unit.fake_engine import FakeEngine, Reply, fake_translate, post_translate
 
 #: Past the grace: the 200 is on the wire before the engine fails.
 _SLOW_S = 1.5
@@ -204,6 +204,37 @@ async def test_marked_piece_keeps_the_body_form() -> None:
     assert list(answer) == ["fallback", "translatedText", "untranslatedChars"]
     assert answer["translatedText"] == q
     assert answer["fallback"] == "incomplete"
+
+
+@pytest.mark.parametrize(
+    "fmt,parts",
+    [
+        ("text", ["Good first text.\n\n", "Bad second text.", "\n\nGood last text."]),
+        ("html", ["<p>Good first text.</p><p>", "Bad second text.", "</p> 5 <"]),
+    ],
+    ids=["text", "html_open_end"],
+)
+async def test_partly_filled_piece_is_a_mix(fmt: str, parts: list[str]) -> None:
+    """One paragraph always fails: the marked body holds its source text between translated
+    text. So a client must not read the source of a marked piece from ``translatedText``
+    (``docs/bridge-api.md``, "How a client joins the pieces").
+
+    MUTATION: the ``filled_units`` branch of ``execute`` returns ``q`` -> observed red (both
+    cases).
+    """
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content="") if "Bad" in unit else Reply()
+
+    before, bad, after = parts
+    payload = {"q": "".join(parts), "source": "en", "target": "ru", "format": fmt, "piece": True}
+    status, body = await _post(FakeEngine(reply=reply), payload)
+    assert status == 200
+    assert json.loads(body) == {
+        "fallback": "incomplete",
+        "translatedText": fake_translate(before) + bad + fake_translate(after),
+        "untranslatedChars": len(bad),
+    }
 
 
 @pytest.mark.parametrize("hook_raises", [False, True], ids=["hook", "hook_raises"])

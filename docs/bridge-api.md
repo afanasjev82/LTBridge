@@ -155,14 +155,14 @@ text:
   a comment that later text could still close. Without this rule, the end of one piece
   and the start of the next could join into a tag, and visible text would disappear with
   no mark. A source piece that itself ends so is repaired (text runs are escaped) or
-  marked, and a marked answer of this kind returns the source text, not the engine text.
-  A piece that is marked can still end inside such an open `<`. Treat a marked piece as
-  not translated.
+  marked. If this check is the only reason for the mark, the answer is the source text,
+  not the engine text. A piece that is marked can still end inside such an open `<`.
+  Treat a marked piece as not translated.
 
 The body form, the marks (`fallback`) and the statistics headers are those of
-`/translate`. The cache of smartech-translate uses the whole request body as its key, so
-the answer to a piece is never given to a client that sent the same text without the
-field.
+`/translate`. A cache in front of the server must use the whole request body as its key,
+so that the answer to a piece is never given to a client that sent the same text without
+the field.
 
 The outer whitespace of the answer to a piece is not defined, and the server does not
 strip it. A client uses the whitespace of its own source text.
@@ -175,8 +175,10 @@ strip it. A client uses the whitespace of its own source text.
    up to `limits.parallel`.
 3. Copy each piece with `t: false` as it is.
 4. Keep the order of the plan, and join. Do not trim the pieces.
-5. An answer with `fallback` is not translated. Show it as not translated (the answer
-   holds the source text).
+5. An answer with `fallback` is not complete. `translatedText` can hold source text, or a
+   mix of translated and source text; `untranslatedChars` gives the number of source
+   characters that count as not translated. Mark the piece as not translated, and for a
+   retry send your own source piece again.
 6. Show an `x` piece as not translated, too long.
 
 ## Known differences from one request
