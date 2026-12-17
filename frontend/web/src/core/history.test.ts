@@ -95,6 +95,47 @@ describe("history", () => {
     expect(createHistory(memoryBackend(), kv).keep()).toBe(false);
   });
 
+  const throws = () => {
+    throw new Error("refused");
+  };
+  // MUTATION: a failed write does not set unsaved -> observed red (the two rows with a failed write)
+  // MUTATION: setKeep does not set memoryKeep -> observed red (all rows)
+  it.each([
+    ["the write fails, the store is empty", { getItem: () => null, setItem: throws }],
+    ["the write fails, the store has the old value", { getItem: () => "1", setItem: throws }],
+    ["the read fails", { getItem: throws, setItem: () => {} }],
+    ["the read and the write fail", { getItem: throws, setItem: throws }],
+    ["there is no key value store", null],
+  ])("the switch can be turned off and on when %s", async (_name, kv) => {
+    const backend = memoryBackend();
+    const h = createHistory(backend, kv);
+    expect(h.keep()).toBe(true);
+    h.setKeep(false);
+    expect(h.keep()).toBe(false);
+    expect(await h.save(entry("a", 1))).toBe("off");
+    expect(backend.rows.size).toBe(0);
+    h.setKeep(true);
+    expect(h.keep()).toBe(true);
+    expect(await h.save(entry("a", 1))).toBe("saved");
+  });
+
+  // MUTATION: a good write does not clear unsaved -> observed red
+  it("after a good write the store decides again", () => {
+    const kv = memoryKv();
+    let full = true;
+    const h = createHistory(memoryBackend(), {
+      getItem: kv.getItem,
+      setItem: (k, v) => (full ? throws() : kv.setItem(k, v)),
+    });
+    h.setKeep(false);
+    full = false;
+    h.setKeep(false);
+    expect(createHistory(memoryBackend(), kv).keep()).toBe(false);
+    // Another tab turns the switch on.
+    createHistory(memoryBackend(), kv).setKeep(true);
+    expect(h.keep()).toBe(true);
+  });
+
   // MUTATION: the size check is removed (tooBig = false) -> observed red
   it("an entry above 5 MB keeps only the title and the figures", async () => {
     const backend = memoryBackend();

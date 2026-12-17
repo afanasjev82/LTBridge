@@ -53,7 +53,9 @@ export function createHistory(
 } {
   const max = options.max ?? 30;
   const maxBytes = options.maxBytes ?? 5_000_000;
+  // The last choice on this page, and whether the store refused it.
   let memoryKeep = true;
+  let unsaved = false;
 
   async function list(): Promise<HistoryEntry[]> {
     if (!backend) return [];
@@ -66,7 +68,8 @@ export function createHistory(
   }
 
   function keep(): boolean {
-    if (!kv) return memoryKeep;
+    // A refused write leaves an old value in the store: the choice of the user wins.
+    if (!kv || unsaved) return memoryKeep;
     try {
       return kv.getItem(KEEP_KEY) !== "0";
     } catch {
@@ -78,8 +81,10 @@ export function createHistory(
     memoryKeep = on;
     try {
       kv?.setItem(KEEP_KEY, on ? "1" : "0");
+      unsaved = false;
     } catch {
       // The value stays in memory for this page.
+      unsaved = true;
     }
   }
 
