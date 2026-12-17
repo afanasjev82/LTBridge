@@ -509,9 +509,13 @@ export function createController(deps: Deps): {
     else if (plan.kind === "ready") start(caps, plan.plan);
   }
 
-  /** An action on the run of now. A `translate` that still waits is then not wanted. */
+  /**
+   * An action on the run of now. A `translate` that still waits is then not wanted. `keyNeeded` goes
+   * to false first, so the page sees a new 403 as a new question.
+   */
   function onThisRun(act: () => void): void {
     wish = null;
+    store.set({ keyNeeded: false });
     act();
   }
 
@@ -519,7 +523,7 @@ export function createController(deps: Deps): {
   function goOn(): void {
     onThisRun(() => {
       if (!isHalted(store.get().run)) return;
-      store.set({ notice: null, keyNeeded: false });
+      store.set({ notice: null });
       runner.resume();
     });
   }
@@ -544,7 +548,7 @@ export function createController(deps: Deps): {
 
   async function load(): Promise<void> {
     void enqueue(async () => store.set({ history: await history.list() }));
-    store.set({ boot: { kind: "loading" } });
+    store.set({ boot: { kind: "loading" }, keyNeeded: false });
     const info = await patient(() => api.info());
     if (!info) return;
     let caps = capsFrom(info.value, null);
@@ -669,7 +673,7 @@ export function createController(deps: Deps): {
       if (!entry) return;
       // The run of now is newer than its own entry, and complete also when the entry is not.
       if (runNow !== null && entryId === id) {
-        return store.set({ view: "pieces", ask: forgetAsked() });
+        return store.set({ view: "pieces", ask: forgetAsked(), keyNeeded: false });
       }
       if (entry.run === null) return store.set({ toast: ONLY_FIGURES });
 

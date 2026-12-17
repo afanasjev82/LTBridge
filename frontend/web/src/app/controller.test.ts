@@ -200,13 +200,18 @@ describe("boot", () => {
     expect(small.get().notice).toContain("at most 10 bytes");
   });
 
-  it("a 403 at boot asks for the key, and setKey starts the boot again", async () => {
+  // MUTATION: load leaves `keyNeeded` as it is -> observed red
+  it("each 403 at boot asks for the key, and setKey starts the boot again", async () => {
     let refuse = true;
-    const { app, get, pass } = setup("normal", undefined, {
+    const { app, states, get, pass } = setup("normal", undefined, {
       wrap: (inner) => async (input, init) =>
         refuse ? new Response("{}", { status: 403 }) : inner(input, init),
     });
     await app.boot();
+    expect(get()).toMatchObject({ boot: { kind: "down" }, keyNeeded: true });
+    states.length = 0;
+    await app.boot();
+    expect(states[0]?.keyNeeded).toBe(false);
     expect(get()).toMatchObject({ boot: { kind: "down" }, keyNeeded: true });
     refuse = false;
     app.setKey("k", false);
@@ -595,13 +600,17 @@ describe("one run at a time", () => {
     expect([...backend.rows.values()]).toMatchObject([{ id: "id-1", translated: 24 }]);
   });
 
-  it("translate goes on with a run that needs a key, and asks for the key each time", async () => {
-    const { app, fake, backend, states, get, pass, finish, having } = await ready("normal", {
+  // MUTATION: onThisRun leaves `keyNeeded` as it is -> observed red
+  // MUTATION: openEntry of the run of now leaves `keyNeeded` as it is -> observed red
+  it("a run that needs a key goes on, and each action asks for the key again", async () => {
+    const { app, fake, backend, states, get, pass, finish, having } = await ready("fallbackMark", {
       hold: true,
       key: "k",
     });
     app.setText(LONG, "pasted");
     await app.translate();
+    await pass();
+    fake.release(11);
     await pass();
     fake.set("key403");
     fake.release();
@@ -609,16 +618,27 @@ describe("one run at a time", () => {
     expect(get()).toMatchObject({ run: { phase: "need-key" }, keyNeeded: true });
     const done = having("ok");
     expect(done.length).toBeGreaterThan(0);
+    expect(having("mark")).toEqual([6, 17]);
 
-    for (const again of [() => app.translate(), () => app.resume()]) {
+    const actions = [
+      () => app.translate(),
+      () => app.resume(),
+      () => app.retry(6),
+      () => app.again(0),
+      () => app.retryAll(),
+    ];
+    for (const action of actions) {
       states.length = 0;
-      await again();
+      await action();
       await pass();
       // The page opens its key window each time that `keyNeeded` becomes true.
       expect(states[0]?.keyNeeded).toBe(false);
       expect(get()).toMatchObject({ run: { phase: "need-key" }, keyNeeded: true });
       expect(having("ok")).toEqual(done);
     }
+    app.openEntry("id-1");
+    expect(get()).toMatchObject({ run: { phase: "need-key" }, keyNeeded: false });
+
     fake.log.length = 0;
     app.setKey("k", false);
     await finish();
