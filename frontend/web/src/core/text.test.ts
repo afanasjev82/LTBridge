@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { countChars, hasLetters, utf8Bytes, wellFormed } from "./text";
+import { countChars, endsOpen, hasLetters, utf8Bytes, wellFormed } from "./text";
 
 describe("wellFormed", () => {
   it("keeps a good text", () => {
@@ -55,5 +55,65 @@ describe("hasLetters", () => {
   it("is false without a letter", () => {
     expect(hasLetters("12, 5 %\n")).toBe(false);
     expect(hasLetters("")).toBe(false);
+  });
+});
+
+// The table is the one of the server (tests/unit/test_piece_runner.py).
+describe("endsOpen", () => {
+  it.each([
+    "5 <",
+    "5 < \n",
+    "a </",
+    "a <b",
+    'x <a href="u',
+    "x <a href='u",
+    "a <!-- b",
+    "a <!-- b <i>c</i>",
+    'x <a href="u <b>x</b>',
+    "<p <5",
+    "<b<5",
+    "</b<5",
+    "<p href<5",
+    "<i <=",
+    '<b <"',
+    "<b < a",
+    'a <b title="x>y" <5',
+    "</ b",
+    "</5",
+    '</"',
+    "a <? b",
+    "a <!doctype b",
+    "<script>if (a <b) c();</script> d <p <5",
+  ])("is true: %j", (text) => {
+    expect(endsOpen(text)).toBe(true);
+  });
+
+  it.each([
+    "",
+    "a < b",
+    "5 <3",
+    "<b>a</b>",
+    "a &lt;",
+    "<table><tr><td</td></tr></table> text",
+    "<p>a <b</b> g</p>",
+    "a <b <5> c",
+    "a </ b> c",
+    "a </> b",
+    "a <!--> b",
+    "a <!-- <b --> c",
+    "a <? b> c",
+    '<b title="x>y">a</b>',
+    '<p "a>b',
+    "<script>a = '<i d=' + b;</script> c",
+  ])("is false: %j", (text) => {
+    expect(endsOpen(text)).toBe(false);
+  });
+
+  it("is fast for a long broken text", () => {
+    const start = performance.now();
+    const n = 100_000;
+    expect(endsOpen(`<${"a".repeat(n)}`)).toBe(true);
+    expect(endsOpen(`<a ${'b="'.repeat(n)}`)).toBe(true);
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 });

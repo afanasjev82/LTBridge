@@ -1,7 +1,7 @@
 // Sends the pieces of a text and decides for each answer whether the piece is translated.
 import { type Api, backoffMs, type TranslateAnswer } from "./api";
 import { GONE_STEPS_MS, NO_ANSWER, type Timers } from "./planner";
-import { countChars, hasLetters } from "./text";
+import { countChars, endsOpen, hasLetters } from "./text";
 import type { Format, PieceStatus, PlanPiece, Stats, TranslateRequest, Why } from "./types";
 
 /**
@@ -84,15 +84,20 @@ function piecesOf({ text, pieces }: RunInput): Piece[] {
 }
 
 /** What a 200 answer is worth. Only a text that can be a translation gives `ok` or `cache`. */
-function judge(q: string, answer: TranslateAnswer, checkUnchanged: boolean): Outcome {
+function judge(q: string, answer: TranslateAnswer, input: RunInput): Outcome {
   const { text, fallback, stats } = answer;
   // This check is first and for each piece, also one without letters ("12 500"). So an empty text
   // never takes the place of the source text.
   if (text.trim() === "") {
     return { status: "mark", why: "empty", message: NO_TEXT, out: null };
   }
-  if (fallback !== null) return { status: "mark", why: "fallback", message: null, out: text };
-  if (checkUnchanged && text === q && hasLetters(q)) {
+  if (fallback !== null) {
+    // A marked answer can end inside an open tag. Its source takes the place then: the tag would
+    // hide the text of the next piece, which is translated and has no mark.
+    const hides = input.pieces !== null && input.format === "html" && endsOpen(text);
+    return { status: "mark", why: "fallback", message: null, out: hides ? null : text };
+  }
+  if (input.checkUnchanged !== false && text === q && hasLetters(q)) {
     return { status: "mark", why: "unchanged", message: UNCHANGED, out: text };
   }
   const status = stats.cache === "hit" ? "cache" : "ok";
@@ -214,7 +219,7 @@ export function createRunner(deps: {
     if (answer.ok) {
       goodAnswers++;
       const more = goodAnswers % ANSWERS_FOR_ONE_MORE === 0 ? 1 : 0;
-      const outcome = judge(q, answer.value, input.checkUnchanged !== false);
+      const outcome = judge(q, answer.value, input);
       const parallelNow = Math.min(input.parallel, from.parallelNow + more);
       return finish(outcome, answer.value.stats, parallelNow);
     }

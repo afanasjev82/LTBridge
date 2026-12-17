@@ -9,6 +9,7 @@ import {
 import { fakeFetch } from "../../fake/fetch";
 import { manualTimers } from "../../fake/timers";
 import { createApi, type FetchLike, type Result, type TranslateAnswer } from "./api";
+import { joinResult } from "./join";
 import { counts, createRunner, type Piece, type RunInput, type RunState } from "./runner";
 import type { PieceStatus, PlanPiece, TranslateRequest } from "./types";
 
@@ -238,6 +239,43 @@ describe("a 200 answer", () => {
     await pass();
     expect(piece(0)).toMatchObject({ status: "mark", why: "fallback", out: "Half a text" });
     expect(piece(0).stats).toEqual({ cache: "hit" });
+  });
+
+  describe("a marked html answer that ends inside an open tag", () => {
+    const text = "<p>Hi <b>x</b></p>\n\n<p>World</p>";
+    const plan: PlanPiece[] = [
+      { o: 0, n: 18, t: true },
+      { o: 18, n: 2, t: false },
+      { o: 20, n: 12, t: true },
+    ];
+    const translate = async (pieces: PlanPiece[] | null, more: Partial<RunInput>, cut: string) => {
+      const run = withFetch(
+        server((_count, body) =>
+          body.q.startsWith("<p>Hi")
+            ? json(200, { translatedText: cut, fallback: "incomplete" })
+            : good(body),
+        ),
+      );
+      const input = inputOf(text, pieces, more);
+      run.runner.start(input);
+      await run.pass();
+      expect(run.piece(0)).toMatchObject({ status: "mark", why: "fallback" });
+      return joinResult(text, input.pieces, run.now().pieces);
+    };
+
+    // MUTATION: the check for an open end is removed -> observed red
+    it("gives its source, so the next piece stays visible", async () => {
+      const result = await translate(plan, { format: "html" }, "<p>HI <b");
+      expect(result).toBe("<p>Hi <b>x</b></p>\n\n<p>WORLD</p>");
+    });
+
+    it("is used when its end is closed, when it is the whole text, or when it is plain", async () => {
+      expect(await translate(plan, { format: "html" }, "<p>HI <b>x</b></p>")).toBe(
+        "<p>HI <b>x</b></p>\n\n<p>WORLD</p>",
+      );
+      expect(await translate(null, { format: "html" }, "<p>HI <b")).toBe("<p>HI <b");
+      expect(await translate(plan, { format: "text" }, "HI <b")).toBe("HI <b\n\n<p>WORLD</p>");
+    });
   });
 
   // MUTATION: no check for an empty answer -> observed red

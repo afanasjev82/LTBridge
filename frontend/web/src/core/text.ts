@@ -3,6 +3,23 @@ const LONE_SURROGATE = /[\uD800-\uDFFF]/gu;
 const LETTER = /\p{L}/u;
 const encoder = new TextEncoder();
 
+// How a browser reads a "<". A match of "<" alone is one that nothing closes. The end of a tag name
+// and "=" each match in one way only, so a long tag that nothing closes costs no extra time.
+const SPACE = String.raw`[ \t\n\f\r]`;
+const NAME_END = String.raw`(?=[ \t\n\f\r/>])`;
+const VALUE = `=${SPACE}*(?:"[^"]*"|'[^']*'|(?!${SPACE}|["']))`;
+const TAG_REST = `${NAME_END}(?:${VALUE}|[^>=])*>`;
+const MARKUP = new RegExp(
+  [
+    "<!--(?:-?>|[^]*?--!?>)", // a comment
+    "<(?:!(?!--)|[?]|/(?![a-z]))[^>]*>", // a browser reads this as a comment up to the next ">"
+    String.raw`<(script|style)${TAG_REST}(?:[^]*?(?=</\1${NAME_END}))?`, // its body is no markup
+    String.raw`</?[a-z][^ \t\n\f\r/>]*${TAG_REST}`, // a tag; a quoted value can hold ">"
+    "<(?=[a-z/!?]|$)",
+  ].join("|"),
+  "gi",
+);
+
 /** The text with U+FFFD in the place of each lone surrogate. The length in UTF-16 units stays. */
 export function wellFormed(s: string): string {
   // An older browser does not have the method.
@@ -25,4 +42,13 @@ export function countChars(s: string): number {
 /** True when the text has a letter of any script, so there is something to translate. */
 export function hasLetters(s: string): boolean {
   return LETTER.test(s);
+}
+
+/**
+ * True when html ends inside an open tag or comment. The text after it would then become a part of
+ * the tag, and a browser would hide it. The server has the same rule (`ends_open`).
+ */
+export function endsOpen(html: string): boolean {
+  for (const [markup] of html.trimEnd().matchAll(MARKUP)) if (markup === "<") return true;
+  return false;
 }
