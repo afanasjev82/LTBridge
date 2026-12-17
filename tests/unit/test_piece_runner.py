@@ -331,6 +331,21 @@ async def test_piece_with_outer_whitespace_and_without_letters() -> None:
     assert result.fallback is None
 
 
+@pytest.mark.parametrize("fmt", ["text", "html"])
+@pytest.mark.parametrize("q", ["", " \n "])
+async def test_whitespace_piece_makes_no_engine_call(fmt: str, q: str) -> None:
+    """A piece with nothing but whitespace is echoed as it is: no call, no mark.
+
+    MUTATION: remove the whitespace condition in _Run.execute -> observed red.
+    """
+    engine = FakeEngine(reply=_echo)
+    result, _ = await run(q, fmt=fmt, engine=engine, piece=True)
+    assert result.translated == q
+    assert result.fallback is None
+    assert result.stats.calls == 0
+    assert not engine.chats
+
+
 @pytest.mark.parametrize(
     ("name", "fmt", "cut"),
     [

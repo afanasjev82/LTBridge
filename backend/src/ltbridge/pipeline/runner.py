@@ -386,6 +386,9 @@ class _Run:
     async def execute(self) -> tuple[str, str | None, int]:
         """Return ``(translated, fallback, untranslated_chars)``; raise as design 5.6 says."""
         job, q = self.job, self.job.q
+        if job.piece and not q.strip():
+            # Nothing to translate, like a text without letters: served as it came, not marked.
+            return q, None, 0
         await self._set_budget()
         whole = Segment(q, True, KIND_TEXT if self.structure else KIND_HTML)
         # A piece is a unit that the client cut: the unit rules apply from the first call.
