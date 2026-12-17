@@ -22,6 +22,7 @@ SPLIT_FIELDS = [
     "html_texts",
     "html_script_texts",
     "stats_headers",
+    "plan_char_limit",
 ]
 
 

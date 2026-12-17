@@ -122,6 +122,9 @@ class Config:
     # v0.4.0: a client that sends `X-Translate-Stats: 1` gets the numbers of its request as
     # response headers. Off = the header is ignored. Appended last.
     stats_headers: bool = True
+    # Largest text in UTF-8 bytes that `POST /translate_plan` accepts; 0 = no limit.
+    # `/translate` keeps `char_limit`. Appended last.
+    plan_char_limit: int = 5_000_000
 
     def __post_init__(self) -> None:
         """Normalise the loss-proof settings (no other field is touched; nothing raises).
@@ -137,6 +140,9 @@ class Config:
         self.split_max_tokens = max(self.split_max_tokens, 0)
         self.split_parallel = max(self.split_parallel, 1)
         self.split_max_calls = max(self.split_max_calls, 1)
+        if self.plan_char_limit < 0:
+            _log.warning("plan_char_limit is negative: the default 5000000 is used")
+            self.plan_char_limit = 5_000_000
 
     @classmethod
     def from_env(cls) -> Config:
@@ -174,4 +180,5 @@ class Config:
             html_texts=html_flag("LTBRIDGE_HTML_TEXTS", True),
             html_script_texts=html_flag("LTBRIDGE_HTML_SCRIPT_TEXTS", False),
             stats_headers=split_flag("LTBRIDGE_STATS_HEADERS"),
+            plan_char_limit=split_number("LTBRIDGE_PLAN_CHAR_LIMIT", 5_000_000, int),
         )

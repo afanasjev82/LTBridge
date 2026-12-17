@@ -231,6 +231,15 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--plan-char-limit",
+        type=int,
+        default=split_number("LTBRIDGE_PLAN_CHAR_LIMIT", 5_000_000, int),
+        help=(
+            "Largest text in UTF-8 bytes that POST /translate_plan accepts; 0 = no limit. "
+            "/translate keeps --char-limit. Also LTBRIDGE_PLAN_CHAR_LIMIT (default: 5000000)"
+        ),
+    )
+    p.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -340,6 +349,7 @@ def _export_env(config: Config, resolved_model: str | None) -> None:
     os.environ["LTBRIDGE_HTML_TEXTS"] = "1" if config.html_texts else "0"
     os.environ["LTBRIDGE_HTML_SCRIPT_TEXTS"] = "1" if config.html_script_texts else "0"
     os.environ["LTBRIDGE_STATS_HEADERS"] = "1" if config.stats_headers else "0"
+    os.environ["LTBRIDGE_PLAN_CHAR_LIMIT"] = str(config.plan_char_limit)
 
 
 def main() -> None:
@@ -373,6 +383,7 @@ def main() -> None:
         html_texts=args.html_texts,
         html_script_texts=args.html_script_texts,
         stats_headers=args.stats_headers,
+        plan_char_limit=args.plan_char_limit,
     )
 
     # Fail fast, before Granian spawns anything — matches the Rust reference's
