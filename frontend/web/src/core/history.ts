@@ -1,0 +1,144 @@
+// The list of recent translations. The storage is a backend that the page gives in.
+
+import type { Kv } from "./figures";
+import type { Eol } from "./join";
+import type { SavedRun } from "./runner";
+import { utf8Bytes } from "./text";
+import type { Format } from "./types";
+
+export type HistoryEntry = {
+  id: string;
+  savedMs: number;
+  title: string;
+  source: string;
+  target: string;
+  format: Format;
+  fileName: string | null;
+  fileBom: boolean;
+  /** The line ends of the file, null without a file. */
+  eol: Eol | null;
+  model: string | null;
+  translated: number;
+  total: number;
+  chars: number;
+  timeMs: number;
+  tokensIn: number | null;
+  tokensOut: number | null;
+  run: SavedRun | null;
+  slim: boolean;
+};
+
+export type HistoryBackend = {
+  all(): Promise<HistoryEntry[]>;
+  put(e: HistoryEntry): Promise<void>;
+  remove(id: string): Promise<void>;
+  clear(): Promise<void>;
+};
+
+export type SaveResult = "saved" | "slim" | "off" | "failed";
+
+const KEEP_KEY = "ltbridge.keep.v1";
+
+export function createHistory(
+  backend: HistoryBackend | null,
+  kv: Kv | null,
+  options: { max?: number; maxBytes?: number } = {},
+): {
+  available: boolean;
+  list(): Promise<HistoryEntry[]>;
+  save(e: HistoryEntry): Promise<SaveResult>;
+  clear(): Promise<void>;
+  keep(): boolean;
+  setKeep(on: boolean): void;
+} {
+  const max = options.max ?? 30;
+  const maxBytes = options.maxBytes ?? 5_000_000;
+  let memoryKeep = true;
+
+  async function list(): Promise<HistoryEntry[]> {
+    if (!backend) return [];
+    try {
+      const rows = await backend.all();
+      return [...rows].sort((a, b) => b.savedMs - a.savedMs);
+    } catch {
+      return [];
+    }
+  }
+
+  function keep(): boolean {
+    if (!kv) return memoryKeep;
+    try {
+      return kv.getItem(KEEP_KEY) !== "0";
+    } catch {
+      return memoryKeep;
+    }
+  }
+
+  function setKeep(on: boolean): void {
+    memoryKeep = on;
+    try {
+      kv?.setItem(KEEP_KEY, on ? "1" : "0");
+    } catch {
+      // The value stays in memory for this page.
+    }
+  }
+
+  async function prune(): Promise<void> {
+    if (!backend) return;
+    try {
+      const rows = await list();
+      for (const old of rows.slice(max)) await backend.remove(old.id);
+    } catch {
+      // A failed clean-up must not fail the save.
+    }
+  }
+
+  async function save(e: HistoryEntry): Promise<SaveResult> {
+    if (!backend) return "failed";
+    if (!keep()) {
+      let stored = false;
+      try {
+        stored = (await backend.all()).some((row) => row.id === e.id);
+      } catch {
+        stored = false;
+      }
+      if (!stored) return "off";
+    }
+    const tooBig = utf8Bytes(JSON.stringify(e)) > maxBytes;
+    if (!tooBig) {
+      try {
+        await backend.put(e);
+        await prune();
+        return "saved";
+      } catch {
+        // Fall through to the slim form.
+      }
+    }
+    try {
+      await backend.put({ ...e, run: null, slim: true });
+      await prune();
+      return "slim";
+    } catch {
+      return "failed";
+    }
+  }
+
+  async function clear(): Promise<void> {
+    if (!backend) return;
+    try {
+      await backend.clear();
+    } catch {
+      // Nothing more to do.
+    }
+  }
+
+  return { available: backend !== null, list, save, clear, keep, setKeep };
+}
+
+export function titleOf(text: string, fileName: string | null): string {
+  if (fileName) return fileName;
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    if (/\p{L}/u.test(line)) return Array.from(line.trim()).slice(0, 60).join("");
+  }
+  return "Untitled";
+}
