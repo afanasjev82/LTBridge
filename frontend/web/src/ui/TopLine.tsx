@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { isKeyError } from "../app/controller";
-import { NEEDS_KEY } from "../core/planner";
+import { messageOf } from "../app/controller";
 import { useApp, usePage } from "./page";
 
 /** The planner asks again and again until there is a place. The line stays while it asks. */
@@ -16,11 +15,10 @@ function useWaitsForPlan(): boolean {
 export function TopLine() {
   const { controller } = usePage();
   const boot = useApp((state) => state.boot);
-  const notice = useApp((state) => state.notice);
-  const waitsForKey = useApp(({ keyNeeded, plan }) => keyNeeded || isKeyError(plan));
+  const message = useApp(messageOf);
   const waitsForPlan = useWaitsForPlan();
 
-  let line = waitsForKey ? NEEDS_KEY : notice;
+  let line = message;
   if (boot.kind === "busy" || waitsForPlan) line = "Waiting for a free place on the server";
   if (boot.kind === "down") line = boot.cause;
   return (

@@ -33,6 +33,11 @@ export function createDraft(controller: TextOwner) {
     if (timer !== undefined) give("typed");
   }
 
+  function show(): void {
+    settle();
+    if (box) box.value = controller.text();
+  }
+
   return {
     store,
 
@@ -60,7 +65,10 @@ export function createDraft(controller: TextOwner) {
     replace(act: () => void): void {
       settle();
       act();
-      if (box) box.value = controller.text();
+      show();
     },
+
+    /** The controller has another text now. Puts it into the box. A waiting text is dropped. */
+    show,
   };
 }

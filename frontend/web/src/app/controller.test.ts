@@ -7,7 +7,7 @@ import type { Kv } from "../core/figures";
 import type { HistoryBackend, HistoryEntry } from "../core/history";
 import { counts } from "../core/runner";
 import type { PieceStatus, Plan, TranslateRequest } from "../core/types";
-import { type AppState, createController, type Deps } from "./controller";
+import { type AppState, createController, type Deps, messageOf } from "./controller";
 import { LONG_SAMPLE, SHORT_SAMPLE, sampleTarget } from "./samples";
 
 const UNCHANGED = "The server returned the text unchanged. It is possibly not translated";
@@ -763,9 +763,8 @@ describe("the recent translations", () => {
     const { backend } = first;
     const before = backend.rows.get("id-1");
     const { app, fake, get, pass, finish, having } = await ready("normal", undefined, { backend });
-    app.setText(SHORT, "typed");
     app.setTarget("et");
-    app.openEntry("id-1");
+    await app.openEntry("id-1");
     expect(app.text()).toBe(LONG);
     expect(get()).toMatchObject({
       source: "auto",
@@ -838,7 +837,8 @@ describe("the recent translations", () => {
     await first.finish();
 
     const { backend } = first;
-    const more = { backend, newId: () => "new" };
+    let ids = 0;
+    const more = { backend, newId: () => `new-${++ids}` };
     const { app, fake, states, get, pass, finish } = await ready(
       "normal",
       { pieceChars: 99 },
@@ -846,7 +846,7 @@ describe("the recent translations", () => {
     );
     app.setText(paragraphs(24, "Other"), "pasted");
     await pass();
-    app.openEntry("id-1");
+    await app.openEntry("id-1");
     expect(get()).toMatchObject({ way: "whole", planPieces: null });
     // In the piece view a finished run is not started again.
     await app.translate();
@@ -864,7 +864,8 @@ describe("the recent translations", () => {
     expect(app.result()).toBe(LONG.toUpperCase());
     expect([...backend.rows.values()].map((each) => [each.id, each.translated])).toEqual([
       ["id-1", 1],
-      ["new", get().run?.pieces.length],
+      ["new-1", 0], // The text that was on the page.
+      ["new-2", get().run?.pieces.length],
     ]);
   });
 
@@ -904,7 +905,7 @@ describe("the recent translations", () => {
     await pass();
     fake.release(11);
     await pass();
-    app.openEntry("id-1");
+    await app.openEntry("id-1");
     const opened = get().run;
     expect(opened).toMatchObject({ phase: "done", input: { text: SHORT } });
     await pass();
@@ -952,6 +953,150 @@ describe("the recent translations", () => {
     expect(get().run).toBe(run);
   });
 
+  describe("an entry that opens over a text that is not translated", () => {
+    /** A page with the short text as an entry. */
+    async function withEntry(options?: FakeOptions, more?: More) {
+      const parts = await ready("normal", options, more);
+      parts.fake.release(1);
+      parts.app.setText(SHORT, "typed");
+      await parts.app.translate();
+      await parts.finish();
+      expect(parts.get().history).toHaveLength(1);
+      return parts;
+    }
+    const KEPT = "The text that was on the page is now in Recent.";
+    const NOT_OPENED =
+      "Nothing was opened: the text on the page is not kept and would be lost. Delete it first.";
+
+    // MUTATION: openEntry does not keep the text -> observed red
+    // MUTATION: a run with the text of a kept entry is a new entry -> observed red
+    // MUTATION: an entry without an answer opens as a run -> observed red
+    it("keeps a typed text, and its run is the same entry", async () => {
+      const { app, backend, get, pass, finish } = await withEntry();
+      app.setTarget("et");
+      app.setText(LONG, "typed");
+      await app.openEntry("id-1");
+      expect(get()).toMatchObject({ entryId: "id-1", run: { phase: "done" }, toast: KEPT });
+      expect(app.text()).toBe(SHORT);
+      expect(backend.rows.get("id-2")).toMatchObject({
+        translated: 0,
+        target: "et",
+        chars: LONG.length,
+        run: { input: { text: LONG } },
+      });
+
+      app.dismissToast();
+      await app.openEntry("id-2");
+      expect(app.text()).toBe(LONG);
+      expect(get()).toMatchObject({ run: null, target: "et", entryId: "id-2", toast: null });
+      await pass();
+      expect(get()).toMatchObject({ view: "pieces", plan: { kind: "ready" } });
+
+      // A second time nothing is saved again.
+      const before = backend.rows.get("id-2");
+      await app.openEntry("id-1");
+      await app.openEntry("id-2");
+      expect(backend.rows.get("id-2")).toEqual(before);
+      await pass();
+      await app.translate();
+      await finish();
+      expect(app.result()).toBe(LONG.toUpperCase());
+      expect([...backend.rows.values()].map((each) => [each.id, each.translated])).toEqual([
+        ["id-1", 1],
+        ["id-2", 24],
+      ]);
+    });
+
+    it("a text with a plan is kept with the number of its pieces", async () => {
+      const { app, backend, pass } = await withEntry();
+      app.setText(LONG, "pasted");
+      await pass();
+      await app.openEntry("id-1");
+      expect(backend.rows.get("id-2")).toMatchObject({ translated: 0, total: 24 });
+    });
+
+    // MUTATION: only a text without a run is kept -> observed red
+    it("keeps the text of a run with no answer yet", async () => {
+      for (const text of [`${SHORT} And more.`, LONG]) {
+        const { app, fake, backend, get, pass, finish } = await withEntry({ hold: true });
+        app.setText(text, "pasted");
+        await app.translate();
+        await pass();
+        expect(get().run?.phase).toBe("running");
+        await app.openEntry("id-1");
+        expect(get()).toMatchObject({ run: { input: { text: SHORT } }, toast: KEPT });
+        expect(backend.rows.get("id-2")).toMatchObject({ translated: 0 });
+
+        fake.release();
+        await app.openEntry("id-2");
+        await pass();
+        await app.translate();
+        await finish();
+        expect(app.result()).toBe(text.toUpperCase());
+        expect(backend.rows.size).toBe(2);
+      }
+    });
+
+    it("keeps the file of the text", async () => {
+      const { app, get } = await withEntry();
+      app.openFile("a.txt", utf8("One line.\r\nOne more line."));
+      await app.openEntry("id-1");
+      expect(get().file).toBe(null);
+      await app.openEntry("id-2");
+      expect(app.text()).toBe("One line.\r\nOne more line.");
+      expect(get().file).toMatchObject({ name: "a.txt", eol: "crlf" });
+    });
+
+    // MUTATION: an entry opens also when the text is not kept -> observed red
+    // MUTATION: the run is cancelled also when the switch is off -> observed red
+    it("does not open while the text cannot be kept", async () => {
+      const full = memoryBackend({ failPut: (e) => e.run?.input.text !== SHORT });
+      for (const backend of [memoryBackend(), full]) {
+        const { app, fake, get, pass } = await withEntry({ hold: true }, { backend });
+        if (backend !== full) app.setKeep(false);
+        app.setText(LONG, "pasted");
+        await app.openEntry("id-1");
+        expect(app.text()).toBe(LONG);
+        expect(get()).toMatchObject({ run: null, toast: NOT_OPENED });
+
+        await pass();
+        await app.translate();
+        fake.release(3);
+        await pass();
+        app.dismissToast();
+        await app.openEntry("id-1");
+        expect(app.text()).toBe(LONG);
+        expect(get()).toMatchObject({ run: { input: { text: LONG } }, toast: NOT_OPENED });
+        expect(get().run?.pieces.filter(({ status }) => status === "ok")).toHaveLength(3);
+        expect(get().run?.phase).toBe(backend === full ? "stopped" : "running");
+
+        // Without a text nothing can be lost.
+        app.setText(" ", "typed");
+        await app.openEntry("id-1");
+        expect(app.text()).toBe(SHORT);
+      }
+    });
+
+    // MUTATION: openEntry goes on after a change of the text -> observed red
+    it("a change that comes first wins, and the last entry of two", async () => {
+      const { app, backend, get, finish } = await withEntry();
+      app.setText("The second text", "typed");
+      await app.translate();
+      await finish();
+      app.setText("One", "typed");
+      const opening = app.openEntry("id-1");
+      app.setText("One more", "typed");
+      await opening;
+      expect(app.text()).toBe("One more");
+      expect(get()).toMatchObject({ run: null, toast: null });
+
+      await Promise.all([app.openEntry("id-1"), app.openEntry("id-2")]);
+      expect(app.text()).toBe("The second text");
+      const texts = [...backend.rows.values()].map((each) => each.run?.input.text);
+      expect(texts).toEqual([SHORT, "The second text", "One", "One more"]);
+    });
+  });
+
   it("a too large translation keeps its title and figures", async () => {
     const backend = memoryBackend({ failPut: (e) => e.run !== null });
     const { app, get, finish } = await ready("normal", undefined, { backend });
@@ -964,7 +1109,7 @@ describe("the recent translations", () => {
     expect(get().toast).toBe(null);
 
     app.setText("Another text", "typed");
-    app.openEntry("id-1");
+    await app.openEntry("id-1");
     const slim = "Only the title and the figures of this translation were kept.";
     expect(get()).toMatchObject({ toast: slim, run: null, entryId: null });
     expect(app.text()).toBe("Another text");
@@ -1167,6 +1312,19 @@ describe("files", () => {
     expect(app.text()).toBe(SHORT);
   });
 
+  // MUTATION: the line for the key comes before the notice -> observed red
+  it("a refused file gives its message also while a key is missing", async () => {
+    const { app, get, pass } = await ready("key403", { key: "k" });
+    expect(messageOf(get())).toBe(null);
+    app.setText(LONG, "pasted");
+    await pass();
+    expect(messageOf(get())).toBe("The server needs a key");
+    app.openFile("a.docx", utf8("x"));
+    expect(messageOf(get())).toBe("This file type is not known. Known types: .txt, .html, .htm");
+    await app.translate();
+    expect(messageOf(get())).toBe("The server needs a key");
+  });
+
   it("a file that is not UTF-8 asks for its encoding", async () => {
     const { app, get } = await ready();
     app.setText(SHORT, "typed");
@@ -1192,18 +1350,19 @@ describe("files", () => {
     await first.app.translate();
     await first.finish();
     const { backend } = first;
-    const changes: [string, (app: ReturnType<typeof createController>) => void][] = [
+    const changes: [string, (app: ReturnType<typeof createController>) => unknown][] = [
       ["One more text", (app) => app.setText("One more text", "typed")],
       ["", (app) => app.newTranslation()],
       ["Another text", (app) => app.openEntry("id-1")],
     ];
     for (const before of ["", SHORT]) {
       for (const [after, change] of changes) {
-        const { app, get, pass } = await ready("normal", undefined, { backend });
+        const more = { backend, newId: () => "new" };
+        const { app, get, pass } = await ready("normal", undefined, more);
         app.setText(before, "typed");
         app.openFile("a.txt", new Uint8Array([0xcc, 0xee, 0xf1, 0xf2]));
         expect(get().ask?.name).toBe("a.txt");
-        change(app);
+        await change(app);
         expect(get().ask).toBe(null);
         await pass();
         const { run } = get();

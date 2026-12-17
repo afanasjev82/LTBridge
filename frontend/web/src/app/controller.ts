@@ -32,7 +32,14 @@ import {
   sourceFor,
   type Way,
 } from "../core/route";
-import { counts, createRunner, type Piece, piecesOf, type RunState } from "../core/runner";
+import {
+  counts,
+  createRunner,
+  type Piece,
+  piecesOf,
+  type RunInput,
+  type RunState,
+} from "../core/runner";
 import { countChars, utf8Bytes, wellFormed } from "../core/text";
 import type {
   Detected,
@@ -116,6 +123,9 @@ const TOO_LARGE_TO_KEEP =
 const ONLY_FIGURES = "Only the title and the figures of this translation were kept.";
 const NOT_KEPT = "This translation could not be kept.";
 const NOT_DELETED = "The recent translations could not be deleted.";
+const TEXT_KEPT = "The text that was on the page is now in Recent.";
+const NOT_OPENED =
+  "Nothing was opened: the text on the page is not kept and would be lost. Delete it first.";
 const FILE_DROPPED = "The line ends of the file are not kept after an edit.";
 
 /**
@@ -136,9 +146,10 @@ const NO_RESULT = {
   entryId: null,
 } satisfies Partial<AppState>;
 
-export const isKeyError = (plan: PlannerState) =>
-  plan.kind === "error" && plan.message === NEEDS_KEY;
+const isKeyError = (plan: PlannerState) => plan.kind === "error" && plan.message === NEEDS_KEY;
 const isFinished = ({ status }: Piece) => status !== "wait" && status !== "run";
+/** The server had its chance. A piece that is too long is finished from the start. */
+const wasSent = (piece: Piece) => isFinished(piece) && piece.why !== "too-long";
 /** The run did not end and can go on. */
 const isHalted = (run: RunState | null) => run?.phase === "stopped" || run?.phase === "need-key";
 
@@ -148,6 +159,10 @@ const isHalted = (run: RunState | null) => run?.phase === "stopped" || run?.phas
  */
 export const isFinishedInPieces = ({ run, view }: Pick<AppState, "run" | "view">): boolean =>
   run?.phase === "done" && (run.pieces.length > 1 || view === "pieces");
+
+/** Why the page cannot go on. The question for the key stays, so a notice comes before it. */
+export const messageOf = (state: Pick<AppState, "notice" | "keyNeeded" | "plan">): string | null =>
+  state.notice ?? (state.keyNeeded || isKeyError(state.plan) ? NEEDS_KEY : null);
 
 /** A text box has only "\n" as a line end. */
 const inBox = (text: string) => text.replace(/\r\n?/g, "\n");
@@ -167,6 +182,20 @@ const bomOf = (file: FileInfo | null): boolean =>
 
 const declaredBy = (kind: FileKind, bytes: Uint8Array) =>
   kind === "html" ? declaredEncoding(bytes) : null;
+
+/** The file data that an entry has. The text of an entry is always UTF-8. */
+function fileOf({ fileName, fileBom, eol, run }: HistoryEntry): FileInfo | null {
+  if (fileName === null || run === null) return null;
+  return {
+    name: fileName,
+    kind: kindOf(fileName) ?? "txt",
+    bytes: utf8Bytes(run.input.text),
+    encoding: "utf-8",
+    hadBom: fileBom,
+    declared: null,
+    eol: eol ?? "lf",
+  };
+}
 
 function causeOf(error: ApiError): string {
   if (error.kind === "key") return NEEDS_KEY;
@@ -241,7 +270,11 @@ export function createController(deps: Deps): {
   /** Shows the text box. A file stays until its text really changes. */
   editText(): void;
   newTranslation(): void;
-  openEntry(id: string): void;
+  /**
+   * Puts an entry in the place of the text of now. A text that is not translated yet is kept as an
+   * entry first. When the browser does not keep it, nothing opens, and a toast says so.
+   */
+  openEntry(id: string): Promise<void>;
   clearHistory(): Promise<void>;
   setKeep(on: boolean): void;
   setKey(key: string, remember: boolean): void;
@@ -294,6 +327,8 @@ export function createController(deps: Deps): {
   let wish: { waitsFor: "plan" | "key" } | null = null;
   /** What `onRun` sets together with a new run. A run that was only opened is not saved again. */
   let arriving: { patch: Partial<AppState>; opened: boolean } | null = null;
+  /** The entry that waits until the text of now is kept. Each change of the page drops it. */
+  let opening: object | null = null;
   let booting: Promise<void> | null = null;
   /** The work on the history, one job after the other. */
   let jobs: Promise<void> = Promise.resolve();
@@ -346,6 +381,51 @@ export function createController(deps: Deps): {
       }
       store.set(patch);
     });
+  }
+
+  /** True when another text can take the place of this one, and no text is lost. */
+  function isKept(): boolean {
+    const { run, entryId, history: list } = store.get();
+    if (isEmpty() || run?.phase === "done") return true;
+    return list.some((entry) => entry.id === entryId && entry.run !== null);
+  }
+
+  /** The text of now as a run that has sent nothing yet. */
+  function unsent({ planPieces, source, target, format, parallel }: AppState): RunState {
+    const input: RunInput = {
+      text,
+      pieces: planPieces,
+      source,
+      target,
+      format,
+      parallel,
+      checkUnchanged: "sentence",
+    };
+    return {
+      phase: "stopped",
+      input,
+      pieces: piecesOf(input),
+      parallelNow: parallel,
+      activeMs: 0,
+      startedAtMs: null,
+      doneThisRun: 0,
+    };
+  }
+
+  /** Makes an entry of a text that is not translated yet. False = the browser does not keep it. */
+  async function keepText(): Promise<boolean> {
+    if (!history.available || !history.keep()) return false;
+    wish = null;
+    const state = store.get();
+    if (state.run?.phase === "running") {
+      runner.cancel(); // This also saves it.
+    } else {
+      const entryId = state.entryId ?? deps.newId();
+      store.set({ entryId });
+      save(entryOf(state, state.run ?? unsent(state), entryId));
+    }
+    await jobs;
+    return isKept();
   }
 
   // The plan
@@ -402,6 +482,7 @@ export function createController(deps: Deps): {
   /** Ends the run of now. One with a finished piece goes to the history, see `onRun`. */
   function leave(): void {
     wish = null;
+    opening = null;
     const { run } = store.get();
     if (run?.phase === "running" && run.pieces.some(isFinished)) runner.cancel();
     runner.dispose();
@@ -475,12 +556,14 @@ export function createController(deps: Deps): {
   }
 
   function start(caps: ServerCaps, plan: Plan | null): void {
-    const { bytes, source, target, format, parallel, view, selected } = store.get();
+    const { bytes, source, target, format, parallel, view, selected, run, entryId } = store.get();
     const way = chooseWay(bytes, caps, plan);
     const pieces = way === "pieces" && plan ? plan.pieces : null;
     const patch: Partial<AppState> = {
       ...NO_RESULT,
       ...(plan && shownOf(plan)),
+      // The entry of a text that was kept before its first run becomes the entry of this run.
+      entryId: run === null ? entryId : null,
       selected,
       way,
       planPieces: pieces,
@@ -685,8 +768,8 @@ export function createController(deps: Deps): {
       change({ file: null, view: "writing", ask: forgetAsked() }, "now", "");
     },
 
-    openEntry(id) {
-      const { history: list, run: runNow, entryId, caps, parallel } = store.get();
+    async openEntry(id) {
+      const { history: list, run: runNow, entryId } = store.get();
       const entry = list.find((each) => each.id === id);
       if (!entry) return;
       // The run of now is newer than its own entry, and complete also when the entry is not.
@@ -695,39 +778,52 @@ export function createController(deps: Deps): {
       }
       if (entry.run === null) return store.set({ toast: ONLY_FIGURES });
 
-      leave();
-      opensPieces = false;
-      const { input } = entry.run;
-      text = input.text;
-      planner.clear();
-      const { source, target, format, fileName } = entry;
-      const bytes = utf8Bytes(text);
-      let file: FileInfo | null = null;
-      if (fileName !== null) {
-        const kind = kindOf(fileName) ?? "txt";
-        const { fileBom: hadBom, eol } = entry;
-        const encoding = "utf-8";
-        file = { name: fileName, kind, bytes, encoding, hadBom, declared: null, eol: eol ?? "lf" };
+      const mine = {};
+      opening = mine;
+      const mustKeep = !isKept();
+      if (mustKeep) {
+        const kept = await keepText();
+        // The user changed the text, or chose another entry.
+        if (opening !== mine) return;
+        if (!kept) return store.set({ toast: NOT_OPENED });
       }
-      const oneRequest = input.checkUnchanged === "any" ? "legacy" : "whole";
+
+      const { source, target, format } = entry;
+      const { input, pieces } = entry.run;
       const patch: Partial<AppState> = {
-        ...NO_RESULT,
         source,
         target,
         format,
-        file,
-        bytes,
-        chars: countChars(text),
+        file: fileOf(entry),
         ask: forgetAsked(),
+        entryId: id,
+        ...(mustKeep && { toast: TEXT_KEPT }),
+      };
+      if (!pieces.some(wasSent)) {
+        // Nothing is translated yet, so this is the same as a paste of the text.
+        opensPieces = true;
+        return change({ ...patch, view: "writing" }, "now", input.text);
+      }
+
+      leave();
+      opensPieces = false;
+      text = input.text;
+      planner.clear();
+      const oneRequest = input.checkUnchanged === "any" ? "legacy" : "whole";
+      const ofRun: Partial<AppState> = {
+        ...NO_RESULT,
+        ...patch,
+        bytes: utf8Bytes(text),
+        chars: countChars(text),
         notice: null,
         view: "pieces",
         way: input.pieces ? "pieces" : oneRequest,
         planPieces: input.pieces,
         copiedChars: copiedCharsOf(text, input.pieces),
-        entryId: id,
       };
-      arriving = { patch, opened: true };
+      arriving = { patch: ofRun, opened: true };
       // The server of now says how many requests can be open.
+      const { caps, parallel } = store.get();
       runner.load({ ...entry.run, input: caps ? { ...input, parallel } : input });
     },
 

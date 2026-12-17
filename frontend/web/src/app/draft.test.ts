@@ -97,3 +97,16 @@ test("a new box shows the text, and a box that goes away gives its last value", 
   detach();
   expect(given.at(-1)).toEqual(["the last word", "typed"]);
 });
+
+test("show puts the text of the controller into the box and drops a waiting one", () => {
+  const { box, controller, draft, given, type, waiting } = setup();
+  draft.show(); // There is no box yet.
+  draft.attach(box);
+  type("typed");
+  controller.setText("another text", "pasted");
+  draft.show();
+  expect(box.value).toBe("another text");
+  expect(waiting()).toBeNull();
+  vi.advanceTimersByTime(1000);
+  expect(given).toEqual([["another text", "pasted"]]);
+});

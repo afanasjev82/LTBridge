@@ -233,18 +233,24 @@ function Entry({ entry, onOpened }: { entry: HistoryEntry; onOpened(): void }) {
   const isOpen = useApp((state) => state.entryId === entry.id);
   const { id, title, translated, total, slim } = entry;
   const pieces = total === 1 ? "piece" : "pieces";
+
+  async function open(): Promise<void> {
+    // A text that waits would end the run that opens here.
+    draft.flush();
+    await controller.openEntry(id);
+    if (controller.store.get().entryId !== id) return;
+    // An entry without a translation opens in the text box.
+    draft.show();
+    onOpened();
+  }
+
   return (
     <li>
       <button
         type="button"
         data-entry={id}
         aria-current={isOpen ? "location" : undefined}
-        onClick={() => {
-          // A text that waits would end the run that opens here.
-          draft.flush();
-          controller.openEntry(id);
-          if (controller.store.get().entryId === id) onOpened();
-        }}
+        onClick={() => void open()}
       >
         <span className="block truncate" dir="auto" title={title}>
           {title}

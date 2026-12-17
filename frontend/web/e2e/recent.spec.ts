@@ -195,6 +195,90 @@ test("an entry opens also when the text box has a new text", async ({ page, fake
   await expect(boxOf(page)).toHaveValue(TEXT);
 });
 
+// MUTATION: openEntry does not keep the text -> observed red
+// MUTATION: no `draft.show()` after `openEntry` -> observed red
+test("a typed text that is not translated is kept when an entry opens", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await translateShort(page, "Please close the gate.");
+  const typed = "The second text, not translated yet.";
+  await boxOf(page).fill(typed);
+  await openPanel(page);
+  await openEntry(page);
+  await expect(page.locator(".toast")).toHaveText(
+    "The text that was on the page is now in Recent.",
+  );
+  await expect(answerOf(page, 1)).toHaveText("PLEASE CLOSE THE GATE.");
+
+  // An edit of a translated text is also such a text.
+  await buttonOf(page, "Edit text").click();
+  await expect(boxOf(page)).toHaveValue("Please close the gate.");
+  await boxOf(page).fill("EDIT Please close the gate.");
+  if (isPhone(page)) await panelButtonOf(page).click();
+  await expect(entriesIn(page)).toHaveCount(2);
+  await expect(entriesIn(page).first()).toContainText(typed);
+  await expect(entriesIn(page).first()).toContainText("0 of 1 piece");
+  await openEntry(page);
+  await expect(boxOf(page)).toHaveValue(typed);
+
+  // Both are open in the text box, so the box itself changes its text.
+  if (isPhone(page)) await panelButtonOf(page).click();
+  await expect(entriesIn(page)).toHaveCount(3);
+  await openEntry(page);
+  await expect(boxOf(page)).toHaveValue("EDIT Please close the gate.");
+  await page.keyboard.press("Control+Enter");
+  await expect(resultOf(page)).toHaveText("EDIT PLEASE CLOSE THE GATE.");
+  expect(await keptBy(page)).toBe(3);
+});
+
+// MUTATION: only a text without a run is kept -> observed red
+test("a short run with no answer yet is kept when an entry opens", async ({ page, fake }) => {
+  const server = await fake("normal", { hold: true });
+  server.release(1);
+  await open(page);
+  await translateShort(page, "Please close the gate.");
+  const second = "The second text, in flight now.";
+  await boxOf(page).fill(second);
+  await page.keyboard.press("Control+Enter");
+  await expect.poll(() => sentTo(server)).toBe(2);
+  await openPanel(page);
+  await openEntry(page);
+  server.release();
+  await expect(answerOf(page, 1)).toHaveText("PLEASE CLOSE THE GATE.");
+
+  if (isPhone(page)) await panelButtonOf(page).click();
+  await expect(entriesIn(page)).toHaveCount(2);
+  await expect(entriesIn(page).first()).toContainText(second);
+  await openEntry(page);
+  await expect(boxOf(page)).toHaveValue(second);
+  await goOf(page).click();
+  await expect(resultOf(page)).toHaveText(second.toUpperCase());
+  expect(await keptBy(page)).toBe(2);
+});
+
+// MUTATION: an entry opens also when the text is not kept -> observed red
+test("with the switch off, an entry does not take the place of a typed text", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  await openPanel(page);
+  await translateShort(page, "Please close the gate.");
+  await expect(entriesIn(page)).toHaveCount(1);
+  await switchOf(page).click();
+  await boxOf(page).fill("The second text, not translated yet.");
+  await entriesIn(page).getByRole("button").click();
+  await expect(page.locator(".toast")).toContainText("Nothing was opened");
+  await expect(boxOf(page)).toHaveValue("The second text, not translated yet.");
+  await expect(panelOf(page)).toBeVisible();
+  expect(await keptBy(page)).toBe(1);
+
+  await boxOf(page).fill("");
+  await openEntry(page);
+  await expect(answerOf(page, 1)).toHaveText("PLEASE CLOSE THE GATE.");
+});
+
 // MUTATION: the line does not look at `slim` -> observed red
 test("an entry without its text says so", async ({ page, fake }) => {
   await fake("normal");
