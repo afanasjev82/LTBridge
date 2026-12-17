@@ -44,7 +44,19 @@ def test_first_cut_covers_q(q: str, fmt: str) -> None:
 
 def test_kinds() -> None:
     """MUTATION: ``structure_applies`` returns ``fmt == "text"`` -> observed red here and in
-    three tests of ``test_split_runner.py``."""
+
+    - this file: ``test_structure_applies``
+    - ``test_split_runner.py``: ``test_html_without_tags_checked_as_plain_text_with_html_prompt``,
+      ``test_html_comment_only_checked_as_plain_text`` and
+      ``test_html_opaque_spans_split_before_text_cut_and_repair``
+    - ``test_hidden_text_guard.py``:
+      ``test_unit_answer_opening_a_comment_is_never_joined_unmarked``,
+      ``test_unit_answer_ending_in_a_swallow_marker_is_stopped`` and
+      ``test_whole_html_text_with_long_markup_and_short_text_is_not_short``
+    - ``test_html_texts_time.py``:
+      ``test_one_short_html_request_makes_a_fixed_number_of_tokenizer_passes`` and
+      ``test_a_text_of_twice_the_length_makes_the_same_number_of_tokenizer_passes``
+    """
     for q, fmt in [(_TEXT, "text"), (_HTML_COMMENT, "html")]:
         pieces = first_cut(q, 300, fmt=fmt, structure=structure_applies(q, fmt))
         sent = [s for s in pieces if s.send]

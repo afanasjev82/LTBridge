@@ -851,7 +851,7 @@ def create_router(
             plan.chars,
             plan.bytes,
             len(plan.pieces),
-            sum(piece.t for piece in plan.pieces),
+            sum(piece.t and not piece.x for piece in plan.pieces),
             sum(piece.x for piece in plan.pieces),
             sizing.mode,
             time.monotonic() - started,

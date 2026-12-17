@@ -14,14 +14,19 @@ from .helpers import assert_parity, fire_both, last_payload
 
 
 def test_piece_field_is_ignored_like_any_unknown_field(pair) -> None:
+    """The polish adds the full stop of ``q`` to the answer of the engine, which has none.
+
+    MUTATION: ``piece = body.get("piece") is True`` in /translate -> observed red.
+    """
     pair.reset()
     rust, py = fire_both(
         pair,
         "POST",
         "/translate",
-        json_body={"q": "Hello", "source": "en", "target": "ru", "piece": True},
+        json_body={"q": "Hello.", "source": "en", "target": "ru", "piece": True},
     )
     assert_parity(rust, py)
+    assert json.loads(py.body) == {"translatedText": "MOCK_TRANSLATION."}
     assert last_payload(pair.rust) == last_payload(pair.py)
 
 

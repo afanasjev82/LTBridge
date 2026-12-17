@@ -29,6 +29,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     (tmp_path / "index.html").write_text("<html>x</html>")
     (tmp_path / "favicon.ico").write_bytes(b"ico")
     (tmp_path / "other.js").write_text("var a = 1;")
+    (tmp_path / "ui.js").write_text("var c = 3;")
     (tmp_path / "ui" / "app-1a2b.js").write_text("var b = 2;")
     (tmp_path / "ui" / "app-1a2b.css").write_text("a{}")
     (tmp_path / "ui" / "font-3c4d.woff2").write_bytes(b"wOF2")
@@ -63,8 +64,9 @@ def test_woff2_type(client: TestClient) -> None:
         assert r.content == b"wOF2"
 
 
-@pytest.mark.parametrize("path", ["/favicon.ico", "/other.js"])
+@pytest.mark.parametrize("path", ["/favicon.ico", "/other.js", "/ui.js"])
 def test_other_files_have_no_cache_control(client: TestClient, path: str) -> None:
+    """MUTATION: ``startswith("/ui")`` in ``_cache_control`` -> observed red (``/ui.js``)."""
     with client as c:
         assert "cache-control" not in c.get(path).headers
         assert "cache-control" not in c.head(path).headers

@@ -384,7 +384,8 @@ class _Run:
         """Return ``(translated, fallback, untranslated_chars)``; raise as design 5.6 says."""
         job, q = self.job, self.job.q
         if job.piece and not q.strip():
-            # Nothing to translate, like a text without letters: served as it came, not marked.
+            # Nothing but whitespace: there is nothing to translate, so no call is made and q
+            # is served as it came, not marked.
             return q, None, 0
         await self._set_budget()
         whole = Segment(q, True, KIND_TEXT if self.structure else KIND_HTML)

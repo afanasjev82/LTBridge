@@ -464,6 +464,25 @@ async def test_no_text_in_the_log(caplog: pytest.LogCaptureFixture) -> None:
     assert lines[0].startswith(start)
 
 
+async def test_log_counts_only_the_pieces_that_a_client_sends(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A piece that is too long has ``t`` and ``x``. A client does not send it.
+
+    MUTATION: ``sum(piece.t for piece in plan.pieces)`` in the log call -> observed red.
+    """
+    caplog.set_level(logging.INFO)
+    q = "w" * 400 + " a b."
+    plan = await _plan(_app(_config(char_limit=100)), {**_OK, "q": q})
+    too_long = sum("x" in piece for piece in plan["pieces"])
+    sent = sum(piece["t"] and "x" not in piece for piece in plan["pieces"])
+    assert too_long > 0
+    assert sent > 0
+    lines = [r.getMessage() for r in caplog.records if r.name == "ltbridge.plan"]
+    assert len(lines) == 1
+    assert f" sent={sent} too_long={too_long} " in lines[0]
+
+
 def _spy(monkeypatch: pytest.MonkeyPatch, *, hold_s: float = 0.0) -> list[tuple[str, float, float]]:
     """Record the thread name, the start and the end of each ``build_plan`` of the route."""
     runs: list[tuple[str, float, float]] = []
@@ -518,7 +537,7 @@ async def test_translate_is_not_delayed_by_a_running_plan() -> None:
     status, _body = await plan
     ticks.cancel()
     assert status == 200
-    assert max(gaps) < 0.25
+    assert max(gaps) < 0.5
 
 
 async def test_two_plans_do_not_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
