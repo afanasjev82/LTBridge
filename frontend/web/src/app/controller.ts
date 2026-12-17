@@ -271,8 +271,9 @@ export function createController(deps: Deps): {
   editText(): void;
   newTranslation(): void;
   /**
-   * Puts an entry in the place of the text of now. A text that is not translated yet is kept as an
-   * entry first. When the browser does not keep it, nothing opens, and a toast says so.
+   * Puts an entry in the place of the text of now. A text that is not translated yet and a run that
+   * did not end are kept as an entry first. When the browser does not keep all of it, nothing opens,
+   * and a toast says so.
    */
   openEntry(id: string): Promise<void>;
   clearHistory(): Promise<void>;
@@ -328,12 +329,14 @@ export function createController(deps: Deps): {
   /** What `onRun` sets together with a new run. A run that was only opened is not saved again. */
   let arriving: { patch: Partial<AppState>; opened: boolean } | null = null;
   /** The entry that waits until the text of now is kept. Each change of the page drops it. */
-  let opening: object | null = null;
+  let opening: { id: string } | null = null;
   let booting: Promise<void> | null = null;
   /** The work on the history, one job after the other. */
   let jobs: Promise<void> = Promise.resolve();
   /** The entries that the browser refused. The page says it one time for each. */
   const refused = new Set<string>();
+  /** The last save of each entry, while it runs and after it did not keep the text. */
+  const unkept = new Map<string, object>();
 
   function enqueue(job: () => Promise<void>): Promise<void> {
     jobs = jobs.then(job, job);
@@ -371,8 +374,13 @@ export function createController(deps: Deps): {
   }
 
   function save(entry: HistoryEntry): void {
+    const mine = {};
+    unkept.set(entry.id, mine);
+    // The limit must not remove the entry that opens now, or that is open.
+    const spared = () => opening?.id ?? store.get().entryId;
     void enqueue(async () => {
-      const result = await history.save(entry);
+      const result = await history.save(entry, spared);
+      if (result === "saved" && unkept.get(entry.id) === mine) unkept.delete(entry.id);
       const patch: Partial<AppState> = { history: await history.list() };
       if (result === "slim") patch.toast = TOO_LARGE_TO_KEEP;
       if (result === "failed" && history.available && !refused.has(entry.id)) {
@@ -383,12 +391,17 @@ export function createController(deps: Deps): {
     });
   }
 
-  /** True when another text can take the place of this one, and no text is lost. */
-  function isKept(): boolean {
-    const { run, entryId, history: list } = store.get();
-    if (isEmpty() || run?.phase === "done") return true;
-    return list.some((entry) => entry.id === entryId && entry.run !== null);
+  const hasRow = ({ history: list, entryId }: AppState) => list.some(({ id }) => id === entryId);
+
+  /** The entry holds the text and all pieces of now. An older row of a run is not enough. */
+  function isSaved(): boolean {
+    const state = store.get();
+    const { run, entryId } = state;
+    return run?.phase !== "running" && hasRow(state) && !unkept.has(entryId ?? "");
   }
+
+  /** True when another text can take the place of this one, and no text is lost. */
+  const isKept = () => isEmpty() || store.get().run?.phase === "done" || isSaved();
 
   /** The text of now as a run that has sent nothing yet. */
   function unsent({ planPieces, source, target, format, parallel }: AppState): RunState {
@@ -412,11 +425,12 @@ export function createController(deps: Deps): {
     };
   }
 
-  /** Makes an entry of a text that is not translated yet. False = the browser does not keep it. */
+  /** Stops the run and saves the text with its pieces. False = the browser does not keep them. */
   async function keepText(): Promise<boolean> {
-    if (!history.available || !history.keep()) return false;
-    wish = null;
     const state = store.get();
+    // The switch stops only new entries.
+    if (!history.available || !(history.keep() || hasRow(state))) return false;
+    wish = null;
     if (state.run?.phase === "running") {
       runner.cancel(); // This also saves it.
     } else {
@@ -778,7 +792,7 @@ export function createController(deps: Deps): {
       }
       if (entry.run === null) return store.set({ toast: ONLY_FIGURES });
 
-      const mine = {};
+      const mine = { id };
       opening = mine;
       const mustKeep = !isKept();
       if (mustKeep) {
@@ -787,6 +801,8 @@ export function createController(deps: Deps): {
         if (opening !== mine) return;
         if (!kept) return store.set({ toast: NOT_OPENED });
       }
+      const toast = mustKeep && isSaved() ? { toast: TEXT_KEPT } : {};
+      unkept.delete(id); // From now on the page has the state of the row.
 
       const { source, target, format } = entry;
       const { input, pieces } = entry.run;
@@ -797,7 +813,7 @@ export function createController(deps: Deps): {
         file: fileOf(entry),
         ask: forgetAsked(),
         entryId: id,
-        ...(mustKeep && { toast: TEXT_KEPT }),
+        ...toast,
       };
       if (!pieces.some(wasSent)) {
         // Nothing is translated yet, so this is the same as a paste of the text.

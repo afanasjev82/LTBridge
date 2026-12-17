@@ -373,6 +373,25 @@ test("at most 30", async ({ page, fake }) => {
   expect(await keptBy(page)).toBe(30);
 });
 
+// MUTATION: the save names no entry to leave -> observed red
+test("the oldest of 30 stays when it opens over a typed text", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  for (let number = 1; number <= 30; number++) {
+    await translateShort(page, `Text number ${number}.`);
+  }
+  await expect.poll(() => keptBy(page)).toBe(30);
+  await boxOf(page).fill("A typed text.");
+  await openPanel(page);
+  await openEntry(page, 29);
+  await expect(answerOf(page, 1)).toHaveText("TEXT NUMBER 1.");
+
+  await reload(page);
+  await expect(entriesIn(page)).toHaveCount(30);
+  await expect(entriesIn(page).first()).toContainText("A typed text.");
+  await expect(entriesIn(page).last()).toContainText("Text number 1.");
+});
+
 // MUTATION: the panel does not look at `historyAvailable` -> observed red
 test("no IndexedDB", async ({ page, fake }) => {
   await page.addInitScript(() => {

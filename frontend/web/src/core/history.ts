@@ -46,7 +46,11 @@ export function createHistory(
 ): {
   available: boolean;
   list(): Promise<HistoryEntry[]>;
-  save(e: HistoryEntry): Promise<SaveResult>;
+  /**
+   * `spared` gives the id of one more entry that the limit does not remove. It is called after the
+   * entry is stored, because the page can choose another entry while the save runs.
+   */
+  save(e: HistoryEntry, spared?: () => string | null): Promise<SaveResult>;
   /** False when the browser refused: the entries are then still there. */
   clear(): Promise<boolean>;
   keep(): boolean;
@@ -89,18 +93,24 @@ export function createHistory(
     }
   }
 
-  /** Removes the oldest entries above the limit, but never `saved`, also when its time is old. */
-  async function prune(saved: string): Promise<void> {
+  /** Removes the oldest entries above the limit, but never `saved` or `spared`, also old ones. */
+  async function prune(saved: string, spared: () => string | null): Promise<void> {
     if (!backend) return;
     try {
-      const others = (await list()).filter((row) => row.id !== saved);
-      for (const old of others.slice(max - 1)) await backend.remove(old.id);
+      const rows = await list();
+      const safe = [saved, spared()];
+      const others = rows.filter((row) => !safe.includes(row.id));
+      const room = max - (rows.length - others.length);
+      for (const old of others.slice(Math.max(0, room))) await backend.remove(old.id);
     } catch {
       // A failed clean-up must not fail the save.
     }
   }
 
-  async function save(e: HistoryEntry): Promise<SaveResult> {
+  async function save(
+    e: HistoryEntry,
+    spared: () => string | null = () => null,
+  ): Promise<SaveResult> {
     if (!backend) return "failed";
     if (!keep()) {
       try {
@@ -114,7 +124,7 @@ export function createHistory(
     if (!tooBig) {
       try {
         await backend.put(e);
-        await prune(e.id);
+        await prune(e.id, spared);
         return "saved";
       } catch {
         // Fall through to the slim form.
@@ -122,7 +132,7 @@ export function createHistory(
     }
     try {
       await backend.put({ ...e, run: null, slim: true });
-      await prune(e.id);
+      await prune(e.id, spared);
       return "slim";
     } catch {
       return "failed";

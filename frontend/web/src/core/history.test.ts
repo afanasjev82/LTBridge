@@ -219,6 +219,20 @@ describe("history", () => {
     expect((await h.list()).map((e) => e.id)).toEqual(["b", "c"]);
   });
 
+  // MUTATION: the page is asked before the entry is stored -> observed red
+  it("the clean-up also leaves the entry that the page names", async () => {
+    const h = createHistory(memoryBackend(), memoryKv(), { max: 3 });
+    for (const [at, id] of ["a", "b", "c"].entries()) await h.save(entry(id, at));
+    let spared: string | null = null;
+    const saved = h.save(entry("d", 10), () => spared);
+    // The page can choose it while the save runs.
+    spared = "a";
+    expect(await saved).toBe("saved");
+    expect((await h.list()).map((e) => e.id)).toEqual(["d", "c", "a"]);
+    await h.save(entry("e", 11), () => null);
+    expect((await h.list()).map((e) => e.id)).toEqual(["e", "d", "c"]);
+  });
+
   // MUTATION: the limit counts UTF-16 units -> observed red
   it("the limit counts UTF-8 bytes", async () => {
     const size = JSON.stringify(entry("a", 1, "")).length;

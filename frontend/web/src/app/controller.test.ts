@@ -1077,6 +1077,194 @@ describe("the recent translations", () => {
       }
     });
 
+    describe("a run that was kept, and goes on", () => {
+      /** The long text has an entry with 3 pieces, and 5 more are translated since then. */
+      async function goingOn(failPut: (e: HistoryEntry) => boolean = () => false) {
+        const backend = memoryBackend({ failPut });
+        const parts = await withEntry({ hold: true }, { backend });
+        const { app, fake, pass, having } = parts;
+        app.setText(LONG, "pasted");
+        await app.translate();
+        await pass();
+        fake.release(3);
+        await pass();
+        app.cancel();
+        await pass();
+        expect(backend.rows.get("id-2")).toMatchObject({ translated: 3, slim: false });
+        app.resume();
+        fake.release(5);
+        await pass();
+        expect(having("ok")).toHaveLength(8);
+        return { ...parts, backend };
+      }
+      const isLarge = (e: HistoryEntry) => e.translated > 3 && e.run !== null;
+      const isLater = (e: HistoryEntry) => e.translated > 3;
+
+      // MUTATION: an older row of the run is enough -> observed red
+      // MUTATION: a save that failed counts as kept -> observed red
+      it("nothing opens when the browser refuses its larger record", async () => {
+        for (const failPut of [isLarge, isLater]) {
+          const { app, get, having, finish, fake } = await goingOn(failPut);
+          await app.openEntry("id-1");
+          expect(app.text()).toBe(LONG);
+          expect(get()).toMatchObject({ run: { phase: "stopped" }, toast: NOT_OPENED });
+          expect(having("ok")).toHaveLength(8);
+          // The same for a run that is stopped already.
+          app.dismissToast();
+          await app.openEntry("id-1");
+          expect(get()).toMatchObject({ entryId: "id-2", toast: NOT_OPENED });
+
+          fake.release();
+          app.resume();
+          await finish();
+          expect(app.result()).toBe(LONG.toUpperCase());
+        }
+      });
+
+      // MUTATION: only the end of a save marks the entry as not kept -> observed red
+      it("a save that is not finished yet counts as no save", async () => {
+        for (const failPut of [isLarge, isLater]) {
+          const { app, get, having } = await goingOn(failPut);
+          app.cancel();
+          await app.openEntry("id-1");
+          expect(get()).toMatchObject({ entryId: "id-2", toast: NOT_OPENED });
+          expect(having("ok")).toHaveLength(8);
+        }
+      });
+
+      // MUTATION: the end of an older save clears the mark of a newer one -> observed red
+      it("the end of an older save says nothing about a newer one", async () => {
+        const { app, fake, backend, get, pass, having } = await goingOn(
+          (e) => e.translated > 8 || (e.title !== SHORT && e.run === null),
+        );
+        const { put } = backend;
+        const gates: (() => void)[] = [];
+        backend.put = async (e) => {
+          await new Promise<void>((go) => gates.push(go));
+          return put(e);
+        };
+        app.cancel(); // This save has 8 pieces, and the browser keeps it.
+        app.resume();
+        fake.release(5);
+        await pass();
+        app.cancel(); // This one has 13, and the browser refuses it.
+        gates.shift()?.();
+        await pass();
+        expect(get().history).toMatchObject([{ id: "id-2", translated: 8 }, { id: "id-1" }]);
+
+        const opening = app.openEntry("id-1");
+        while (gates.length > 0) {
+          gates.shift()?.();
+          await pass();
+        }
+        await opening;
+        expect(get()).toMatchObject({ entryId: "id-2", toast: NOT_OPENED });
+        expect(having("ok")).toHaveLength(13);
+      });
+
+      // MUTATION: keepText looks only at the switch -> observed red
+      it("is saved before the other entry opens, also with the switch off", async () => {
+        for (const keep of [true, false]) {
+          const { app, backend, get } = await goingOn();
+          app.setKeep(keep);
+          await app.openEntry("id-1");
+          expect(app.text()).toBe(SHORT);
+          expect(get()).toMatchObject({ entryId: "id-1", toast: KEPT });
+          expect(backend.rows.get("id-2")).toMatchObject({ translated: 8, slim: false });
+        }
+      });
+
+      // MUTATION: openEntry leaves the mark of the older save -> observed red
+      it("an entry that opens again is the same as its row", async () => {
+        const { app, get } = await goingOn(isLater);
+        await app.openEntry("id-1");
+        app.newTranslation();
+        await app.openEntry("id-2");
+        app.dismissToast();
+        await app.openEntry("id-1");
+        expect(get()).toMatchObject({ entryId: "id-1", toast: null });
+      });
+
+      // MUTATION: the toast does not look at the save -> observed red
+      it("a finished translation that is sent again does not say that it was kept", async () => {
+        const backend = memoryBackend({ failPut: (e) => e.title !== SHORT });
+        const { app, fake, get, finish } = await withEntry({ hold: true }, { backend });
+        fake.release(1);
+        app.setText("Another text", "typed");
+        await app.translate();
+        await finish();
+        app.again(0);
+        app.dismissToast();
+        await app.openEntry("id-1");
+        expect(get()).toMatchObject({ entryId: "id-1", toast: null });
+      });
+    });
+
+    describe("with 30 entries", () => {
+      /** The entries are old-1 (the oldest) to old-30. */
+      async function withMany() {
+        const first = await withEntry();
+        const { backend } = first;
+        const row = backend.rows.get("id-1");
+        if (!row?.run) throw new Error("no entry");
+        backend.rows.clear();
+        for (let n = 1; n <= 30; n++) {
+          const run = { ...row.run, input: { ...row.run.input, text: `Text ${n}.` } };
+          backend.rows.set(`old-${n}`, { ...row, id: `old-${n}`, savedMs: n, run });
+        }
+        const parts = await ready("normal", undefined, { backend });
+        await parts.pass();
+        expect(parts.get().history.at(-1)?.id).toBe("old-1");
+        return { ...parts, backend };
+      }
+
+      // MUTATION: the save names no entry to leave -> observed red
+      it("a kept text does not remove the entry that opens", async () => {
+        const { app, backend, get } = await withMany();
+        app.setText("A draft", "typed");
+        await app.openEntry("old-1");
+        expect(app.text()).toBe("Text 1.");
+        expect(get()).toMatchObject({ entryId: "old-1", toast: KEPT });
+        expect(get().history).toHaveLength(30);
+        // The next oldest one goes.
+        expect(backend.rows.has("old-1")).toBe(true);
+        expect(backend.rows.has("old-2")).toBe(false);
+        expect(backend.rows.get("id-1")?.run?.input.text).toBe("A draft");
+
+        await app.openEntry("old-5");
+        await app.openEntry("old-1");
+        expect(app.text()).toBe("Text 1.");
+      });
+
+      // MUTATION: the save names the entry of its start -> observed red
+      it("the last click of two says which entry stays", async () => {
+        const { app, backend } = await withMany();
+        app.setText("A draft", "typed");
+        await Promise.all([app.openEntry("old-30"), app.openEntry("old-1")]);
+        expect(app.text()).toBe("Text 1.");
+        expect(backend.rows.has("old-1")).toBe(true);
+        expect(backend.rows.size).toBe(30);
+      });
+
+      // MUTATION: the save does not look at the open entry -> observed red
+      it("the save of a finished run does not remove the entry that is open now", async () => {
+        const { app, backend, get, pass } = await withMany();
+        app.setText("A new text", "typed");
+        // The click comes at the moment of the end, before the save.
+        const stop = app.store.subscribe(() => {
+          if (get().run?.phase !== "done") return;
+          stop();
+          queueMicrotask(() => void app.openEntry("old-1"));
+        });
+        await app.translate();
+        await pass();
+        expect(get().entryId).toBe("old-1");
+        expect(backend.rows.has("old-1")).toBe(true);
+        expect(backend.rows.get("id-1")?.translated).toBe(1);
+        expect(backend.rows.size).toBe(30);
+      });
+    });
+
     // MUTATION: openEntry goes on after a change of the text -> observed red
     it("a change that comes first wins, and the last entry of two", async () => {
       const { app, backend, get, finish } = await withEntry();
