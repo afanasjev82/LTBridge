@@ -1,4 +1,5 @@
 // The words for the states and the languages.
+import type { HistoryEntry } from "../core/history";
 import type { Piece } from "../core/runner";
 import type { Language, PieceStatus } from "../core/types";
 
@@ -37,4 +38,11 @@ export function languageName(languages: Language[], code: string): string {
   } catch {
     return code;
   }
+}
+
+/** `English to Russian`. After "Detect language" the pieces know the language that was found. */
+export function directionOf(languages: Language[], entry: HistoryEntry): string {
+  const source = entry.run?.input.source ?? entry.source;
+  const from = source === "auto" ? "Detected language" : languageName(languages, source);
+  return `${from} to ${languageName(languages, entry.target)}`;
 }

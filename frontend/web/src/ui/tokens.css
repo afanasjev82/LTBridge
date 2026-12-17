@@ -326,6 +326,7 @@
   }
   .side section {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
   .side h2 {
@@ -381,6 +382,47 @@
     border-top: 1px solid var(--line);
     padding-top: 14px;
     font-size: 15px;
+  }
+  .clear {
+    min-height: 32px;
+    font-size: 14px;
+    color: var(--soft);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .his {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    margin-inline: -10px;
+  }
+  .his button {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 4px;
+    font-size: 15px;
+    line-height: 1.35;
+    text-align: start;
+  }
+  .his :is(button:hover, [aria-current]) {
+    background: var(--sel);
+  }
+  .his small {
+    font-size: 14px;
+    color: var(--soft);
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    cursor: pointer;
+  }
+  .check input {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    accent-color: var(--acc);
   }
   .write {
     flex: 1 0 auto;
@@ -559,7 +601,7 @@
     box-shadow: 0 12px 36px -8px #0006;
     font-size: 15px;
   }
-  .pop input {
+  .pop input:not([type="checkbox"]) {
     width: 100%;
     height: 42px;
     margin-bottom: 6px;

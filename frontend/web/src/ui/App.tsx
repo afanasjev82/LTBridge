@@ -12,6 +12,9 @@ import { Writing } from "./Writing";
 
 const TOAST_MS = 5000;
 
+/** The panel has its own place beside the text. */
+const isWide = () => matchMedia("(min-width: 901px)").matches;
+
 /** The S key, also on a keyboard with letters that are not Latin. */
 const isS = ({ key, code }: KeyboardEvent) =>
   key.toLowerCase() === "s" || (code === "KeyS" && !/^[a-z]$/i.test(key));
@@ -62,8 +65,12 @@ export function App() {
   const view = useApp((state) => state.view);
   useAskBeforeLeaving();
   // On a small screen the panel lies over the text, so it starts closed.
-  const [panelOpen, setPanelOpen] = useState(() => matchMedia("(min-width: 901px)").matches);
+  const [panelOpen, setPanelOpen] = useState(isWide);
   const [pickedAt, setPickedAt] = useState<Place | null>(null);
+  const showPanel = (open: boolean) => {
+    setPanelOpen(open);
+    setPickedAt(null);
+  };
 
   useEffect(() => {
     const listen = (event: KeyboardEvent) => onKey(page, event);
@@ -74,13 +81,7 @@ export function App() {
 
   return (
     <div className="page">
-      <Header
-        panelOpen={panelOpen}
-        onPanel={() => {
-          setPanelOpen(!panelOpen);
-          setPickedAt(null);
-        }}
-      />
+      <Header panelOpen={panelOpen} onPanel={() => showPanel(!panelOpen)} />
       <TopLine />
       <LanguageBar />
       <Bridge onPick={setPickedAt} />
@@ -90,7 +91,7 @@ export function App() {
           <Kept />
           {view === "pieces" ? <Pieces onPick={setPickedAt} /> : <Writing />}
         </main>
-        {panelOpen && <Panel />}
+        {panelOpen && <Panel onOpened={() => !isWide() && showPanel(false)} />}
         <CardWindow at={panelOpen ? null : pickedAt} onClose={() => setPickedAt(null)} />
         <Toast />
       </div>

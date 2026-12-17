@@ -1,0 +1,308 @@
+// The recent translations in the panel. Each test uses the real IndexedDB of its own browser window.
+import type { Page } from "@playwright/test";
+import {
+  answerOf,
+  bannerOf,
+  boxOf,
+  buttonOf,
+  expect,
+  type Fake,
+  goOf,
+  isPhone,
+  keptBy,
+  open,
+  openPanel,
+  PIECES,
+  panelButtonOf,
+  panelOf,
+  platesIn,
+  resultOf,
+  run,
+  TEXT,
+  test,
+  translate,
+} from "./fixtures";
+
+const TITLE = "Entry 1 of the log.";
+const NONE = "No recent translations.";
+const WARN = { light: "rgb(148, 98, 0)", dark: "rgb(242, 193, 78)" };
+
+const recentOf = (page: Page) => page.getByRole("region", { name: "Recent, on this computer" });
+const entriesIn = (page: Page) => recentOf(page).getByRole("listitem");
+const switchOf = (page: Page) => page.getByRole("switch", { name: "Keep recent translations" });
+const sentTo = (fake: Fake) => fake.log.filter(({ path }) => path === "/translate").length;
+
+/** Opens the page again, as on another day. On a phone the panel is closed then. */
+async function reload(page: Page) {
+  await page.reload();
+  await openPanel(page);
+}
+
+/** On a phone the panel lies over the text, so it goes away. */
+async function openEntry(page: Page, i = 0) {
+  await entriesIn(page).nth(i).getByRole("button").click();
+  await expect(panelOf(page)).toHaveCount(isPhone(page) ? 0 : 1);
+}
+
+/** Translates one short text in the text box. The key has no time in which it is ignored. */
+async function translateShort(page: Page, text: string) {
+  await boxOf(page).fill(text);
+  await page.keyboard.press("Control+Enter");
+  await expect(resultOf(page)).toHaveText(text.toUpperCase());
+}
+
+test.afterEach("the text is not in the URL", ({ page, baseURL }) => {
+  expect(page.url()).toBe(`${baseURL}/`);
+});
+
+// MUTATION: the line looks at the choice of the user only -> observed red
+// MUTATION: the panel stays open on the phone -> observed red
+test("a finished run is saved and stays after a reload", async ({ page, fake }) => {
+  const server = await fake("normal");
+  await open(page);
+  await openPanel(page);
+  await expect(recentOf(page)).toContainText(NONE);
+  await page.reload();
+  await run(page);
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  await expect.poll(() => keptBy(page)).toBe(1);
+
+  await reload(page);
+  await expect(entriesIn(page)).toHaveCount(1);
+  await expect(entriesIn(page)).toContainText(TITLE);
+  // The user chose "Detect language". The entry knows what the server found.
+  await expect(entriesIn(page)).toContainText("English to Russian, 24 pieces");
+  await expect(recentOf(page)).not.toContainText(NONE);
+
+  await openEntry(page);
+  await expect(page.locator("[data-row]")).toHaveCount(24);
+  await expect(answerOf(page, 24)).toHaveText(PIECES[23]?.toUpperCase() ?? "none");
+  await expect(buttonOf(page, "Target language: Russian")).toBeVisible();
+  expect(sentTo(server)).toBe(24);
+});
+
+// MUTATION: the line has the name of the button -> observed red
+test("a text with no detected language says so", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await openPanel(page);
+  await translateShort(page, "Please close the gate.");
+  await expect(entriesIn(page)).toContainText("Please close the gate.");
+  await expect(entriesIn(page)).toContainText("Detected language to Russian, 1 piece");
+});
+
+// MUTATION: the line has no class for the warning colour -> observed red
+test("an incomplete entry shows the number in the warning colour", async ({ page, fake }) => {
+  await fake("fallbackMark");
+  await open(page);
+  await run(page);
+  await expect(bannerOf(page)).toBeVisible();
+  await openPanel(page);
+  const number = entriesIn(page).getByText("22 of 24 pieces", { exact: true });
+  const theme = await page.locator("html").getAttribute("data-theme");
+  await expect(number).toHaveCSS("color", theme === "dark" ? WARN.dark : WARN.light);
+});
+
+// MUTATION: the end of a retry does not save -> observed red
+test("an entry opens in the piece view, and retry works from there", async ({ page, fake }) => {
+  const server = await fake("fallbackMark");
+  await open(page);
+  await run(page);
+  await expect(bannerOf(page)).toBeVisible();
+  await expect.poll(() => keptBy(page)).toBe(1);
+
+  await reload(page);
+  await openEntry(page);
+  await expect(page.locator("[data-row]")).toHaveCount(24);
+  await expect(platesIn(page, "mark")).toHaveCount(2);
+  await expect(bannerOf(page)).toContainText("2 pieces are not translated.");
+  server.set("normal");
+  await buttonOf(page, "Retry 2 pieces").click();
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  await expect(bannerOf(page)).toHaveCount(0);
+  expect(sentTo(server)).toBe(26);
+
+  if (isPhone(page)) await panelButtonOf(page).click();
+  await expect(entriesIn(page)).toHaveCount(1);
+  await expect(entriesIn(page)).toContainText("English to Russian, 24 pieces");
+});
+
+// MUTATION: `.side section` without its column -> observed red
+test("a long title does not make the panel wider", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await openPanel(page);
+  await translateShort(page, "Please close the lane under the tower before the evening comes.");
+  await expect(entriesIn(page)).toHaveCount(1);
+  const { scroll, client } = await panelOf(page).evaluate((panel) => ({
+    scroll: panel.scrollWidth,
+    client: panel.clientWidth,
+  }));
+  expect(scroll).toBeLessThanOrEqual(client);
+  await expect(buttonOf(page, "Clear")).toBeInViewport({ ratio: 1 });
+});
+
+// MUTATION: only a run that is done is saved -> observed red
+test("a cancelled run is saved, and continue works after a reload", async ({ page, fake }) => {
+  const server = await fake("normal", { hold: true });
+  await open(page);
+  await run(page);
+  await expect(platesIn(page, "run")).toHaveCount(5);
+  server.release(11);
+  await expect(platesIn(page, "ok")).toHaveCount(11);
+  await page.keyboard.press("Escape");
+  await expect(goOf(page)).toHaveText("Continue, 13 left");
+  await expect.poll(() => keptBy(page)).toBe(1);
+
+  await reload(page);
+  await expect(entriesIn(page)).toContainText("11 of 24 pieces");
+  await openEntry(page);
+  await expect(platesIn(page, "ok")).toHaveCount(11);
+  await expect(goOf(page)).toHaveText("Continue, 13 left");
+  await goOf(page).click();
+  server.release();
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  for (const number of [1, 11, 12, 24]) {
+    await expect(answerOf(page, number)).toHaveText(PIECES[number - 1]?.toUpperCase() ?? "none");
+  }
+
+  if (isPhone(page)) await panelButtonOf(page).click();
+  await expect(entriesIn(page)).toHaveCount(1);
+  await expect(entriesIn(page)).toContainText("English to Russian, 24 pieces");
+});
+
+// MUTATION: no `draft.flush()` before `openEntry` -> observed red
+test("an entry opens also when the text box has a new text", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await run(page);
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  await expect.poll(() => keptBy(page)).toBe(1);
+  await reload(page);
+  await expect(entriesIn(page)).toHaveCount(1);
+
+  // Both are in one step, so the page did not read the text box yet.
+  await page.evaluate(() => {
+    const box = document.querySelector("textarea");
+    if (box) box.value = "Another text";
+    box?.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    document.querySelector<HTMLElement>("[data-entry]")?.click();
+  });
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  await page.waitForTimeout(300);
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  await buttonOf(page, "Edit text").click();
+  await expect(boxOf(page)).toHaveValue(TEXT);
+});
+
+// MUTATION: the line does not look at `slim` -> observed red
+test("an entry without its text says so", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await translateShort(page, "Please close the gate.");
+  await expect.poll(() => keptBy(page)).toBe(1);
+  // The same as the page keeps of a translation that is too large.
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        const open = indexedDB.open("ltbridge");
+        open.onsuccess = () => {
+          const change = open.result.transaction("recent", "readwrite");
+          const store = change.objectStore("recent");
+          const all = store.getAll();
+          all.onsuccess = () => store.put({ ...all.result[0], run: null, slim: true });
+          change.oncomplete = () => {
+            open.result.close();
+            done();
+          };
+        };
+      }),
+  );
+  await reload(page);
+  await expect(entriesIn(page)).toContainText("title and figures only");
+  await entriesIn(page).getByRole("button").click();
+  await expect(
+    page.getByText("Only the title and the figures of this translation were kept."),
+  ).toBeVisible();
+  await expect(boxOf(page)).toHaveValue("");
+  // Nothing opened, so the panel stays.
+  await expect(panelOf(page)).toBeVisible();
+});
+
+// MUTATION: "Clear" only reads the list again -> observed red
+test("clear deletes all", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await openPanel(page);
+  await translateShort(page, "One text.");
+  await translateShort(page, "Two texts.");
+  await expect(entriesIn(page)).toHaveCount(2);
+  await buttonOf(page, "Clear").click();
+  await expect(entriesIn(page)).toHaveCount(0);
+  await expect(recentOf(page)).toContainText(NONE);
+  // The translation on the page stays.
+  await expect(resultOf(page)).toHaveText("TWO TEXTS.");
+  expect(await keptBy(page)).toBe(0);
+  await reload(page);
+  await expect(recentOf(page)).toContainText(NONE);
+});
+
+// MUTATION: the switch changes only itself -> observed red
+test("the switch stops new entries", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await openPanel(page);
+  await expect(switchOf(page)).toBeChecked();
+  await translateShort(page, "One text.");
+  await expect(entriesIn(page)).toHaveCount(1);
+
+  await switchOf(page).click();
+  await expect(switchOf(page)).not.toBeChecked();
+  await translateShort(page, "Two texts.");
+  await page.waitForTimeout(300);
+  await expect(entriesIn(page)).toHaveCount(1);
+
+  await reload(page);
+  await expect(switchOf(page)).not.toBeChecked();
+  await expect(entriesIn(page)).toHaveCount(1);
+  await translateShort(page, "Three texts.");
+  await page.waitForTimeout(300);
+  expect(await keptBy(page)).toBe(1);
+
+  await switchOf(page).click();
+  await translateShort(page, "Four texts.");
+  await expect(entriesIn(page)).toHaveCount(2);
+  await expect(entriesIn(page).first()).toContainText("Four texts.");
+});
+
+// MUTATION: the history keeps 31 -> observed red
+test("at most 30", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await openPanel(page);
+  for (let number = 1; number <= 31; number++) {
+    await translateShort(page, `Text number ${number}.`);
+  }
+  await expect(entriesIn(page).first()).toContainText("Text number 31.");
+  await expect(entriesIn(page)).toHaveCount(30);
+  await expect(entriesIn(page).last()).toContainText("Text number 2.");
+  expect(await keptBy(page)).toBe(30);
+});
+
+// MUTATION: the panel does not look at `historyAvailable` -> observed red
+test("no IndexedDB", async ({ page, fake }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "indexedDB", { get: () => undefined });
+  });
+  await fake("normal");
+  await open(page);
+  await openPanel(page);
+  const message = "Recent translations are not available in this browser";
+  await expect(recentOf(page)).toContainText(message);
+  await expect(switchOf(page)).toHaveCount(0);
+  await translate(page, "Please close the gate.");
+  await expect(resultOf(page)).toHaveText("PLEASE CLOSE THE GATE.");
+  await expect(recentOf(page)).toContainText(message);
+  // The page does not say it again for each translation.
+  await expect(page.locator(".toast")).toHaveCount(0);
+});

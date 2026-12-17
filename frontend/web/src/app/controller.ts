@@ -88,6 +88,7 @@ export type AppState = {
   selected: number | null;
   notice: string | null;
   toast: string | null;
+  /** Something that the user asked for waits for the key. A plan while the user types does not. */
   keyNeeded: boolean;
   keySaved: boolean;
   estimateMs: number | null;
@@ -135,7 +136,8 @@ const NO_RESULT = {
   entryId: null,
 } satisfies Partial<AppState>;
 
-const isKeyError = (plan: PlannerState) => plan.kind === "error" && plan.message === NEEDS_KEY;
+export const isKeyError = (plan: PlannerState) =>
+  plan.kind === "error" && plan.message === NEEDS_KEY;
 const isFinished = ({ status }: Piece) => status !== "wait" && status !== "run";
 /** The run did not end and can go on. */
 const isHalted = (run: RunState | null) => run?.phase === "stopped" || run?.phase === "need-key";
@@ -351,7 +353,7 @@ export function createController(deps: Deps): {
   function onPlan(plan: PlannerState): void {
     const { run, caps, chars } = store.get();
     const patch: Partial<AppState> = { plan };
-    if (isKeyError(plan)) patch.keyNeeded = true;
+    if (isKeyError(plan)) patch.keyNeeded = wish !== null;
     else if (plan.kind === "error") patch.notice = plan.message;
     // There are no pieces to show, and the text box has the text.
     if (plan.kind === "error" && run === null) patch.view = "writing";

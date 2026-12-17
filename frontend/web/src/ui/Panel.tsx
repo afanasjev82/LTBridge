@@ -1,10 +1,13 @@
-// The panel at the side: the pieces as numbered tiles, the counts and the card of one piece.
+// The panel at the side: the pieces as numbered tiles, the counts and the card of one piece, and
+// below them the recent translations.
+import { useId } from "react";
 import { fmtNumber, fmtTime, MAX_PLATES, percent } from "../core/figures";
+import type { HistoryEntry } from "../core/history";
 import { counts, type Piece, type RunState } from "../core/runner";
 import { onArrows, type Place, showPiece, useApp, usePage, usePieces } from "./page";
 import { cn } from "./parts/cn";
 import { Popover } from "./parts/popover";
-import { labelOf, NO_BETTER, reasonOf } from "./words";
+import { directionOf, labelOf, NO_BETTER, reasonOf } from "./words";
 
 const isGood = ({ status }: Piece) => status === "ok" || status === "cache";
 const isBad = ({ status }: Piece) => status === "mark" || status === "fail";
@@ -224,10 +227,102 @@ function Details() {
   );
 }
 
-export function Panel() {
+function Entry({ entry, onOpened }: { entry: HistoryEntry; onOpened(): void }) {
+  const { controller, draft } = usePage();
+  const languages = useApp((state) => state.languages);
+  const isOpen = useApp((state) => state.entryId === entry.id);
+  const { id, title, translated, total, slim } = entry;
+  const pieces = total === 1 ? "piece" : "pieces";
+  return (
+    <li>
+      <button
+        type="button"
+        data-entry={id}
+        aria-current={isOpen ? "location" : undefined}
+        onClick={() => {
+          // A text that waits would end the run that opens here.
+          draft.flush();
+          controller.openEntry(id);
+          if (controller.store.get().entryId === id) onOpened();
+        }}
+      >
+        <span className="block truncate" dir="auto" title={title}>
+          {title}
+        </span>
+        <small>
+          {directionOf(languages, entry)},{" "}
+          {translated < total ? (
+            <span className="text-(--warn)">
+              {fmtNumber(translated)} of {fmtNumber(total)} {pieces}
+            </span>
+          ) : (
+            `${fmtNumber(total)} ${pieces}`
+          )}
+          {slim && ", title and figures only"}
+        </small>
+      </button>
+    </li>
+  );
+}
+
+function RecentList({ onOpened }: { onOpened(): void }) {
+  const { controller } = usePage();
+  const history = useApp((state) => state.history);
+  const keep = useApp((state) => state.keep);
+  return (
+    <>
+      {history.length === 0 ? (
+        <p className="text-sm text-soft">No recent translations.</p>
+      ) : (
+        <ul className="his">
+          {history.map((entry) => (
+            <Entry key={entry.id} entry={entry} onOpened={onOpened} />
+          ))}
+        </ul>
+      )}
+      <label className="check text-sm">
+        <input
+          type="checkbox"
+          // biome-ignore lint/a11y/useAriaPropsForRole: a checkbox says itself if it is checked.
+          role="switch"
+          checked={keep}
+          onChange={(event) => controller.setKeep(event.target.checked)}
+        />
+        Keep recent translations
+      </label>
+    </>
+  );
+}
+
+function Recent({ onOpened }: { onOpened(): void }) {
+  const { controller } = usePage();
+  const available = useApp((state) => state.historyAvailable);
+  const id = useId();
+  return (
+    <section aria-labelledby={id}>
+      <div className="flex items-baseline justify-between">
+        <h2 id={id}>Recent, on this computer</h2>
+        {available && (
+          <button type="button" className="clear" onClick={() => void controller.clearHistory()}>
+            Clear
+          </button>
+        )}
+      </div>
+      {available ? (
+        <RecentList onOpened={onOpened} />
+      ) : (
+        <p className="text-sm text-soft">Recent translations are not available in this browser</p>
+      )}
+    </section>
+  );
+}
+
+/** `onOpened` is called when the text has changed to that of an entry. */
+export function Panel({ onOpened }: { onOpened(): void }) {
   return (
     <aside className="side" data-testid="panel" aria-label="Details and recent translations">
       <Details />
+      <Recent onOpened={onOpened} />
     </aside>
   );
 }

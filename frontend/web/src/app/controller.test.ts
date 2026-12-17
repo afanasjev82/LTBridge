@@ -1061,13 +1061,14 @@ describe("the key", () => {
     expect(having24(get())).toBe(24);
   });
 
+  // MUTATION: onPlan does not look at `wish` -> observed red
   it("a key after a change of the text asks for the plan only", async () => {
     const { app, fake, get, pass } = await ready("key403", { key: "k" });
     app.setText(LONG, "typed");
     await app.translate();
     app.setText(paragraphs(24, "Other"), "pasted");
     await pass();
-    expect(get()).toMatchObject({ keyNeeded: true, plan: { kind: "error" } });
+    expect(get()).toMatchObject({ keyNeeded: false, plan: { kind: "error" } });
     app.setKey("k", false);
     await pass(10_000);
     expect(get()).toMatchObject({ keyNeeded: false, plan: { kind: "ready" }, run: null });
@@ -1101,6 +1102,8 @@ describe("the key", () => {
       states.length = 0;
       app.setText(LONG, "pasted");
       await pass();
+      expect(get()).toMatchObject({ plan: { kind: "error" }, keyNeeded: false });
+      await app.translate();
       expect(states[0]?.keyNeeded).toBe(false);
       expect(get()).toMatchObject({ plan: { kind: "error" }, keyNeeded: true });
     }

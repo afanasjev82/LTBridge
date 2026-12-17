@@ -119,6 +119,13 @@ export const buttonOf = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
 export const panelButtonOf = (page: Page) => buttonOf(page, "Details and recent translations");
 export const isPhone = (page: Page) => (page.viewportSize()?.width ?? 0) < 760;
+export const panelOf = (page: Page) => page.getByTestId("panel");
+
+/** On a phone the panel starts closed. */
+export async function openPanel(page: Page) {
+  if (isPhone(page)) await panelButtonOf(page).click();
+  await expect(panelOf(page)).toBeVisible();
+}
 
 /** Puts the text into the box as one input of the keyboard. */
 export async function type(page: Page, text: string) {

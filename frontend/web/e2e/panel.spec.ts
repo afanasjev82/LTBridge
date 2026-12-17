@@ -8,8 +8,10 @@ import {
   isPhone,
   longText,
   open,
+  openPanel,
   PIECES,
   panelButtonOf,
+  panelOf,
   paste,
   plateOf,
   platesIn,
@@ -18,7 +20,6 @@ import {
   test,
 } from "./fixtures";
 
-const panelOf = (page: Page) => page.getByTestId("panel");
 const tilesIn = (page: Page) => page.locator("[data-tile]");
 const tileOf = (page: Page, number: number) => page.locator(`[data-tile="${number - 1}"]`);
 const cardOf = (page: Page) => page.getByTestId("card");
@@ -26,12 +27,6 @@ const windowOf = (page: Page) => page.getByRole("dialog");
 const pierOf = (page: Page, number: number) => page.locator(`[data-pier="${number - 1}"]`);
 /** The value of one line of the card. */
 const lineOf = (page: Page, name: string) => cardOf(page).locator(`dt:text-is("${name}") + dd`);
-
-/** On a phone the panel starts closed. */
-async function openPanel(page: Page) {
-  if (isPhone(page)) await panelButtonOf(page).click();
-  await expect(panelOf(page)).toBeVisible();
-}
 
 async function closePanel(page: Page) {
   if (!isPhone(page)) await panelButtonOf(page).click();

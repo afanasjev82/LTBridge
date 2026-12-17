@@ -1,0 +1,171 @@
+// Servers that can do less, or that want a key.
+import type { Page } from "@playwright/test";
+import {
+  bannerOf,
+  boxOf,
+  buttonOf,
+  expect,
+  type Fake,
+  goOf,
+  longText,
+  open,
+  paste,
+  platesIn,
+  resultOf,
+  TEXT,
+  test,
+  translate,
+  type,
+} from "./fixtures";
+
+const SHORT = "The bridge opens at eight, and the first boat waits already.";
+const NEEDS_KEY = "The server needs a key";
+const KEY = "ltbridge.key.v1";
+
+const lineOf = (page: Page) => page.getByTestId("topline");
+const windowOf = (page: Page) => page.getByRole("dialog", { name: "Active model" });
+const keyOf = (page: Page) => windowOf(page).getByLabel("API key");
+const askedFor = (fake: Fake, path: string) => fake.log.filter((each) => each.path === path);
+const storedKey = (page: Page) => page.evaluate((name) => localStorage.getItem(name), KEY);
+
+async function useKey(page: Page, key: string, remember = false) {
+  await keyOf(page).fill(key);
+  if (remember) await windowOf(page).getByLabel("Remember on this computer").check();
+  await windowOf(page).getByRole("button", { name: "Use this key" }).click();
+}
+
+// MUTATION: no text is too large -> observed red
+test("a server without the plan", async ({ page, fake }) => {
+  const server = await fake("noPlan");
+  await open(page);
+  await paste(page, TEXT);
+  const bytes = new TextEncoder().encode(TEXT).length.toLocaleString("en-US");
+  await expect(lineOf(page)).toHaveText(
+    `This text has ${bytes} bytes. This server takes at most 5,000 bytes.`,
+  );
+  await expect(goOf(page)).toBeDisabled();
+  await page.keyboard.press("Control+Enter");
+
+  // Longer than a short text, so another server would get a question for the plan.
+  const text = longText(17);
+  expect(text.length).toBeGreaterThan(4000);
+  expect(text.length).toBeLessThan(5000);
+  await paste(page, text);
+  await expect(lineOf(page)).toHaveCount(0);
+  await goOf(page).click();
+  await expect(resultOf(page)).toHaveText(text.toUpperCase(), { useInnerText: true });
+  expect(askedFor(server, "/translate_plan")).toHaveLength(0);
+  expect(askedFor(server, "/translate")).toHaveLength(1);
+  expect(JSON.parse(askedFor(server, "/translate")[0]?.body ?? "")).toEqual({
+    q: text,
+    source: "auto",
+    target: "ru",
+    format: "text",
+  });
+});
+
+// MUTATION: an answer that repeats the text is `ok` -> observed red
+test("unchanged text is not shown as a success", async ({ page, fake }) => {
+  const server = await fake("unchanged");
+  await open(page);
+  await translate(page, SHORT);
+  await expect(bannerOf(page)).toContainText(
+    "The server returned the text unchanged. It is possibly not translated",
+  );
+  await expect(platesIn(page, "ok")).toHaveCount(0);
+  await expect(platesIn(page, "cache")).toHaveCount(0);
+  await buttonOf(page, "Retry").click();
+  await expect.poll(() => askedFor(server, "/translate").length).toBe(2);
+  await expect(bannerOf(page)).toContainText("It is possibly not translated");
+});
+
+// MUTATION: the window does not open by itself -> observed red
+// MUTATION: the key is stored without the tick -> observed red
+for (const [name, text, pieces] of [
+  ["a short text", SHORT, 1],
+  ["a long text", TEXT, 24],
+] as const) {
+  test(`the key: ${name}`, async ({ page, fake }) => {
+    const server = await fake("key403", { key: "k" });
+    await open(page);
+    await paste(page, text);
+    await expect(windowOf(page)).toHaveCount(0);
+    await goOf(page).click();
+    await expect(windowOf(page)).toContainText(NEEDS_KEY);
+    await expect(keyOf(page)).toBeFocused();
+    await expect(keyOf(page)).toHaveAttribute("type", "password");
+
+    // A wrong key is a new question.
+    await useKey(page, "wrong");
+    const tried = () => server.log.filter(({ body }) => body.includes('"api_key":"wrong"')).length;
+    await expect.poll(tried).toBe(1);
+    await expect(windowOf(page)).toContainText(NEEDS_KEY);
+    await expect(keyOf(page)).toHaveValue("");
+
+    // No second click on Translate.
+    await useKey(page, "k");
+    await expect(windowOf(page)).toHaveCount(0);
+    await expect(platesIn(page, "ok")).toHaveCount(pieces);
+    await expect(lineOf(page)).toHaveCount(0);
+    expect(await page.evaluate(() => Object.values(localStorage))).not.toContain("k");
+    expect(await storedKey(page)).toBe(null);
+
+    // The next page does not know the key. With the tick it stays.
+    await page.reload();
+    await paste(page, text);
+    await goOf(page).click();
+    await useKey(page, "k", true);
+    await expect(platesIn(page, "ok")).toHaveCount(pieces);
+    expect(await storedKey(page)).toBe("k");
+
+    await page.reload();
+    await paste(page, text);
+    await goOf(page).click();
+    await expect(platesIn(page, "ok")).toHaveCount(pieces);
+    await expect(windowOf(page)).toHaveCount(0);
+    expect(page.url()).not.toContain("?");
+  });
+}
+
+// MUTATION: a plan that nobody waits for opens the window -> observed red
+test("the question for the key does not take the focus from the text box", async ({
+  page,
+  fake,
+}) => {
+  const server = await fake("key403", { key: "k" });
+  await open(page);
+  await type(page, TEXT);
+  await expect(lineOf(page)).toHaveText(NEEDS_KEY);
+  await expect(windowOf(page)).toHaveCount(0);
+  await expect(boxOf(page)).toBeFocused();
+
+  // The key can come before the click on Translate.
+  await buttonOf(page, "Active model: fake-model").click();
+  await useKey(page, "k");
+  await expect(goOf(page)).toHaveText("Translate 24 pieces");
+  await expect(lineOf(page)).toHaveCount(0);
+  expect(askedFor(server, "/translate")).toHaveLength(0);
+});
+
+// MUTATION: the field looks only at `keyRequired` -> observed red
+test("a server without the plan that wants a key", async ({ page, fake }) => {
+  const server = await fake(["noPlan", "key403"], { key: "k" });
+  await open(page);
+  await translate(page, SHORT);
+  await expect(windowOf(page)).toContainText(NEEDS_KEY);
+  await useKey(page, "k");
+  await expect(resultOf(page)).toHaveText(SHORT.toUpperCase());
+  expect(askedFor(server, "/translate")).toHaveLength(2);
+});
+
+// MUTATION: a 413 has another message -> observed red
+test("too long for this server", async ({ page, fake }) => {
+  const server = await fake("normal", { planStatus: 413 });
+  await open(page);
+  await paste(page, TEXT);
+  await expect(lineOf(page)).toHaveText("too long for this server");
+  await goOf(page).click();
+  await expect.poll(() => askedFor(server, "/translate_plan").length).toBe(2);
+  await expect(lineOf(page)).toHaveText("too long for this server");
+  expect(askedFor(server, "/translate")).toHaveLength(0);
+});

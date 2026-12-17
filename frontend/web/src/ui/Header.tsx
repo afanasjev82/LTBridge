@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { fmtNumber } from "../core/figures";
+import { NEEDS_KEY } from "../core/planner";
 import type { Format } from "../core/types";
 import { useApp, usePage } from "./page";
 import { Icon } from "./parts/icons";
@@ -40,7 +41,56 @@ function FormatSwitch() {
   );
 }
 
+/** The key is never in the state of the page: the form has it until the controller gets it. */
+function KeyForm({ onDone }: { onDone(): void }) {
+  const { controller } = usePage();
+  const needed = useApp((state) => state.keyNeeded);
+  const saved = useApp((state) => state.keySaved);
+  return (
+    <form
+      className="mx-1.5 mt-3 grid gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        onDone();
+        controller.setKey(String(form.get("key")).trim(), form.has("remember"));
+      }}
+    >
+      {needed && <p className="font-semibold text-(--warn)">{NEEDS_KEY}</p>}
+      <label className="grid gap-1">
+        API key
+        <input name="key" type="password" autoComplete="off" required />
+      </label>
+      <label className="check">
+        <input name="remember" type="checkbox" defaultChecked={saved} />
+        Remember on this computer
+      </label>
+      <button type="submit" className="btn pri">
+        Use this key
+      </button>
+    </form>
+  );
+}
+
+/** The window opens by itself each time that the key is needed. */
+function useKeyQuestion() {
+  const needed = useApp((state) => state.keyNeeded);
+  const [open, setOpen] = useState(false);
+  const [seen, setSeen] = useState(false);
+  // A server without the plan does not say before the first 403 that it wants a key.
+  const [asked, setAsked] = useState(false);
+  if (needed !== seen) {
+    setSeen(needed);
+    if (needed) {
+      setOpen(true);
+      setAsked(true);
+    }
+  }
+  return { open, setOpen, asked };
+}
+
 function ModelWindow() {
+  const { open, setOpen, asked } = useKeyQuestion();
   const caps = useApp((state) => state.caps);
   const parallel = useApp((state) => state.parallel);
   const model = caps?.info?.model;
@@ -60,7 +110,7 @@ function ModelWindow() {
     </button>
   );
   return (
-    <Popover trigger={trigger} label="Active model">
+    <Popover trigger={trigger} label="Active model" open={open} onOpenChange={setOpen}>
       <dl className="kv">
         <dt>Model</dt>
         <dd>{name}</dd>
@@ -70,6 +120,7 @@ function ModelWindow() {
         <dd>{parallel === 1 ? "1 piece" : `${parallel} pieces`}</dd>
       </dl>
       <p className="mx-1.5 mt-2 text-sm text-soft">The server sets the model.</p>
+      {(caps?.info?.keyRequired || asked) && <KeyForm onDone={() => setOpen(false)} />}
     </Popover>
   );
 }
