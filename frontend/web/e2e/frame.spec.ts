@@ -313,6 +313,35 @@ test("a double click on the main button is one click", async ({ page, fake }) =>
   await expect(resultOf(page)).toHaveText(SIXTY.toUpperCase());
 });
 
+// MUTATION: the button does not look at the end of the run -> observed red
+// MUTATION: the button does not look for a new text -> observed red
+test("a click on Cancel that comes too late does not translate again", async ({ page, fake }) => {
+  const server = await fake("normal", { hold: true });
+  await openPage(page);
+  await translate(page, SIXTY);
+  const button = page.getByTestId("go");
+  await expect(button).toHaveText("Cancel");
+  await button.evaluate((element: HTMLElement) => {
+    const observer = new MutationObserver(() => {
+      observer.disconnect();
+      element.click();
+    });
+    observer.observe(element, { childList: true, characterData: true, subtree: true });
+  });
+  server.release();
+  await expect(resultOf(page)).toHaveText(SIXTY.toUpperCase());
+  const sent = () => server.log.filter((request) => request.path === "/translate").length;
+  await page.waitForTimeout(600); // The next click is no double click, but the run just ended.
+  expect(sent()).toBe(1);
+
+  // A new text can start at once.
+  await type(page, "!");
+  await button.click();
+  await expect.poll(sent).toBe(2);
+  server.release();
+  await expect(resultOf(page)).toHaveText(`${SIXTY.toUpperCase()}!`);
+});
+
 test("cancel and continue", async ({ page, fake }) => {
   const server = await fake("normal", { hold: true });
   await openPage(page);

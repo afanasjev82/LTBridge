@@ -45,9 +45,9 @@ async function run(page: Page, text = TEXT) {
   await goOf(page).click();
 }
 
-/** The main button ignores a second click that comes too soon. */
+/** The main button ignores a click that comes too soon after another click or the end of a run. */
 async function clickGo(page: Page) {
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(1100);
   await goOf(page).click();
 }
 
@@ -400,6 +400,69 @@ test("cancel and continue", async ({ page, fake }) => {
   server.release();
   await expect(platesIn(page, "ok")).toHaveCount(24);
   await expect(goOf(page)).toHaveText("New translation");
+});
+
+// MUTATION: the button does not look at the end of the run -> observed red
+test("a click on Cancel that comes too late deletes nothing", async ({ page, fake }) => {
+  // Without a store for the recent translations the page has the only copy of the result.
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "indexedDB", { get: () => undefined });
+  });
+  const server = await fake("normal", { hold: true });
+  await open(page);
+  await run(page);
+  await expect(platesIn(page, "run")).toHaveCount(5);
+  await expect(goOf(page)).toHaveText("Cancel");
+  // One click at the moment when the button changes, and one that is no double click with it.
+  const clicks = await goOf(page).evaluateHandle((button: HTMLElement) => {
+    const names: (string | null)[] = [];
+    const click = () => {
+      names.push(button.textContent);
+      button.click();
+    };
+    const observer = new MutationObserver(() => {
+      observer.disconnect();
+      click();
+      setTimeout(click, 600);
+    });
+    observer.observe(button, { childList: true, characterData: true, subtree: true });
+    return names;
+  });
+  server.release();
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  await expect.poll(() => clicks.jsonValue()).toEqual(["New translation", "New translation"]);
+  await expect(page.locator("[data-row]")).toHaveCount(24);
+  await expect(answerOf(page, 24)).toHaveText(PIECES[23]?.toUpperCase() ?? "none");
+  await buttonOf(page, "Edit text").click();
+  await expect(boxOf(page)).toHaveValue(TEXT);
+
+  // Later the button does what it says.
+  await clickGo(page);
+  await expect(boxOf(page)).toHaveValue("");
+});
+
+// MUTATION: `translate` has no branch for a finished run in pieces -> observed red
+test("Ctrl+Enter on a finished text retries only what is not translated", async ({
+  page,
+  fake,
+}) => {
+  const server = await fake("fallbackMark");
+  const sent = () => server.log.filter(({ path }) => path === "/translate").length;
+  await open(page);
+  await run(page);
+  await expect(bannerOf(page)).toContainText("2 pieces are not translated.");
+  expect(sent()).toBe(24);
+  server.set("normal");
+  await page.keyboard.press("Control+Enter");
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  await expect(bannerOf(page)).toHaveCount(0);
+  expect(sent()).toBe(26);
+
+  await page.keyboard.press("Control+Enter");
+  await page.waitForTimeout(300);
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  expect(sent()).toBe(26);
+  expect(await keptBy(page)).toBe(1);
 });
 
 test("a stopped run with problems does not call the rest complete", async ({ page, fake }) => {

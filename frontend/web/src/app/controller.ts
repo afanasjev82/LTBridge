@@ -140,6 +140,13 @@ const isFinished = ({ status }: Piece) => status !== "wait" && status !== "run";
 /** The run did not end and can go on. */
 const isHalted = (run: RunState | null) => run?.phase === "stopped" || run?.phase === "need-key";
 
+/**
+ * The finished run of a long text, or of an entry that is shown in pieces. The main button then
+ * empties the page for a new text, so `translate` must not send the whole text again.
+ */
+export const isFinishedInPieces = ({ run, view }: Pick<AppState, "run" | "view">): boolean =>
+  run?.phase === "done" && (run.pieces.length > 1 || view === "pieces");
+
 /** A text box has only "\n" as a line end. */
 const inBox = (text: string) => text.replace(/\r\n?/g, "\n");
 
@@ -218,8 +225,9 @@ export function createController(deps: Deps): {
   swap(): void;
   setFormat(f: Format): void;
   /**
-   * Goes on with a run that did not end, else starts a new one. Resolves when the run has started,
-   * or when it is clear that none starts.
+   * Goes on with a run that did not end. In a finished run in pieces it sends only the pieces that
+   * are not translated, see `isFinishedInPieces`. Else it starts a new run. Resolves when the run
+   * has started, or when it is clear that none starts.
    */
   translate(): Promise<void>;
   cancel(): void;
@@ -492,6 +500,7 @@ export function createController(deps: Deps): {
   async function translate(): Promise<void> {
     const { caps, bytes, run } = store.get();
     if (isHalted(run)) return goOn();
+    if (isFinishedInPieces(store.get())) return retryAll();
     if (!caps || isEmpty() || sizeRefusal(bytes, caps) !== null) return;
     if (run?.phase === "running" || wish?.waitsFor === "plan") return;
 
@@ -532,6 +541,12 @@ export function createController(deps: Deps): {
       store.set({ notice: null });
       runner.resume();
     });
+  }
+
+  function retryAll(): void {
+    const pieces = store.get().run?.pieces ?? [];
+    const bad = pieces.filter(({ status }) => status === "mark" || status === "fail");
+    onThisRun(() => runner.retry(bad.map((piece) => piece.i)));
   }
 
   // The start of the page
@@ -654,12 +669,7 @@ export function createController(deps: Deps): {
     resume: goOn,
     retry: (i) => onThisRun(() => runner.retry([i])),
     again: (i) => onThisRun(() => runner.retry([i], { noCache: true })),
-
-    retryAll() {
-      const pieces = store.get().run?.pieces ?? [];
-      const bad = pieces.filter(({ status }) => status === "mark" || status === "fail");
-      onThisRun(() => runner.retry(bad.map((piece) => piece.i)));
-    },
+    retryAll,
 
     select: (selected) => store.set({ selected }),
 

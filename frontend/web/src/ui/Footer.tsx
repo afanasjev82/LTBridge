@@ -1,9 +1,17 @@
-import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { isFinishedInPieces } from "../app/controller";
 import { useStore } from "../app/store";
 import { browserTimers } from "../app/timers";
 import { figures, fmtAbout, fmtClock, fmtNumber, fmtSpeed } from "../core/figures";
 import { sizeRefusal } from "../core/route";
-import { counts } from "../core/runner";
+import { counts, type Phase } from "../core/runner";
 import { copy, download, go, newTranslation, useApp, usePage } from "./page";
 import { Icon } from "./parts/icons";
 
@@ -11,6 +19,8 @@ const TICK_MS = 250;
 const SHORT_TIME_MS = 10_000;
 /** Two clicks within this time are a double click. */
 const DOUBLE_CLICK_MS = 500;
+/** A click within this time after the end of a run was meant for "Cancel". */
+const JUST_ENDED_MS = 1000;
 
 /** The time of now, again and again while `running`. */
 function useNow(running: boolean): number {
@@ -89,29 +99,45 @@ function FigureList() {
 }
 
 /**
- * Calls `act` for the first click of a double click only. The button starts and stops a run, so the
- * second click would undo the first.
+ * Calls `act` only for a click that was meant for the action that the button has now.
+ * The second click of a double click would undo the first. And when a run ends by itself, "Cancel"
+ * becomes a button that takes the result away: a click on "Cancel" that comes too late does nothing.
+ * With `hasNewText` the click is for the new text, also when the run of the old one just ended.
  */
-function useOneClick(): (act: () => void) => (event: MouseEvent) => void {
-  const last = useRef(Number.NEGATIVE_INFINITY);
+function useMeantClick(
+  phase: Phase | undefined,
+  hasNewText: boolean,
+): (act: () => void) => (event: MouseEvent) => void {
+  const lastClick = useRef(Number.NEGATIVE_INFINITY);
+  const endedAt = useRef(Number.NEGATIVE_INFINITY);
+  const before = useRef(phase);
+  useLayoutEffect(() => {
+    const ended = before.current === "running" && phase === "done";
+    // The clock of `timeStamp`.
+    endedAt.current = ended ? performance.now() : Number.NEGATIVE_INFINITY;
+    before.current = phase;
+  }, [phase]);
+
   return (act) =>
     ({ timeStamp }) => {
-      const first = timeStamp - last.current > DOUBLE_CLICK_MS;
-      last.current = timeStamp;
-      if (first) act();
+      const isSecond = timeStamp - lastClick.current <= DOUBLE_CLICK_MS;
+      const isLate = !hasNewText && timeStamp - endedAt.current <= JUST_ENDED_MS;
+      lastClick.current = timeStamp;
+      if (!isSecond && !isLate) act();
     };
 }
 
 function GoButton() {
   const page = usePage();
-  const oneClick = useOneClick();
   const { controller, draft } = page;
   const waiting = useStore(draft.store, (state) => state.waiting);
   const caps = useApp((state) => state.caps);
   const bytes = useApp((state) => state.bytes);
   const run = useApp((state) => state.run);
-  const view = useApp((state) => state.view);
+  const finished = useApp(isFinishedInPieces);
   const planned = useApp((state) => state.planned);
+  // "New translation" also deletes a new text.
+  const meantClick = useMeantClick(run?.phase, waiting !== null && !finished);
 
   const button = (name: string, act: () => void, disabled = false) => (
     <button
@@ -119,15 +145,13 @@ function GoButton() {
       className="btn pri"
       data-testid="go"
       disabled={disabled}
-      onClick={oneClick(act)}
+      onClick={meantClick(act)}
     >
       {name}
     </button>
   );
   if (run?.phase === "running") return button("Cancel", controller.cancel);
-  if (run?.phase === "done" && (run.pieces.length > 1 || view === "pieces")) {
-    return button("New translation", () => newTranslation(page));
-  }
+  if (finished) return button("New translation", () => newTranslation(page));
   // While the user types, only the length is known. The page reads the text a moment later.
   const empty = waiting === null ? controller.text().trim() === "" : waiting === 0;
   const canContinue = run?.phase === "stopped" || run?.phase === "need-key";

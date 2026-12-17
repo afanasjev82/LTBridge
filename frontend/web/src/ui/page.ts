@@ -26,7 +26,7 @@ export function useApp<S>(selector: (state: AppState) => S): S {
 /** The pieces of the run, else those of the plan. Null = there is no plan yet, or none is needed. */
 export const usePieces = (): Piece[] | null => useApp(({ run, planned }) => run?.pieces ?? planned);
 
-/** Translate, or go on with a run that did not end. */
+/** Translate, go on with a run that did not end, or retry what a finished long text does not have. */
 export function go({ controller, draft }: Page): void {
   draft.flush();
   void controller.translate();

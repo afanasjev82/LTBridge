@@ -627,6 +627,54 @@ describe("one run at a time", () => {
     expect([...backend.rows.values()]).toMatchObject([{ id: "id-1", translated: 24 }]);
   });
 
+  // MUTATION: translate has no branch for a finished run in pieces -> observed red
+  it("translate on a finished long text sends only what is not translated", async () => {
+    const { app, fake, backend, get, finish, having } = await ready("fallbackMark");
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await finish();
+    const good = having("ok");
+    expect(good).toHaveLength(22);
+    fake.log.length = 0;
+
+    // A server that is down takes no translation away.
+    fake.set("down503");
+    await app.translate();
+    expect(having("ok")).toEqual(good);
+    expect(having("run")).toEqual([6, 17]);
+    app.cancel();
+    expect(having("ok")).toEqual(good);
+    await app.translate();
+    app.cancel();
+    fake.set("normal");
+    await app.translate();
+    await finish();
+    expect(having("ok")).toHaveLength(24);
+    const sent = sentTo(fake).map(({ q }) => q.split(" is ")[0]);
+    expect(new Set(sent)).toEqual(new Set(["Paragraph 7", "Paragraph 18"]));
+
+    // Nothing is left to send, also in the text box.
+    fake.log.length = 0;
+    await app.translate();
+    app.editText();
+    await app.translate();
+    await finish();
+    expect(fake.log).toHaveLength(0);
+    expect(get().run?.phase).toBe("done");
+    expect([...backend.rows.values()]).toMatchObject([{ id: "id-1", translated: 24 }]);
+  });
+
+  it("translate on a finished short text starts again", async () => {
+    const { app, fake, get, finish } = await ready();
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    await app.translate();
+    await finish();
+    expect(sentTo(fake)).toHaveLength(2);
+    expect(get().entryId).toBe("id-2");
+  });
+
   // MUTATION: onThisRun leaves `keyNeeded` as it is -> observed red
   // MUTATION: openEntry of the run of now leaves `keyNeeded` as it is -> observed red
   it("a run that needs a key goes on, and each action asks for the key again", async () => {
@@ -695,6 +743,8 @@ describe("the recent translations", () => {
     expect(app.summary()).toBe(null);
 
     // A new run of the same text is another entry.
+    app.newTranslation();
+    app.setText(LONG, "pasted");
     await app.translate();
     await finish();
     expect([...backend.rows.keys()]).toEqual(["id-1", "id-2"]);
@@ -781,7 +831,8 @@ describe("the recent translations", () => {
   // MUTATION: openEntry does not clear the plan of the older text -> observed red
   // MUTATION: a ready plan changes `planPieces` while a run is open -> observed red
   it("a translate of an opened entry asks for its own plan and is a new entry", async () => {
-    const first = await ready("fallbackMark");
+    // This server cuts nothing, so the text goes whole.
+    const first = await ready("normal", { pieceChars: 100_000 });
     first.app.setText(LONG, "pasted");
     await first.app.translate();
     await first.finish();
@@ -796,19 +847,23 @@ describe("the recent translations", () => {
     app.setText(paragraphs(24, "Other"), "pasted");
     await pass();
     app.openEntry("id-1");
-    const old = get().planPieces;
-    expect(old).toHaveLength(47);
+    expect(get()).toMatchObject({ way: "whole", planPieces: null });
+    // In the piece view a finished run is not started again.
+    await app.translate();
+    await finish();
+    expect(sentTo(fake)).toHaveLength(0);
+    app.editText();
     states.length = 0;
     await app.translate();
     await finish();
     expect(plansOf(fake).map((each) => each.q.slice(0, 5))).toEqual(["Other", "Parag"]);
     const before = states.filter((state) => state.entryId === "id-1");
     expect(before.some((state) => state.plan.kind === "ready")).toBe(true);
-    expect(before.every((state) => state.planPieces === old)).toBe(true);
+    expect(before.every((state) => state.planPieces === null)).toBe(true);
     expect(get().planPieces?.length).toBeGreaterThan(47);
     expect(app.result()).toBe(LONG.toUpperCase());
     expect([...backend.rows.values()].map((each) => [each.id, each.translated])).toEqual([
-      ["id-1", 22],
+      ["id-1", 1],
       ["new", get().run?.pieces.length],
     ]);
   });
