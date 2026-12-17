@@ -149,9 +149,12 @@ text:
 
 - the check rules, the output cap, the repair, the one retry after an engine failure and
   the deadline of a unit, not those of a whole text;
-- format `html` is always an HTML unit for a piece, with or without a tag in it. A
-  document in format `html` that holds no tag at all loses the paragraph and line count
-  checks for its pieces. The short and empty checks stay;
+- format `html` is always an HTML unit for a piece, with or without a tag in it. A piece
+  that holds no tag also has the paragraph and line count checks, as one request of a
+  text without a tag has them. So an answer that stops early is repaired or marked. The
+  cost: when the engine joins the lines of a long text node, the server sends those lines
+  again in smaller parts. With very many lines it can reach the call limit and mark the
+  piece;
 - the answer is not polished, on any path (result, identity, fallback echo);
 - the check of a script in an `html` piece also runs: code in a script inside a sent
   piece is checked and kept;

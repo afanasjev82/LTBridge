@@ -45,6 +45,7 @@ from ..core.checks import (
     CheckRules,
     check_answer,
     check_structure,
+    count_lines,
     hidden_at_join,
     is_dense_pair,
 )
@@ -103,6 +104,9 @@ OPTIONAL_PHASE_S = 60.0
 #: The answer cap of a script piece is this many times its count, not ``split_expansion``:
 #: the merged body must be about as long as the source (ruling 21).
 SCRIPT_EXPANSION = 1.5
+
+#: Only the paragraph and line counts, for the text of an html piece without a tag.
+_LINE_RULES = CheckRules(structure=True, markup=False, cut=False, dense=False)
 
 #: A request makes at most this many times ``split_max_calls`` ``/tokenize`` counts; later
 #: units are sized by their UTF-8 bytes (bytes are never fewer than tokens).
@@ -306,6 +310,9 @@ class _Run:
         #: Paragraphs and lines apply (text, or html without any tag); else tags apply. An
         #: html piece is always an HTML unit: its missing tags can be in another piece.
         self.structure = job.fmt == "text" if job.piece else structure_applies(job.q, job.fmt)
+        #: An html piece without any tag has the paragraph and line counts too, beside the
+        #: html checks: an answer that stops early is seen, as in one request of such a text.
+        self.count_piece_lines = not self.structure and structure_applies(job.q, job.fmt)
         self.calls = 0
         self.tokenize_calls = 0
         self.units_cut = 0
@@ -483,7 +490,14 @@ class _Run:
         if self.job.fmt == "html" and hidden_at_join(parts, translated):
             # Text visible in the parts became markup once they were joined.
             failed = (*failed, CHECK_HIDDEN)
-        return failed
+        return (*failed, *self._lost_lines(q, served))
+
+    def _lost_lines(self, source: str, answer: str) -> tuple[str, ...]:
+        """The failed paragraph and line counts of a unit of an html piece without a tag; ``()``
+        for every other unit (:func:`check_answer` counts those of a text)."""
+        if not self.count_piece_lines:
+            return ()
+        return check_structure(source, answer, _LINE_RULES)
 
     # --- optional pieces (design parts A and B, 10.23) --------------------------------------
 
@@ -868,6 +882,7 @@ class _Run:
             finally:
                 first = False
             failed = check_answer(text, done.text, done.finish_reason, rules)
+            failed = (*failed, *self._lost_lines(text, done.text))
             if done.reasoning_stripped and CHECK_CUT not in failed and _holds_think_close(text):
                 # The client dropped the answer up to the unit's own </think> (or one the
                 # engine decoded from its references): what is left cannot be checked, so
@@ -1024,12 +1039,17 @@ class _Run:
     def _repair(self, segment: Segment) -> list[Segment] | None:
         """A failed unit cut into smaller units, or None when it cannot be cut.
 
-        HTML: repair step 1, else step 2 (its text runs; the unit is not sent again). A cut
-        whose send parts are not all strictly shorter than the unit is no repair (None).
+        HTML: repair step 1, else step 2 (its text runs; the unit is not sent again). Between
+        the two, a unit of a piece without a tag is cut at its paragraphs or lines, as a text
+        is. A cut whose send parts are not all strictly shorter than the unit is no repair
+        (None).
         """
         parts: list[Segment] | None
         if segment.kind == KIND_HTML:
-            parts = repair_html(segment.text) or html_text_runs(segment.text)
+            parts = repair_html(segment.text)
+            if parts is None and self.count_piece_lines and count_lines(segment.text) >= 2:
+                parts = self._by_stretch(segment, repair_text)
+            parts = parts or html_text_runs(segment.text)
         else:
             parts = self._by_stretch(segment, repair_text)
         return _shrinks(segment, parts)

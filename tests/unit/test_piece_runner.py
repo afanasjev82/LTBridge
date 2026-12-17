@@ -174,21 +174,56 @@ async def test_piece_uses_the_unit_prompt_and_cap() -> None:
     assert "auto" not in _user(chat)
 
 
-async def test_html_piece_without_a_tag_keeps_html_rules() -> None:
-    """MUTATION: ``self.structure = structure_applies(...)`` for a piece too -> observed
-    red."""
+async def test_html_piece_with_a_tag_keeps_html_rules() -> None:
+    """A line break in a text with a tag is not content: a lost one is no fault.
+
+    MUTATION: the paragraph and line counts for each html piece -> observed red."""
 
     def joined_lines(unit: str, payload: dict[str, Any]) -> Reply:
         return Reply(content=unit.replace("\n", " "))
 
-    q = "\n".join(_SENTENCES)
+    q = "<p>" + "\n".join(_SENTENCES) + "</p>"
     result, engine = await run(q, fmt="html", engine=FakeEngine(reply=joined_lines), piece=True)
-    assert result.translated == " ".join(_SENTENCES)
+    assert result.translated == q.replace("\n", " ")
     assert result.fallback is None
     assert len(engine.chats) == 1
-    control, engine = await run(q, fmt="text", engine=FakeEngine(reply=joined_lines), piece=True)
-    assert control.fallback is None
+
+
+@pytest.mark.parametrize("extra", ["", "<!-- a note -->\n\n", "<script>var a = 1;</script>\n\n"])
+@pytest.mark.parametrize("separator", ["\n\n", "\n"])
+@pytest.mark.parametrize("fmt", ["text", "html"])
+async def test_piece_without_a_tag_keeps_all_paragraphs(
+    fmt: str, separator: str, extra: str
+) -> None:
+    """The engine stops after half of the parts and says ``stop``. The answer is long enough for
+    the short check, so only the paragraph and line counts see the loss.
+
+    MUTATION: no paragraph and line counts for an html piece -> observed red (html)."""
+    q = extra + separator.join(_SENTENCES)
+
+    def stops_early(unit: str, payload: dict[str, Any]) -> Reply:
+        parts = unit.split(separator)
+        return Reply(content=fake_translate(separator.join(parts[: (len(parts) + 1) // 2])))
+
+    result, engine = await run(q, fmt=fmt, engine=FakeEngine(reply=stops_early), piece=True)
+    assert result.fallback is None
+    for sentence in _SENTENCES:
+        assert fake_translate(sentence) in result.translated
     assert len(engine.chats) > 1
+    if fmt == "html":  # the repair keeps the html prompt: the parts stay html text
+        assert {_system(chat) for chat in engine.chats} == {_HTML_SYSTEM}
+
+
+async def test_html_piece_that_stays_short_is_marked() -> None:
+    """An engine that never gives the second line: the loss is marked, not silent."""
+    q = "The small tool opens the settings panel.\n12345"
+
+    def first_line(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content=fake_translate(unit.split("\n")[0]))
+
+    result, _ = await run(q, fmt="html", engine=FakeEngine(reply=first_line), piece=True)
+    assert result.fallback == "incomplete"
+    assert "12345" in result.translated
 
 
 async def test_html_piece_format_in_the_prompt() -> None:

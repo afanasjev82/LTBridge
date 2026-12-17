@@ -425,7 +425,8 @@ async def test_html_answer_that_ends_open_is_repaired_or_marked() -> None:
 
 
 async def test_html_text_node_longer_than_one_piece() -> None:
-    """A piece of a long text node holds no tag and stays html: lost line breaks are no fault."""
+    """A piece of a long text node holds no tag. An engine that joins its lines costs more
+    calls, because the lines are counted, but the piece is complete and has no mark."""
     q = (
         "<div>"
         + "\n".join(
