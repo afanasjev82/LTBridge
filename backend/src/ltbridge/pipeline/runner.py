@@ -312,7 +312,9 @@ class _Run:
         self.structure = job.fmt == "text" if job.piece else structure_applies(job.q, job.fmt)
         #: An html piece without any tag has the paragraph and line counts too, beside the
         #: html checks: an answer that stops early is seen, as in one request of such a text.
-        self.count_piece_lines = not self.structure and structure_applies(job.q, job.fmt)
+        self.count_piece_lines = (
+            job.piece and job.fmt == "html" and structure_applies(job.q, job.fmt)
+        )
         self.calls = 0
         self.tokenize_calls = 0
         self.units_cut = 0
