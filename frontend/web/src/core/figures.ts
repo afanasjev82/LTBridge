@@ -38,8 +38,13 @@ export function figures(run: RunState, copiedChars: number, nowMs: number): Figu
 
   let leftMs: number | null = null;
   if (run.phase === "running" && run.doneThisRun >= MIN_DONE_FOR_ESTIMATE && timeMs > 0) {
-    // The pieces done in this run are not marked, so their size is the mean of the finished ones.
-    const doneChars = (sumChars(finished) / finished.length) * run.doneThisRun;
+    // A piece that is too long is finished from the start and takes no time.
+    const sent = finished.filter((piece) => piece.why !== "too-long");
+    // `timeMs` also has the time before a load, so each sent piece counts. After a retry
+    // `doneThisRun` can be higher: work that was done again took time too. Its size is not known,
+    // so it is the mean.
+    const meanChars = sent.length === 0 ? 0 : sumChars(sent) / sent.length;
+    const doneChars = meanChars * Math.max(run.doneThisRun, sent.length);
     const left = sumChars(pieces.filter((piece) => !isFinished(piece)));
     if (doneChars > 0) leftMs = Math.round((left / doneChars) * timeMs);
   }

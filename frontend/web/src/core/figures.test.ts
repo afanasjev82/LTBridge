@@ -103,6 +103,39 @@ describe("figures", () => {
     expect(figures(make(3), 0, 0).leftMs).toBe(21000);
   });
 
+  // MUTATION: the mean is taken from all finished pieces -> observed red
+  it("a piece that is too long to send does not change the time left", () => {
+    const pieces = [
+      piece(0, "mark", 500_000, { why: "too-long" }),
+      ...Array.from({ length: 103 }, (_, i) => piece(i + 1, i < 3 ? "ok" : "wait", 1000)),
+    ];
+    const run = runOf(pieces, { activeMs: 30_000, doneThisRun: 3 });
+    expect(figures(run, 0, 0).leftMs).toBe(1_000_000);
+  });
+
+  // MUTATION: the mean times doneThisRun only -> observed red
+  it("the time left of a loaded run counts the pieces of its earlier part", () => {
+    const pieces = Array.from({ length: 100 }, (_, i) => piece(i, i < 63 ? "ok" : "wait", 1000));
+    const run = runOf(pieces, { activeMs: 63_000, doneThisRun: 3 });
+    expect(figures(run, 0, 0).leftMs).toBe(37_000);
+  });
+
+  // MUTATION: the mean times the number of sent pieces only -> observed red
+  it("the time left counts the work that was done again", () => {
+    const pieces = Array.from({ length: 10 }, (_, i) => piece(i, i < 4 ? "ok" : "wait"));
+    const run = runOf(pieces, { activeMs: 8000, doneThisRun: 8 });
+    expect(figures(run, 0, 0).leftMs).toBe(6000);
+  });
+
+  it("no time left when each sent piece waits again", () => {
+    const pieces = [
+      piece(0, "mark", 500_000, { why: "too-long" }),
+      ...[1, 2, 3].map((i) => piece(i, "wait")),
+    ];
+    const run = runOf(pieces, { activeMs: 3000, doneThisRun: 3 });
+    expect(figures(run, 0, 0).leftMs).toBeNull();
+  });
+
   it("no time left outside a running phase", () => {
     const run = runOf(
       Array.from({ length: 24 }, (_, i) => piece(i, i < 3 ? "ok" : "wait")),
