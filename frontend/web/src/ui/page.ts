@@ -1,8 +1,10 @@
 // What each part of the page can use: the controller, the draft and the actions on both.
 import { createContext, useContext } from "react";
+import { flushSync } from "react-dom";
 import type { AppState, createController } from "../app/controller";
 import type { createDraft } from "../app/draft";
 import { useStore } from "../app/store";
+import type { Piece } from "../core/runner";
 
 export type Page = {
   controller: ReturnType<typeof createController>;
@@ -21,10 +23,40 @@ export function useApp<S>(selector: (state: AppState) => S): S {
   return useStore(usePage().controller.store, selector);
 }
 
+/** The pieces of the run, else those of the plan. Null = there is no plan yet, or none is needed. */
+export const usePieces = (): Piece[] | null => useApp(({ run, planned }) => run?.pieces ?? planned);
+
 /** Translate, or go on with a run that did not end. */
 export function go({ controller, draft }: Page): void {
   draft.flush();
   void controller.translate();
+}
+
+/** The button that was clicked goes away, so the focus moves to the text box, at its start. */
+function toTextBox(act: () => void): void {
+  flushSync(act);
+  const box = document.querySelector("textarea");
+  box?.setSelectionRange(0, 0);
+  box?.focus();
+}
+
+export const editText = ({ controller }: Page) => toTextBox(controller.editText);
+
+export const newTranslation = ({ controller, draft }: Page) =>
+  toTextBox(() => draft.replace(controller.newTranslation));
+
+/** Selects a piece and scrolls to it, also from the text box. */
+export function showPiece({ controller, draft }: Page, i: number): void {
+  draft.flush();
+  const { run, planned } = controller.store.get();
+  // The change that waited has ended the plan.
+  if (run === null && planned === null) return;
+  controller.select(i);
+  flushSync(() => controller.store.set({ view: "pieces" }));
+  const row = document.querySelector(`[data-row="${i}"]`);
+  row?.scrollIntoView();
+  // The rows around it have their real height only after the next frame, so the place changes.
+  requestAnimationFrame(() => requestAnimationFrame(() => row?.scrollIntoView()));
 }
 
 /** "Copied", and how many pieces are not translated. */

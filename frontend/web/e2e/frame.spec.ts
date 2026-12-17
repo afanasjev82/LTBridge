@@ -1,26 +1,23 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
-import { expect, longText, openPage, test } from "./fixtures";
+import {
+  boxOf,
+  buttonOf,
+  expect,
+  isPhone,
+  keptBy,
+  longText,
+  openPage,
+  resultOf,
+  test,
+  translate,
+  type,
+} from "./fixtures";
 
 const SIXTY = "The bridge opens at eight, and the first boat waits already.";
 
-const boxOf = (page: Page) => page.getByRole("textbox", { name: "Text to translate" });
-const resultOf = (page: Page) => page.getByTestId("result");
-const buttonOf = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const themeOf = (page: Page) => page.locator("html");
-const isPhone = (page: Page) => (page.viewportSize()?.width ?? 0) < 760;
-
-/** Puts the text into the box as one input of the keyboard. */
-async function type(page: Page, text: string) {
-  await boxOf(page).focus();
-  await page.keyboard.insertText(text);
-}
-
-async function translate(page: Page, text: string) {
-  await type(page, text);
-  await page.keyboard.press("Control+Enter");
-}
 
 test("the empty page", async ({ page, fake }) => {
   await fake("normal");
@@ -237,9 +234,9 @@ test("an answer without a translation is not shown as a success", async ({ page,
   await expect(page.getByText("It is possibly not translated")).toHaveCount(0);
 });
 
-// MUTATION: <Problem /> after the result text -> observed red
+// MUTATION: <Banner /> after the result text -> observed red
 // MUTATION: `.note` without `position: sticky` -> observed red
-// MUTATION: <Problem /> at the top of the translation pane -> observed red on the phone
+// MUTATION: <Banner /> at the top of the translation pane -> observed red on the phone
 test("the message of an answer without a translation stays in view", async ({ page, fake }) => {
   // A small phone shows only a part of the first pane.
   if (isPhone(page)) await page.setViewportSize({ width: 360, height: 640 });
@@ -251,7 +248,7 @@ test("the message of an answer without a translation stays in view", async ({ pa
   await expect(resultOf(page)).toHaveText(text, { useInnerText: true });
   expect(server.log.filter((request) => request.path === "/translate")).toHaveLength(1);
 
-  const message = page.getByTestId("problem");
+  const message = page.getByTestId("banner");
   await expect(message).toContainText("It is possibly not translated");
   await expect(message).toBeInViewport({ ratio: 1 });
   await expect(buttonOf(page, "Retry")).toBeInViewport({ ratio: 1 });
@@ -270,7 +267,7 @@ test("the reason of one piece is not said about a long text", async ({ page, fak
   const server = await fake("fallbackMark");
   await openPage(page);
   await translate(page, longText(17));
-  const message = page.getByTestId("problem");
+  const message = page.getByTestId("banner");
   await expect(message).toContainText("1 piece is not translated.");
   await expect(message).not.toContainText("source text kept");
   expect(server.log.filter((request) => request.path === "/translate")).toHaveLength(17);
@@ -283,7 +280,7 @@ test("no answer is not shown as a translation", async ({ page, fake }) => {
   server.set("down503");
   await translate(page, SIXTY);
   // The page tries some times before it gives up.
-  await expect(page.getByTestId("problem")).toContainText("No answer from the server", {
+  await expect(page.getByTestId("banner")).toContainText("No answer from the server", {
     timeout: 20_000,
   });
   await expect(page.locator('[data-seg="0"]')).toHaveAttribute("data-st", "fail");
@@ -527,24 +524,6 @@ test("the policy is present and exact", async ({ page, fake }) => {
       "img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'",
   );
 });
-
-/** The number of the recent translations that this browser keeps. */
-const keptBy = (page: Page) =>
-  page.evaluate(
-    () =>
-      new Promise<number>((done, fail) => {
-        const open = indexedDB.open("ltbridge");
-        open.onerror = () => fail(open.error);
-        open.onsuccess = () => {
-          const count = open.result.transaction("recent").objectStore("recent").count();
-          count.onerror = () => fail(count.error);
-          count.onsuccess = () => {
-            open.result.close();
-            done(count.result);
-          };
-        };
-      }),
-  );
 
 // MUTATION: main.tsx waits for `openIdbBackend` alone -> observed red
 test("the page starts without a store that does not open", async ({ page, context, fake }) => {

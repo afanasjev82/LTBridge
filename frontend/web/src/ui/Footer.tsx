@@ -1,10 +1,10 @@
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useStore } from "../app/store";
 import { browserTimers } from "../app/timers";
-import { figures, fmtClock, fmtNumber, fmtSpeed } from "../core/figures";
+import { figures, fmtAbout, fmtClock, fmtNumber, fmtSpeed } from "../core/figures";
 import { sizeRefusal } from "../core/route";
 import { counts } from "../core/runner";
-import { copy, download, go, useApp, usePage } from "./page";
+import { copy, download, go, newTranslation, useApp, usePage } from "./page";
 import { Icon } from "./parts/icons";
 
 const TICK_MS = 250;
@@ -43,11 +43,12 @@ function FigureList() {
   const chars = useApp((state) => state.chars);
   const run = useApp((state) => state.run);
   const copied = useApp((state) => state.copiedChars);
+  const estimate = useApp((state) => state.estimateMs);
   const running = run?.phase === "running";
   const now = useNow(running);
 
   const all = run && figures(run, copied, now);
-  const { charsDone, timeMs, tokensIn, tokensOut, speed } = all ?? {};
+  const { charsDone, timeMs, leftMs, tokensIn, tokensOut, speed } = all ?? {};
   // Before a run there is nothing to report. The page never shows a 0 for that.
   const absent = run === null ? "not measured" : running ? "measuring" : "not reported";
   return (
@@ -62,7 +63,8 @@ function FigureList() {
         )}
       </Figure>
       <Figure name="Time" id="time">
-        {timeMs != null ? fmtTime(timeMs) : absent}
+        {timeMs != null ? fmtTime(timeMs) : estimate !== null ? fmtAbout(estimate) : absent}
+        {leftMs != null && <span> about {fmtClock(Math.max(leftMs, 1000))} left</span>}
       </Figure>
       <Figure name="Tokens" id="tokens">
         {tokensIn != null && tokensOut != null ? (
@@ -108,34 +110,33 @@ function GoButton() {
   const caps = useApp((state) => state.caps);
   const bytes = useApp((state) => state.bytes);
   const run = useApp((state) => state.run);
+  const view = useApp((state) => state.view);
+  const planned = useApp((state) => state.planned);
 
-  if (run?.phase === "running") {
-    return (
-      <button
-        type="button"
-        className="btn pri"
-        data-testid="go"
-        onClick={oneClick(controller.cancel)}
-      >
-        Cancel
-      </button>
-    );
+  const button = (name: string, act: () => void, disabled = false) => (
+    <button
+      type="button"
+      className="btn pri"
+      data-testid="go"
+      disabled={disabled}
+      onClick={oneClick(act)}
+    >
+      {name}
+    </button>
+  );
+  if (run?.phase === "running") return button("Cancel", controller.cancel);
+  if (run?.phase === "done" && (run.pieces.length > 1 || view === "pieces")) {
+    return button("New translation", () => newTranslation(page));
   }
   // While the user types, only the length is known. The page reads the text a moment later.
   const empty = waiting === null ? controller.text().trim() === "" : waiting === 0;
   const canContinue = run?.phase === "stopped" || run?.phase === "need-key";
   const refused = caps === null || (waiting === null && sizeRefusal(bytes, caps) !== null);
-  return (
-    <button
-      type="button"
-      className="btn pri"
-      data-testid="go"
-      disabled={empty || refused}
-      onClick={oneClick(() => go(page))}
-    >
-      {canContinue ? `Continue, ${counts(run).waiting} left` : "Translate"}
-    </button>
-  );
+  const toSend = planned?.filter((piece) => piece.status === "wait").length ?? 0;
+  let name = "Translate";
+  if (canContinue) name = `Continue, ${counts(run).waiting} left`;
+  else if (toSend > 1) name = `Translate ${toSend} pieces`;
+  return button(name, () => go(page), empty || refused);
 }
 
 export function Footer() {

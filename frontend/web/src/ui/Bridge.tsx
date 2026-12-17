@@ -1,8 +1,9 @@
 // The bridge is the progress bar: a cable on two towers, and a deck with one plate for each piece.
 import { useEffect, useRef, useState } from "react";
-import { groupPlates, type Plate } from "../core/figures";
-import { useApp } from "./page";
-import { STATE } from "./words";
+import { groupPlates, type Plate, percent, spokenStep } from "../core/figures";
+import { counts } from "../core/runner";
+import { showPiece, useApp, usePage, usePieces } from "./page";
+import { labelOf, STATE } from "./words";
 
 const CABLE_TOP = 10;
 const DECK_TOP = 88;
@@ -78,11 +79,44 @@ function Cable({ plates, width }: { plates: Plate[]; width: number }) {
   );
 }
 
-export function Bridge() {
+/**
+ * The progress for a screen reader. It is not the deck itself, because a progress bar cannot hold
+ * buttons. A new text at each 10 %: it says "translated" only when no piece is without a translation.
+ */
+function Progress() {
   const run = useApp((state) => state.run);
+  const now = run ? percent(run) : 0;
+  const [last, setLast] = useState({ at: 0, text: "" });
+  if (now !== last.at) {
+    const step = spokenStep(last.at, now);
+    const word = run && counts(run).notTranslated > 0 ? "finished" : "translated";
+    const same = now < last.at ? "" : last.text;
+    setLast({ at: now, text: step === null ? same : `${step} % ${word}` });
+  }
+  return (
+    <>
+      <div
+        className="sr-only"
+        role="progressbar"
+        aria-label="Progress of the translation"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={now}
+      />
+      <p className="sr-only" aria-live="polite">
+        {last.text}
+      </p>
+    </>
+  );
+}
+
+export function Bridge() {
+  const page = usePage();
+  const pieces = usePieces();
+  const selected = useApp((state) => state.selected);
   const deck = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
-  const plates = run ? groupPlates(run.pieces) : ONE_PLATE;
+  const plates = pieces ? groupPlates(pieces) : ONE_PLATE;
 
   useEffect(() => {
     const element = deck.current;
@@ -97,16 +131,25 @@ export function Bridge() {
       {width > 0 && <Cable plates={plates} width={width} />}
       {/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for form fields. */}
       <div ref={deck} className="deck" role="group" aria-label="Pieces of the text">
-        {plates.map((plate, i) => (
-          <span
-            key={plate.from}
-            data-seg={i}
-            data-st={plate.status}
-            title={STATE[plate.status]}
-            style={{ flex: `${plate.chars} 1 0` }}
-          />
-        ))}
+        {plates.map(({ from, to, chars, status }, i) => {
+          const look = { "data-seg": i, "data-st": status, style: { flex: `${chars} 1 0` } };
+          if (plates.length === 1) return <span key={from} {...look} title={STATE[status]} />;
+          const label = labelOf(from, to, status);
+          const current = selected !== null && from <= selected && selected <= to;
+          return (
+            <button
+              key={from}
+              type="button"
+              {...look}
+              title={label}
+              aria-label={label}
+              aria-current={current || undefined}
+              onClick={() => showPiece(page, from)}
+            />
+          );
+        })}
       </div>
+      <Progress />
     </div>
   );
 }

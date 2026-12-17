@@ -113,6 +113,49 @@ export async function openPage(page: Page): Promise<void> {
   await expect(ready.or(page.getByTestId("topline")).first()).toBeVisible();
 }
 
+export const boxOf = (page: Page) => page.getByRole("textbox", { name: "Text to translate" });
+export const resultOf = (page: Page) => page.getByTestId("result");
+export const buttonOf = (page: Page, name: string) =>
+  page.getByRole("button", { name, exact: true });
+export const isPhone = (page: Page) => (page.viewportSize()?.width ?? 0) < 760;
+
+/** Puts the text into the box as one input of the keyboard. */
+export async function type(page: Page, text: string) {
+  await boxOf(page).focus();
+  await page.keyboard.insertText(text);
+}
+
+/** Puts the text into the box as a paste does. A real one needs the clipboard of the system. */
+export async function paste(page: Page, text: string) {
+  await boxOf(page).evaluate((box: HTMLTextAreaElement, pasted) => {
+    box.value = pasted;
+    box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));
+  }, text);
+}
+
+export async function translate(page: Page, text: string) {
+  await type(page, text);
+  await page.keyboard.press("Control+Enter");
+}
+
+/** The number of the recent translations that this browser keeps. */
+export const keptBy = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<number>((done, fail) => {
+        const open = indexedDB.open("ltbridge");
+        open.onerror = () => fail(open.error);
+        open.onsuccess = () => {
+          const count = open.result.transaction("recent").objectStore("recent").count();
+          count.onerror = () => fail(count.error);
+          count.onsuccess = () => {
+            open.result.close();
+            done(count.result);
+          };
+        };
+      }),
+  );
+
 const SENTENCES = [
   "The keeper walks along the deck and looks at each joint.",
   "A dry drain does not prove that the wall behind it is dry.",

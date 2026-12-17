@@ -265,6 +265,14 @@
     overflow: hidden;
     background: var(--c);
   }
+  [data-seg][aria-current="true"] {
+    outline: 3px solid var(--ink);
+    outline-offset: 1px;
+    z-index: 2;
+  }
+  button[data-seg]:focus-visible {
+    z-index: 3;
+  }
   [data-seg][data-st="run"]::after {
     content: "";
     position: absolute;
@@ -309,6 +317,10 @@
     font-size: 16px;
     font-weight: 600;
   }
+  .big {
+    font: 500 32px / 1.1 var(--read);
+    font-variant-numeric: tabular-nums;
+  }
   .write {
     flex: 1 0 auto;
     display: grid;
@@ -338,6 +350,78 @@
     white-space: pre-wrap;
     overflow-wrap: break-word;
   }
+
+  /* The pieces side by side, with the numbered line of piers between them */
+  .tools {
+    padding: 6px calc(clamp(0px, 3vw, 34px) + 22px);
+  }
+  .rows {
+    flex: 1 0 auto;
+    padding: 6px clamp(0px, 3vw, 34px) 24px;
+  }
+  /* The browser skips the rows that are out of view. */
+  .row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 58px minmax(0, 1fr);
+    content-visibility: auto;
+    contain-intrinsic-size: auto 180px;
+    scroll-margin-top: 72px;
+  }
+  .row[aria-current="true"] {
+    background: var(--sel);
+  }
+  .pc {
+    padding: 16px 22px;
+    font: 18px / 1.6 var(--read);
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+  }
+  .pier {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    /* A row does not paint outside of its box. */
+    outline-offset: -3px;
+  }
+  .pier::before,
+  .pier::after {
+    content: "";
+    flex: 1;
+    width: 6px;
+    background: var(--c);
+  }
+  .pier b {
+    min-width: 32px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: var(--c);
+    color: var(--on);
+    font: 600 14px / 30px var(--ui);
+    text-align: center;
+  }
+  .pier:is([data-st="wait"], [data-st="run"], [data-st="cache"]) b {
+    color: var(--ink);
+  }
+
+  /* Why a piece is not translated */
+  .nt {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    font: 500 14px / 1.4 var(--ui);
+    color: var(--warn);
+  }
+  .nt.fail {
+    color: var(--bad);
+  }
+  .nt button {
+    min-height: 32px;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
   /* It stays in view while the text below it scrolls. */
   .note {
     position: sticky;
@@ -505,6 +589,28 @@
     }
     .pane {
       min-height: 200px;
+    }
+    /* One column: the source, then the answer, with the pier at the side of both */
+    .row {
+      grid-template-columns: 36px minmax(0, 1fr);
+      grid-auto-flow: dense;
+      /* The banner has three lines here. */
+      scroll-margin-top: 128px;
+    }
+    .row .pc {
+      grid-column: 2;
+      padding: 10px 14px;
+      font-size: 17px;
+    }
+    .row .src {
+      color: var(--soft);
+    }
+    .pier {
+      grid-column: 1;
+      grid-row: span 2;
+    }
+    .tools {
+      padding-inline: 14px;
     }
     .fig {
       width: 100%;

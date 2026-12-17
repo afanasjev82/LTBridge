@@ -96,7 +96,8 @@ function usable(input: RunInput): RunInput {
   return { ...input, parallel: Number.isFinite(parallel) ? Math.max(1, Math.floor(parallel)) : 1 };
 }
 
-function piecesOf({ text, pieces }: RunInput): Piece[] {
+/** The pieces that a run starts with. A too long one is not sent, so it has its mark already. */
+export function piecesOf({ text, pieces }: Pick<RunInput, "text" | "pieces">): Piece[] {
   const toSend = pieces?.filter((piece) => piece.t) ?? [{ o: 0, n: text.length, t: true }];
   return toSend.map(({ o, n, x }, i) => ({
     i,

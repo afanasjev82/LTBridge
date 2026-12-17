@@ -11,8 +11,16 @@ export const STATE: Record<PieceStatus, string> = {
   fail: "No answer from the server",
 };
 
+/** `Piece 7: Translated` or `Pieces 7 to 9: Translated`. The numbers start from 0 here. */
+export function labelOf(from: number, to: number, status: PieceStatus): string {
+  const pieces = from === to ? `Piece ${from + 1}` : `Pieces ${from + 1} to ${to + 1}`;
+  return `${pieces}: ${STATE[status]}`;
+}
+
 /** Why a piece is not translated. */
-export const reasonOf = (piece: Piece): string => piece.message ?? STATE[piece.status];
+export function reasonOf({ why, message, status }: Piece): string {
+  return why === "too-long" ? "Not translated, too long" : (message ?? STATE[status]);
+}
 
 const browserNames = new Intl.DisplayNames("en", { type: "language" });
 

@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
+import { counts } from "../core/runner";
+import { Banner, Kept } from "./Banner";
 import { Bridge } from "./Bridge";
 import { Footer } from "./Footer";
 import { Header } from "./Header";
 import { LanguageBar } from "./LanguageBar";
+import { Pieces } from "./Pieces";
 import { go, type Page, useApp, usePage } from "./page";
 import { TopLine } from "./TopLine";
 import { Writing } from "./Writing";
@@ -43,8 +46,37 @@ function Toast() {
   return <div role="status">{toast !== null && <p className="toast">{toast}</p>}</div>;
 }
 
+/** The browser asks before it closes the page: a closed page loses the run. */
+function useAskBeforeLeaving(): void {
+  const running = useApp((state) => state.run?.phase === "running");
+  useEffect(() => {
+    if (!running) return;
+    const ask = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [running]);
+}
+
+function Details() {
+  const run = useApp((state) => state.run);
+  if (run === null || run.pieces.length === 1) {
+    return <p className="text-sm text-soft">A long text shows its pieces here.</p>;
+  }
+  const { translated, total } = counts(run);
+  return (
+    <div>
+      <p className="big">
+        {translated} of {total}
+      </p>
+      <p className="text-sm text-soft">pieces translated</p>
+    </div>
+  );
+}
+
 export function App() {
   const page = usePage();
+  const view = useApp((state) => state.view);
+  useAskBeforeLeaving();
   // On a small screen the panel lies over the text, so it starts closed.
   const [panelOpen, setPanelOpen] = useState(() => matchMedia("(min-width: 901px)").matches);
 
@@ -63,13 +95,15 @@ export function App() {
       <Bridge />
       <div className="body">
         <main className="main">
-          <Writing />
+          <Banner />
+          <Kept />
+          {view === "pieces" ? <Pieces /> : <Writing />}
         </main>
         {panelOpen && (
           <aside className="side" data-testid="panel" aria-label="Details and recent translations">
             <section>
               <h2>Details</h2>
-              <p className="text-sm text-soft">A long text shows its pieces here.</p>
+              <Details />
             </section>
           </aside>
         )}

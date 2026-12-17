@@ -259,6 +259,19 @@ describe("the way of a text", () => {
     expect(plansOf(fake)).toHaveLength(2);
   });
 
+  it("the pieces of a ready plan wait for the start", async () => {
+    const { app, get, pass } = await ready("normal", { requestBytes: 600 });
+    app.setText(`${LONG}\n\n${"x".repeat(1000)}`, "pasted");
+    expect(get().planned).toBe(null);
+    await pass();
+    expect(get().planned?.map(({ status }) => status)).toEqual([...Array(24).fill("wait"), "mark"]);
+    expect(get().planned?.at(-1)).toMatchObject({ i: 24, chars: 1000, why: "too-long" });
+    await app.translate();
+    expect(get()).toMatchObject({ planned: null, run: { phase: "running" } });
+    app.setTarget("et");
+    expect(get()).toMatchObject({ planned: null, run: null });
+  });
+
   it("the same text again is no change", async () => {
     const { app, fake, get, pass, finish } = await ready();
     app.setText(LONG, "typed");
@@ -412,6 +425,20 @@ describe("a plan that cannot be used", () => {
     await pass(10_000);
     expect(get()).toMatchObject({ notice: NO_FIT, run: null, planPieces: null });
     expect(sentTo(fake)).toHaveLength(0);
+  });
+
+  // MUTATION: `onPlan` does not change the view after an error -> observed red
+  it("the text box is there again when the pieces do not come", async () => {
+    const { app, fake, get, pass } = await ready();
+    app.setText(LONG, "pasted");
+    await pass();
+    expect(get().view).toBe("pieces");
+    fake.set("down503");
+    app.setTarget("et");
+    await pass();
+    expect(get()).toMatchObject({ view: "pieces", planned: null, plan: { kind: "loading" } });
+    await pass(10_000);
+    expect(get()).toMatchObject({ view: "writing", notice: NO_ANSWER, planned: null });
   });
 
   it("a plan error can be tried again", async () => {

@@ -32,7 +32,7 @@ import {
   sourceFor,
   type Way,
 } from "../core/route";
-import { counts, createRunner, type Piece, type RunState } from "../core/runner";
+import { counts, createRunner, type Piece, piecesOf, type RunState } from "../core/runner";
 import { countChars, utf8Bytes, wellFormed } from "../core/text";
 import type {
   Detected,
@@ -78,6 +78,8 @@ export type AppState = {
   ask: Ask | null;
   plan: PlannerState;
   planPieces: PlanPiece[] | null;
+  /** The pieces of a ready plan that wait for the start. A run has its own. */
+  planned: Piece[] | null;
   copiedChars: number;
   kept: { attributes: number; scripts: number };
   detected: Detected | null;
@@ -124,6 +126,7 @@ const NO_RESULT = {
   run: null,
   way: null,
   planPieces: null,
+  planned: null,
   copiedChars: 0,
   kept: { attributes: 0, scripts: 0 },
   detected: null,
@@ -342,12 +345,15 @@ export function createController(deps: Deps): {
     const patch: Partial<AppState> = { plan };
     if (isKeyError(plan)) patch.keyNeeded = true;
     else if (plan.kind === "error") patch.notice = plan.message;
+    // There are no pieces to show, and the text box has the text.
+    if (plan.kind === "error" && run === null) patch.view = "writing";
     // A run shows its own pieces, also while a new one waits for its plan.
     if (plan.kind === "ready" && run === null) {
       const { pieces } = plan.plan;
       const model = caps?.info?.model.id;
       Object.assign(patch, shownOf(plan.plan));
       patch.planPieces = pieces;
+      patch.planned = piecesOf({ text, pieces });
       patch.copiedChars = copiedCharsOf(text, pieces);
       patch.estimateMs = model ? estimateMs(kv, model, chars) : null;
       if (pieces.filter((piece) => piece.t).length <= 1) patch.view = "writing";
