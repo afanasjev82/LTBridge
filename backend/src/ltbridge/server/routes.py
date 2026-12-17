@@ -349,6 +349,7 @@ def _translate_response_body(
     detected: DetectionResult | None,
     fallback: str | None = None,
     untranslated_chars: int | None = None,
+    polish: bool = True,
 ) -> dict[str, Any]:
     """Port of main.rs's ``translate_response_json``. Single source of truth
     for EVERY ``/translate`` 200 body — identity, fast success, and the
@@ -376,6 +377,9 @@ def _translate_response_body(
     the characters of ``q`` left untranslated in a marked body, sorted last
     (``translatedText < untranslatedChars``). ``None`` omits the key; the route
     passes it only together with ``fallback``.
+
+    ``polish`` False serves ``translated_text`` unchanged: the text is one piece of a longer
+    text (the request field ``piece``), and the polish is right only for a whole text.
     """
     body: dict[str, Any] = {}
 
@@ -388,7 +392,7 @@ def _translate_response_body(
     if fallback is not None:
         body["fallback"] = fallback
 
-    body["translatedText"] = improve_formatting(q, translated_text)
+    body["translatedText"] = improve_formatting(q, translated_text) if polish else translated_text
 
     if untranslated_chars is not None:
         body["untranslatedChars"] = untranslated_chars
@@ -508,6 +512,11 @@ def create_router(
         if err is not None:
             return err
 
+        # Optional, not part of the LibreTranslate API: `q` is one piece of a longer text that
+        # the client cut. Only the JSON value `true` counts (a form gives strings only), and
+        # only with the split on; every other value is ignored, as any unknown field is.
+        piece = engine is not None and body.get("piece") is True
+
         def _str_field(key: str) -> str:
             value = body.get(key)
             return value if isinstance(value, str) else ""
@@ -576,12 +585,14 @@ def create_router(
                 detected=detected,
                 fallback=fallback,
                 untranslated_chars=untranslated_chars,
+                polish=not piece,
             )
 
         # Identity path: no LLM call, so no grace machinery — Rust returns here
         # before the race is even set up. The formatting pass still runs
         # (`improve_formatting(&q, &q)`), so the response is not the raw
         # untouched q; it trims and re-applies q's own whitespace rules.
+        # A piece is the exception: its q is served as it came.
         if source == target:
             if asked:
                 return Response(
@@ -636,6 +647,7 @@ def create_router(
                 target_code=target,
                 detected=detected,
                 config=config,
+                piece=piece,
             )
             split_engine = engine
 

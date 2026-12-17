@@ -275,6 +275,10 @@ async def post_translate(
     model: str = "m",
     header_lines: list[tuple[str, str]] | None = None,
     body_delay_s: float = 0.0,
+    path: str = "/translate",
+    method: str = "POST",
+    raw_body: bytes | None = None,
+    content_type: bytes = b"application/json",
 ) -> tuple[int, bool, list[bytes]]:
     """POST ``/translate`` through ``create_router`` as raw ASGI, ``engine`` as the upstream.
 
@@ -289,6 +293,9 @@ async def post_translate(
     ``header_lines``, when given, receives each raw response header line (name in lower case,
     value) in wire order, so a name sent twice shows twice. With ``body_delay_s`` the request
     body arrives that many seconds after the handler first reads it.
+
+    ``path`` and ``method`` name another route. ``raw_body``, when given, is sent in place of
+    the JSON of ``payload``, with ``content_type`` as its content type (a form, for example).
     """
     app, _llm = translate_app(config, engine, observer=observer, model=model)
     return await post_app(
@@ -300,6 +307,10 @@ async def post_translate(
         disconnect_after_s=disconnect_after_s,
         header_lines=header_lines,
         body_delay_s=body_delay_s,
+        path=path,
+        method=method,
+        raw_body=raw_body,
+        content_type=content_type,
     )
 
 
@@ -313,21 +324,25 @@ async def post_app(
     disconnect_after_s: float | None = None,
     header_lines: list[tuple[str, str]] | None = None,
     body_delay_s: float = 0.0,
+    path: str = "/translate",
+    method: str = "POST",
+    raw_body: bytes | None = None,
+    content_type: bytes = b"application/json",
 ) -> tuple[int, bool, list[bytes]]:
-    """POST ``/translate`` to ``app`` as raw ASGI; see :func:`post_translate`."""
-    raw = json.dumps(payload).encode()
+    """Send one request to ``app`` as raw ASGI; see :func:`post_translate`."""
+    raw = json.dumps(payload).encode() if raw_body is None else raw_body
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
-        "method": "POST",
+        "method": method,
         "scheme": "http",
-        "path": "/translate",
-        "raw_path": b"/translate",
+        "path": path,
+        "raw_path": path.encode(),
         "root_path": "",
         "query_string": b"",
         "headers": [
-            (b"content-type", b"application/json"),
+            (b"content-type", content_type),
             (b"content-length", str(len(raw)).encode()),
             *headers,
         ],
