@@ -1,0 +1,151 @@
+import { describe, expect, it } from "vitest";
+import { fakeTranslate } from "../../fake/fake";
+import { detectEol, joinResult, resultName } from "./join";
+import type { Piece } from "./runner";
+import type { PlanPiece } from "./types";
+
+const TEXT = "Aa bb.\n\nCc dd.\n\nEe.";
+const PLAN: PlanPiece[] = [
+  { o: 0, n: 6, t: true },
+  { o: 6, n: 2, t: false },
+  { o: 8, n: 6, t: true },
+  { o: 14, n: 2, t: false },
+  { o: 16, n: 3, t: true },
+];
+
+const piece = (i: number, o: number, n: number, out: string | null): Piece => ({
+  i,
+  o,
+  n,
+  chars: n,
+  status: out === null ? "wait" : "ok",
+  why: null,
+  message: null,
+  out,
+  againAtMs: null,
+  stats: null,
+  ms: null,
+});
+
+const sent = (plan: PlanPiece[], text: string, outOf: (slice: string) => string | null): Piece[] =>
+  plan
+    .filter((each) => each.t)
+    .map((each, i) => piece(i, each.o, each.n, outOf(text.slice(each.o, each.o + each.n))));
+
+const SYNTHETIC = [
+  TEXT,
+  "One.\r\n\r\nTwo\r\nlines.\n\nThree.",
+  "<p>Alpha</p>\n\n<p>Beta</p>\n\n<p>Gamma</p>",
+];
+
+function planOf(text: string): PlanPiece[] {
+  const result: PlanPiece[] = [];
+  let o = 0;
+  for (const part of text.split(/(\r?\n\r?\n)/)) {
+    if (part) result.push({ o, n: part.length, t: !/^\r?\n\r?\n$/.test(part) });
+    o += part.length;
+  }
+  return result;
+}
+
+describe("joinResult", () => {
+  it("all pieces untouched gives the source", () => {
+    for (const q of SYNTHETIC) {
+      const plan = planOf(q);
+      expect(
+        joinResult(
+          q,
+          plan,
+          sent(plan, q, () => null),
+        ),
+      ).toBe(q);
+    }
+  });
+
+  it("echo answers give the source exactly", () => {
+    for (const q of SYNTHETIC) {
+      const plan = planOf(q);
+      expect(
+        joinResult(
+          q,
+          plan,
+          sent(plan, q, (slice) => slice),
+        ),
+      ).toBe(q);
+    }
+  });
+
+  it("outputs go to their places and copied pieces stay", () => {
+    const pieces = sent(PLAN, TEXT, fakeTranslate);
+    expect(joinResult(TEXT, PLAN, pieces)).toBe("AA BB.\n\nCC DD.\n\nEE.");
+  });
+
+  it("a marked piece gives the returned text", () => {
+    const pieces = sent(PLAN, TEXT, fakeTranslate);
+    pieces[1] = { ...(pieces[1] as Piece), status: "mark", why: "fallback", out: "Cc dd!" };
+    expect(joinResult(TEXT, PLAN, pieces)).toBe("AA BB.\n\nCc dd!\n\nEE.");
+  });
+
+  it("a failed piece gives its source", () => {
+    const pieces = sent(PLAN, TEXT, fakeTranslate);
+    pieces[1] = { ...(pieces[1] as Piece), status: "fail", out: null };
+    expect(joinResult(TEXT, PLAN, pieces)).toBe("AA BB.\n\nCc dd.\n\nEE.");
+  });
+
+  it("no plan gives the one answer, or the source", () => {
+    expect(joinResult("abc", null, [piece(0, 0, 3, "ABC")])).toBe("ABC");
+    expect(joinResult("abc", null, [piece(0, 0, 3, null)])).toBe("abc");
+  });
+
+  it("crlf is restored only in answers", () => {
+    const q = "One.\r\n\r\nTwo\r\nlines.";
+    const plan: PlanPiece[] = [
+      { o: 0, n: 4, t: true },
+      { o: 4, n: 4, t: false },
+      { o: 8, n: 11, t: true },
+    ];
+    const pieces = [piece(0, 0, 4, "ONE."), piece(1, 8, 11, "TWO\nLINES.")];
+    expect(joinResult(q, plan, pieces, "crlf")).toBe("ONE.\r\n\r\nTWO\r\nLINES.");
+    expect(joinResult(q, plan, pieces, "lf")).toBe("ONE.\r\n\r\nTWO\nLINES.");
+    expect(joinResult(q, plan, pieces, "mixed")).toBe("ONE.\r\n\r\nTWO\nLINES.");
+  });
+
+  // MUTATION: the line-end rule also applied to the source slices -> observed red
+  it("a mixed copied piece stays", () => {
+    const q = "A\nB\r\nC";
+    const plan: PlanPiece[] = [{ o: 0, n: q.length, t: false }];
+    expect(joinResult(q, plan, [], "crlf")).toBe(q);
+    const copied: PlanPiece[] = [{ o: 0, n: q.length, t: true }];
+    expect(joinResult(q, copied, [piece(0, 0, q.length, null)], "crlf")).toBe(q);
+  });
+
+  it("an already good line end in an answer is not doubled", () => {
+    const pieces = [piece(0, 0, 1, "X\r\nY\nZ")];
+    expect(joinResult("a", [{ o: 0, n: 1, t: true }], pieces, "crlf")).toBe("X\r\nY\r\nZ");
+  });
+});
+
+describe("detectEol", () => {
+  it("names the line end of a text", () => {
+    expect(detectEol("a\r\nb")).toBe("crlf");
+    expect(detectEol("a\nb")).toBe("lf");
+    expect(detectEol("a\r\nb\nc")).toBe("mixed");
+    expect(detectEol("ab")).toBe("lf");
+  });
+});
+
+describe("resultName", () => {
+  it("builds the name of the file", () => {
+    expect(resultName("manual.html", "ru", "html", 24, 24)).toBe("manual.ru.html");
+    expect(resultName("manual.html", "ru", "html", 21, 24)).toBe(
+      "manual.ru.incomplete-21-of-24.html",
+    );
+    expect(resultName("a.b.TXT", "et", "text", 1, 1)).toBe("a.b.et.TXT");
+    expect(resultName(null, "ru", "text", 1, 1)).toBe("translation.ru.txt");
+    expect(resultName(null, "ru", "html", 0, 2)).toBe("translation.ru.incomplete-0-of-2.html");
+  });
+
+  it("a file with no extension takes the one of the format", () => {
+    expect(resultName("notes", "ru", "text", 1, 1)).toBe("notes.ru.txt");
+  });
+});
