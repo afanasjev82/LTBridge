@@ -15,19 +15,26 @@ export function detectEol(text: string): Eol {
 
 const withCrlf = (out: string): string => out.replace(/(?<!\r)\n/g, "\r\n");
 
-/** The text with each translated piece in its place. A source slice is never changed. */
+/**
+ * The text with each translated piece in its place. `plan: null` is one answer for the whole text.
+ * With `eol: "crlf"` each answer gets the line ends of the file. A source slice is never changed.
+ */
 export function joinResult(
   text: string,
   plan: PlanPiece[] | null,
   pieces: Piece[],
   eol: Eol = "lf",
 ): string {
-  if (!plan) return pieces[0]?.out ?? text;
+  const withEol = (out: string) => (eol === "crlf" ? withCrlf(out) : out);
+  if (!plan) {
+    const out = pieces[0]?.out;
+    return typeof out === "string" ? withEol(out) : text;
+  }
   const outOf = new Map<number, string | null>(pieces.map((piece) => [piece.o, piece.out]));
   let result = "";
   for (const each of plan) {
     const out = each.t ? outOf.get(each.o) : null;
-    if (typeof out === "string") result += eol === "crlf" ? withCrlf(out) : out;
+    if (typeof out === "string") result += withEol(out);
     else result += text.slice(each.o, each.o + each.n);
   }
   return result;

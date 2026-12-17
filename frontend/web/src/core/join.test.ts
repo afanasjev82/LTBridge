@@ -97,6 +97,20 @@ describe("joinResult", () => {
     expect(joinResult("abc", null, [piece(0, 0, 3, null)])).toBe("abc");
   });
 
+  // MUTATION: the line-end rule only with a plan -> observed red
+  it("no plan: the one answer has the line ends of the file too", () => {
+    const answer = [piece(0, 0, 4, "A\nB\r\nC")];
+    expect(joinResult("a\r\nb", null, answer, "crlf")).toBe("A\r\nB\r\nC");
+    expect(joinResult("a\nb", null, answer, "lf")).toBe("A\nB\r\nC");
+    expect(joinResult("a\nb", null, answer, "mixed")).toBe("A\nB\r\nC");
+  });
+
+  it("no plan: the source stays as it is", () => {
+    const q = "A\nB\r\nC";
+    expect(joinResult(q, null, [piece(0, 0, q.length, null)], "crlf")).toBe(q);
+    expect(joinResult(q, null, [], "crlf")).toBe(q);
+  });
+
   it("crlf is restored only in answers", () => {
     const q = "One.\r\n\r\nTwo\r\nlines.";
     const plan: PlanPiece[] = [
