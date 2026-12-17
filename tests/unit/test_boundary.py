@@ -183,6 +183,8 @@ def test_api_paths_is_frozen_and_covers_the_public_surface() -> None:
         "/frontend/settings",
         "/detect",
         "/translate",
+        "/translate_plan",
+        "/bridge/info",
         "/translate_file",
         "/suggest",
         "/metrics",

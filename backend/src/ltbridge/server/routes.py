@@ -5,13 +5,20 @@ handler that answers a public endpoint — ``/health``, ``/languages``,
 ``/frontend/settings``, ``/detect``, ``/translate``, ``/translate_file``,
 ``/suggest`` — lives here, built by :func:`create_router`. ``/metrics`` stays
 in ``server/app.py`` alongside the Prometheus registry it reads from.
+
+Two paths are not part of the LibreTranslate API: ``/translate_plan`` gives the
+pieces of a long text, and ``/bridge/info`` says what this server can do.
 """
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
+import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,9 +41,13 @@ from ..core.token_budget import output_cap
 from ..llm_client import Completion, LLMClient
 from ..pipeline.engine import EngineInfo
 from ..pipeline.observer import TranslateObserver, TranslateStats
+from ..pipeline.plan import Piece, build_plan, size_plan
 from ..pipeline.runner import make_job, run_translation
+from .banner import _pkg_version
 from .streaming import logger as _fallback_logger
 from .streaming import respond_with_grace, respond_with_stats
+
+_plan_log = logging.getLogger("ltbridge.plan")
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -296,7 +307,14 @@ def _check_typed_fields(text: str, body: dict[str, Any]) -> Response | None:
     return None
 
 
-def _check_params(body: dict[str, Any], config: Config, required: list[str]) -> Response | None:
+def _check_params(
+    body: dict[str, Any],
+    config: Config,
+    required: list[str],
+    *,
+    limit: int | None = None,
+    strict_unicode: bool = False,
+) -> Response | None:
     """Port of main.rs's ``check_params``: missing-required -> api-key ->
     byte char-limit, in that exact order — verified against the oracle with
     combined-violation inputs (a bad key alongside an over-limit ``q`` 403s,
@@ -305,6 +323,11 @@ def _check_params(body: dict[str, Any], config: Config, required: list[str]) -> 
     ('/translate': q, source, target; '/detect': q) since the char-limit
     check always reads it, mirroring Rust's ``body.q.as_ref().unwrap()``
     (safe there for the identical reason).
+
+    ``limit`` and ``strict_unicode`` are for ``/translate_plan`` only. ``limit``
+    replaces ``config.char_limit``; None keeps it, and 0 means no length check.
+    A ``q`` with a lone surrogate has no UTF-8 length: with ``strict_unicode``
+    it is a 400 at the length step, else the encoding error is raised.
     """
     for key in required:
         value = body.get(key)
@@ -320,11 +343,15 @@ def _check_params(body: dict[str, Any], config: Config, required: list[str]) -> 
 
     q_value = body.get("q")
     q = q_value if isinstance(q_value, str) else ""
-    q_bytes = len(q.encode("utf-8"))
-    if q_bytes > config.char_limit:
-        return _json_400(
-            f"Invalid request: request ({q_bytes}) exceeds text limit ({config.char_limit})"
-        )
+    try:
+        q_bytes = len(q.encode("utf-8"))
+    except UnicodeEncodeError:
+        if not strict_unicode:
+            raise
+        return _json_400("Invalid request: q is not well-formed Unicode")
+    max_bytes = config.char_limit if limit is None else limit
+    if limit != 0 and q_bytes > max_bytes:
+        return _json_400(f"Invalid request: request ({q_bytes}) exceeds text limit ({max_bytes})")
     return None
 
 
@@ -339,6 +366,14 @@ def _detection_json(result: DetectionResult) -> dict[str, Any]:
     shape.
     """
     return {"confidence": result.confidence, "language": result.language.code}
+
+
+def _piece_json(piece: Piece) -> dict[str, Any]:
+    """One piece of a plan; ``x`` is present only when it is true."""
+    body: dict[str, Any] = {"o": piece.o, "n": piece.n, "t": piece.t}
+    if piece.x:
+        body["x"] = True
+    return body
 
 
 def _translate_response_body(
@@ -434,6 +469,13 @@ def create_router(
     switch off neither is used and ``/translate`` is v0.1.6 byte for byte.
     """
     engine = EngineInfo(llm_client) if config.split_enabled else None
+    # One thread: the cut of a long text runs beside the event loop, one plan at a time.
+    plan_executor = (
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="ltbridge-plan")
+        if config.split_enabled
+        else None
+    )
+    version = _pkg_version("ltbridge", "0.0.0")
 
     @get("/health", name="health")
     async def health() -> Response:
@@ -744,6 +786,110 @@ def create_router(
             work(), fallback_body=fallback_body, on_fallback=_on_fallback
         )
 
+    @post("/translate_plan", name="translate_plan")
+    async def translate_plan(request: Request[Any, Any, State]) -> Response:
+        started = time.monotonic()
+        if engine is None:
+            return Response(
+                content={"error": "Not implemented"},
+                status_code=HTTP_501_NOT_IMPLEMENTED,
+                media_type="application/json",
+            )
+        body = await _parse_translate_payload(request)
+        if isinstance(body, Response):
+            return body
+        if not isinstance(body, dict):
+            return _json_400("Invalid request body")
+
+        err = _check_params(
+            body,
+            config,
+            ["q", "source", "target"],
+            limit=config.plan_char_limit,
+            strict_unicode=True,
+        )
+        if err is not None:
+            return err
+        # `_check_params` made sure that these three are strings.
+        q: str = body["q"]
+        source: str = body["source"]
+        target: str = body["target"]
+        fmt_value = body.get("format")
+        fmt = (fmt_value if isinstance(fmt_value, str) else "") or "text"
+
+        # The checks of `/translate`, in its order and with its texts. A test compares the bytes.
+        fmt_error = _validate_format(fmt)
+        if fmt_error:
+            return _json_400(fmt_error)
+        source_name = "auto"
+        if source != "auto":
+            src_lang = get_language_by_code(source)
+            if src_lang is None:
+                return _json_400(f"{source} is not supported")
+            source_name = src_lang.name
+        tgt_lang = get_language_by_code(target)
+        if tgt_lang is None:
+            return _json_400(f"{target} is not supported")
+
+        sizing = await size_plan(
+            q,
+            fmt,
+            source_name=source_name,
+            target_name=tgt_lang.name,
+            config=config,
+            engine=engine,
+        )
+        plan = await asyncio.get_running_loop().run_in_executor(
+            plan_executor,
+            functools.partial(
+                build_plan, q, fmt, sizing.piece_chars, config=config, detect=source == "auto"
+            ),
+        )
+        # Counts only, never the text.
+        _plan_log.info(
+            "translate plan (chars=%d bytes=%d pieces=%d sent=%d too_long=%d mode=%s seconds=%.3f)",
+            plan.chars,
+            plan.bytes,
+            len(plan.pieces),
+            sum(piece.t for piece in plan.pieces),
+            sum(piece.x for piece in plan.pieces),
+            sizing.mode,
+            time.monotonic() - started,
+        )
+        content: dict[str, Any] = {"bytes": plan.bytes, "chars": plan.chars}
+        if plan.detected is not None:
+            content["detectedLanguage"] = _detection_json(plan.detected)
+        content["keptAttributeTexts"] = plan.kept_attribute_texts
+        content["keptScriptTexts"] = plan.kept_script_texts
+        content["mode"] = sizing.mode
+        content["offsetUnit"] = "utf16"
+        content["pieceChars"] = plan.piece_chars
+        content["pieces"] = [_piece_json(piece) for piece in plan.pieces]
+        content["requestBytes"] = config.char_limit
+        return Response(content=content, status_code=HTTP_200_OK, media_type="application/json")
+
+    @get("/bridge/info", name="bridge_info")
+    async def bridge_info() -> dict[str, Any]:
+        # No key check: a page reads `keyRequired` here to know that it must ask for one.
+        return {
+            "features": {
+                "modelSelect": False,
+                "piece": config.split_enabled,
+                "plan": config.split_enabled,
+            },
+            "keyRequired": bool(config.api_key),
+            "limits": {
+                "parallel": config.split_parallel,
+                "planBytes": config.plan_char_limit,
+                "requestBytes": config.char_limit,
+            },
+            "model": {
+                "id": llm_client.model,
+                "maxModelLen": None if engine is None else await engine.model_limit(),
+            },
+            "version": version,
+        }
+
     @post("/translate_file", name="translate_file")
     async def translate_file() -> Response:
         return Response(
@@ -768,6 +914,8 @@ def create_router(
             frontend_settings,
             detect,
             translate,
+            translate_plan,
+            bridge_info,
             translate_file,
             suggest,
         ],

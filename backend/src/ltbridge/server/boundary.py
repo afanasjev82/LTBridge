@@ -88,6 +88,8 @@ API_PATHS: frozenset[str] = frozenset(
         "/frontend/settings",
         "/detect",
         "/translate",
+        "/translate_plan",
+        "/bridge/info",
         "/translate_file",
         "/suggest",
         "/metrics",
