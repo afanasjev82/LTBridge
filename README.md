@@ -64,6 +64,8 @@ Fully compatible with the [LibreTranslate API](https://libretranslate.com/docs/)
 | `/health` | GET | Health check |
 | `/frontend/settings` | GET | Frontend config |
 | `/metrics` | GET | Prometheus metrics (`ltengine_http_requests_total`, `ltengine_http_requests_duration_seconds` — actix_web_prom-compatible schema; plus the `ltbridge_translate_*` counters while loss-proof translation is on) |
+| `/translate_plan` | POST | Plan of a long text: the pieces a client sends one by one (`docs/bridge-api.md`) |
+| `/bridge/info` | GET | Limits, features and the active model for the bundled page |
 
 ### Translate
 
@@ -365,6 +367,16 @@ embedder that wraps the handler can record the case itself.
 The switch is `--stats-headers` / `--no-stats-headers` (`LTBRIDGE_STATS_HEADERS`, default on).
 With the switch off, LTBridge ignores the request header.
 
+## Long texts for the page
+
+A client can cut a long text itself and send the pieces one by one. `POST /translate_plan`
+takes the fields of `/translate` and answers with the pieces (offset, length, send or
+copy) that fit into one `/translate` request. A piece is then sent with `"piece": true`,
+so the server does not polish it as if it were a whole text. `GET /bridge/info` gives the
+limits, the features and the active model. `--char-limit` counts UTF-8 bytes, not
+characters, and `--plan-char-limit` is the same limit for the plan route. All three need
+the split to be on. The full description is in [docs/bridge-api.md](docs/bridge-api.md).
+
 ## CLI Options
 
 | Flag | Default | Description |
@@ -410,6 +422,9 @@ LTBridge/
 │       │   ├── token_budget.py  # Dynamic max_tokens budget calculation
 │       │   ├── formatting.py    # Text formatting/trim helpers
 │       │   └── errors.py        # LlmError taxonomy
+│       ├── pipeline/          # loss-proof translation
+│       │   ├── cut.py           # The first cut of a text, shared by the runner and the plan
+│       │   └── plan.py          # The plan of a long text (POST /translate_plan)
 │       ├── server/            # transport layer
 │       │   ├── app.py           # Litestar application (create_app/app_factory)
 │       │   ├── boundary.py      # Exported request boundary (static/404/405, exact-path gate)

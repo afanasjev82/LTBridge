@@ -1,0 +1,214 @@
+# Bridge API: plan, piece and info
+
+This document is for the author of a client. It describes two paths and one request
+field that LTBridge has in addition to the LibreTranslate API. They are not part of the
+LibreTranslate API. A LibreTranslate client never uses them, and the answers of
+`/translate`, `/detect`, `/languages` and `/frontend/settings` do not change for a client
+that does not use them.
+
+| Addition | What it is for |
+|---|---|
+| `GET /bridge/info` | The limits, the features and the active model, for the bundled page. |
+| `POST /translate_plan` | The pieces into which a long text must be cut, so a client can send them one by one. |
+| `"piece": true` in `POST /translate` | Says that the text is one piece of a longer text. |
+
+All three need the split (loss-proof translation) to be on. With `--no-split`
+(`LTBRIDGE_SPLIT=0`) the plan route answers 501, `piece` is ignored and `/bridge/info`
+says so.
+
+## GET /bridge/info
+
+It needs no key. A page reads `keyRequired` here to know that it must ask for one.
+
+```json
+{
+  "features": {"modelSelect": false, "piece": true, "plan": true},
+  "keyRequired": false,
+  "limits": {"parallel": 16, "planBytes": 5000000, "requestBytes": 131072},
+  "model": {"id": "hy-mt3-7b", "maxModelLen": 8192},
+  "version": "0.5.0"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `features.plan`, `features.piece` | `true` when the split is on, `false` when it is off. |
+| `features.modelSelect` | Always `false`. |
+| `keyRequired` | `true` when the server has an API key. (`/frontend/settings` always says `false`, for parity with the Rust program, and stays so.) |
+| `limits.parallel` | The `split_parallel` setting: how many calls the server makes at one time for one text. |
+| `limits.planBytes` | `--plan-char-limit`: the largest text, in UTF-8 bytes, that `/translate_plan` accepts. `0` = no limit. |
+| `limits.requestBytes` | `--char-limit`: the largest text, in UTF-8 bytes, that `/translate` accepts. |
+| `model.id` | The name of the model, as the server knows it. An empty string when it is not known yet. |
+| `model.maxModelLen` | The context length that the engine reported, or `null` when the split is off or the engine did not report it. |
+| `version` | The installed `ltbridge` version. |
+
+## POST /translate_plan
+
+Request: the fields of `/translate` (`q`, `source`, `target`, `format`, `api_key`), in
+the same three content types, with the same checks, in the same order and with the same
+error texts. One difference: the length limit is `plan_char_limit` (`--plan-char-limit`,
+`LTBRIDGE_PLAN_CHAR_LIMIT`, default 5,000,000 UTF-8 bytes, `0` = no limit; a negative
+value is a bad value and gives the default with one warning). Other limits still apply
+before it: the web server stops a body at 10,000,000 bytes.
+
+Answer, 200:
+
+```json
+{
+  "bytes": 153890,
+  "chars": 153202,
+  "detectedLanguage": {"confidence": 99, "language": "en"},
+  "keptAttributeTexts": 0,
+  "keptScriptTexts": 0,
+  "mode": "tokens",
+  "offsetUnit": "utf16",
+  "pieceChars": 6875,
+  "pieces": [{"o": 0, "n": 6402, "t": true}, {"o": 6402, "n": 2, "t": false}],
+  "requestBytes": 131072
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `chars` | The number of Unicode code points of `q`. |
+| `bytes` | The length of `q` in UTF-8 bytes. |
+| `requestBytes` | `--char-limit`. Each piece to send fits into it. |
+| `pieceChars` | The target size of the first cut, in code points. It equals `chars` when the text is sent whole. |
+| `detectedLanguage` | Only for `source: "auto"`. The detection reads at most the first 100,000 characters, so for a longer text it can differ from the one of `/translate`. |
+| `keptAttributeTexts`, `keptScriptTexts` | See "Known differences". |
+| `mode` | How the piece size was chosen. See below. |
+| `offsetUnit` | Always `utf16`. |
+| `pieces` | The pieces. See below. |
+
+The keys are in alphabetical order. A piece object has the keys `o`, `n`, `t` in this
+order, and then `x` only when it is `true`.
+
+### Pieces
+
+- `pieces` covers `q` without a gap: each piece starts where the one before it ends.
+- `o` is the offset and `n` is the length of the piece, both in UTF-16 code units,
+  because JavaScript cuts a string with them. A character outside the Basic Multilingual
+  Plane (an emoji, for example) counts as 2.
+- `t: true`: send this piece to `/translate`. `t: false`: copy it as it is (whitespace,
+  tags, scripts, styles, comments).
+- `x: true`: the piece must be sent but is too long for `/translate` even after the
+  server cut it again down to 200 characters (for example one HTML tag with a large
+  embedded picture). Do not send it. Show it as "not translated, too long". An `x` piece
+  has `t: true`.
+- The server cuts a piece again, with half the target, only for the pieces that are too
+  long, not for the whole text.
+- The smallest piece size of a plan is 200 characters. Below that size the plan and the
+  first cut of one `/translate` request can differ.
+
+### Modes
+
+| `mode` | Meaning |
+|---|---|
+| `tokens` | The size comes from a token count of the engine. A text that fits by its bytes needs no count and also has this mode. |
+| `bytes` | The engine did not count (a count call failed), so the pieces are smaller. |
+| `fixed` | The engine limit is not known, or the budget is too small to cut. Each piece has about 2,000 characters, and a text of at most 2,000 stripped characters is one piece. |
+
+For a text of up to 24,000 characters the server counts the whole text with one
+`/tokenize` call. For a longer text it counts three samples of 8,000 characters (start,
+middle, end) at the same time and uses the highest count per character.
+
+### Errors
+
+- The checks and the error texts of `/translate`, byte for byte (missing field, wrong
+  type, unknown language code, bad `format`, text above the limit, wrong key). A test
+  compares the two routes.
+- A `q` with a lone surrogate (broken UTF-16) gives 400
+  `{"error": "Invalid request: q is not well-formed Unicode"}`. `/translate` stays as it
+  is.
+- With the split off: 501 `{"error": "Not implemented"}`, as `/suggest` does.
+
+The plan is made in one worker thread, one plan at a time for each process, so a plan
+does not delay `/translate` answers. The log line of a plan has counts and times only,
+never the text.
+
+## The field `piece`
+
+`"piece": true` in the JSON body of `POST /translate` says: "this text is one piece of a
+longer text".
+
+- Only the JSON value `true` counts. Any other value does not. The two form content
+  types give strings, so a form cannot ask: `piece=true` in a form changes nothing.
+- Without the field, or with the split off, `/translate` does exactly what it did
+  before. The field is ignored like any other unknown field.
+- Why it exists: `/translate` polishes each answer (it corrects the last punctuation mark
+  and the case of the first letter, to follow the source). That is right once for a whole
+  text. For a piece it does damage (an HTML piece that ends with `&quot;` can come back
+  with a broken `&quot.`).
+
+With `piece: true` the server handles the text as the runner handles one unit of a cut
+text:
+
+- the check rules, the output cap, the repair, the one retry after an engine failure and
+  the deadline of a unit, not those of a whole text;
+- format `html` is always an HTML unit for a piece, with or without a tag in it. A
+  document in format `html` that holds no tag at all loses the paragraph and line count
+  checks for its pieces. The short and empty checks stay;
+- the answer is not polished, on any path (result, identity, fallback echo);
+- the check of a script in an `html` piece also runs: code in a script inside a sent
+  piece is checked and kept;
+- **one stricter check:** the answer to an `html` piece fails if it ends inside a tag or
+  a comment that later text could still close. Without this rule, the end of one piece
+  and the start of the next could join into a tag, and visible text would disappear with
+  no mark. A source piece that itself ends so is repaired (text runs are escaped) or
+  marked, and a marked answer of this kind returns the source text, not the engine text.
+  A piece that is marked can still end inside such an open `<`. Treat a marked piece as
+  not translated.
+
+The body form, the marks (`fallback`) and the statistics headers are those of
+`/translate`. The cache of smartech-translate uses the whole request body as its key, so
+the answer to a piece is never given to a client that sent the same text without the
+field.
+
+The outer whitespace of the answer to a piece is not defined, and the server does not
+strip it. A client uses the whitespace of its own source text.
+
+## How a client joins the pieces
+
+1. Send `POST /translate_plan`.
+2. For each piece with `t: true` and without `x`, cut `q` from `o` for `n` UTF-16 units,
+   and send it to `/translate` with `"piece": true`. The calls can run at the same time,
+   up to `limits.parallel`.
+3. Copy each piece with `t: false` as it is.
+4. Keep the order of the plan, and join. Do not trim the pieces.
+5. An answer with `fallback` is not translated. Show it as not translated (the answer
+   holds the source text).
+6. Show an `x` piece as not translated, too long.
+
+## Known differences from one request
+
+1. **Attributes of copied tags.** One `/translate` request also translates the text
+   attributes (`title`, `alt`) of the tags that it copies, and, with a switch, the texts
+   in scripts. In the plan way the copied parts are not sent, so these texts stay in the
+   source language. The plan counts them with the function of the runner:
+   `keptAttributeTexts` is the number of different attribute texts, and
+   `keptScriptTexts` is the number of scripts with such texts. Each number is `0` when
+   its switch is off, because then one request keeps them too. A piece request keeps the
+   optional phase (attributes of tags that a repair copies inside the piece), so the
+   counts can be a little too high. They do not depend on the number of sent pieces. A
+   client shows them only when it sends pieces.
+2. **Edges of the text.** The plan way keeps the outer whitespace and the last
+   punctuation mark of the source. One request polishes them.
+
+## Design decisions in plain words
+
+- **Counting (R1).** `chars` counts code points, `bytes` counts UTF-8 bytes,
+  `pieceChars` is the first cut in code points.
+- **Modes (R2).** A text that fits by bytes needs no count and has mode `tokens`.
+  `fixed` applies when the budget is unknown or too small.
+- **Who may ask (R3).** Only JSON `true` asks for a piece.
+- **HTML (R5).** A piece in format `html` is always an HTML unit. See the cost above.
+- **Open tag (R6).** The answer must not end inside a tag or a comment that later text
+  could still close. A stray `<` that later markup of the same text closes (`<td</td>`)
+  does not count, because it cannot join with the next piece.
+- **Info (R10).** `model.id` is a string (empty when not resolved). `maxModelLen` is
+  `null` when the split is off or the engine did not report it. `version` is the
+  installed `ltbridge` version.
+
+The Rust program has neither path. `/translate_plan` answers 405 there and `/bridge/info`
+answers 404. These are decided differences and are pinned in
+`tests/differential/test_bridge_paths.py`.
