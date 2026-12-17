@@ -1,0 +1,290 @@
+// A fake LTBridge server for the tests: a request goes in, an answer comes out, no network.
+// The unit tests use it through `fetch.ts`, the browser tests through `page.route`.
+import { countChars, utf8Bytes } from "../src/core/text";
+import type {
+  BridgeInfo,
+  Detected,
+  Language,
+  Plan,
+  PlanPiece,
+  TranslateRequest,
+} from "../src/core/types";
+
+export type Scenario =
+  | "normal"
+  | "cacheHits"
+  | "fallbackMark"
+  | "busy429"
+  | "down503"
+  | "networkCut"
+  | "key403"
+  | "noPlan"
+  | "unchanged";
+
+export type FakeRequest = {
+  method: string;
+  path: string;
+  search: string;
+  headers: Record<string, string>;
+  body: string;
+};
+
+export type FakeResponse =
+  | { status: number; headers: Record<string, string>; body: string }
+  | { cut: true };
+
+export type FakeOptions = {
+  pieceChars?: number;
+  parallel?: number;
+  planBytes?: number;
+  requestBytes?: number;
+  charLimit?: number;
+  /** What `/bridge/info` says. Only the scenario `key403` refuses a request. */
+  keyRequired?: boolean;
+  key?: string;
+  /** `/translate` returns the text that it got. */
+  echo?: boolean;
+  /** Each `/translate` answer waits for `release()`. */
+  hold?: boolean;
+  /** The protocol that a test gives to the page. The fake itself does not use it. */
+  http?: "h2" | "http/1.1";
+  keptAttributeTexts?: number;
+  keptScriptTexts?: number;
+  /** The status of each `/translate_plan` answer. */
+  planStatus?: number;
+};
+
+const MODEL = "fake-model";
+const DETECTED: Detected = { confidence: 99, language: "en" };
+const CODES = ["en", "ru", "et", "zh", "ar"];
+const NAMES = ["English", "Russian", "Estonian", "Chinese", "Arabic"];
+const LANGUAGES: Language[] = CODES.map((code, i) => ({
+  code,
+  name: NAMES[i] ?? code,
+  targets: CODES,
+}));
+
+/** Upper case outside `<...>`. */
+export function fakeTranslate(q: string): string {
+  return q.replace(/(<[^<>]*>)|[^<]+|</g, (part, tag) => (tag ? part : part.toUpperCase()));
+}
+
+/** Cuts a text that is too long at its blank lines, then at spaces. All whitespace there is copied. */
+export function fakePlan(q: string, pieceChars: number, requestBytes: number): Plan {
+  const pieces: PlanPiece[] = [];
+  const chars = countChars(q);
+  const whole = countChars(q.trim()) <= pieceChars;
+  let start = 0; // The first word of the open piece,
+  let end = 0; // the end of its last word,
+  let size = 0; // and its length in characters. 0 = no open piece.
+
+  const copy = (from: number, to: number) => {
+    if (to > from) pieces.push({ o: from, n: to - from, t: false });
+  };
+  const close = () => {
+    if (size === 0) return;
+    const piece: PlanPiece = { o: start, n: end - start, t: true };
+    if (utf8Bytes(q.slice(start, end)) > requestBytes) piece.x = true;
+    pieces.push(piece);
+  };
+
+  for (const word of q.matchAll(/\S+/g)) {
+    const gap = q.slice(end, word.index);
+    const blankLine = gap.split("\n").length > 2;
+    const grown = size + countChars(gap) + countChars(word[0]);
+    if (size > 0 && grown <= pieceChars && (whole || !blankLine)) {
+      size = grown;
+    } else {
+      close();
+      copy(end, word.index);
+      start = word.index;
+      size = countChars(word[0]);
+    }
+    end = word.index + word[0].length;
+  }
+  close();
+  copy(end, q.length);
+
+  return {
+    bytes: utf8Bytes(q),
+    chars,
+    keptAttributeTexts: 0,
+    keptScriptTexts: 0,
+    mode: "tokens",
+    offsetUnit: "utf16",
+    pieceChars: whole ? chars : pieceChars,
+    pieces,
+    requestBytes,
+  };
+}
+
+function json(status: number, body: unknown, headers: Record<string, string> = {}): FakeResponse {
+  return {
+    status,
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  };
+}
+
+export function createFake(scenario: Scenario | Scenario[], options: FakeOptions = {}) {
+  const pieceChars = options.pieceChars ?? 400;
+  const requestBytes = options.requestBytes ?? 131072;
+  const log: FakeRequest[] = [];
+
+  let rules = new Set([scenario].flat());
+  /** The requests of each path since the last `set`. */
+  let asked = new Map<string, number>();
+  /** The pieces to send of the last plan. */
+  let sent: { text: string; answered: boolean }[] = [];
+
+  let open = 0;
+  let peak = 0;
+  /** How many `/translate` answers can go without a wait. */
+  let free = options.hold ? 0 : Number.POSITIVE_INFINITY;
+  const waiting: (() => void)[] = [];
+
+  function turn(signal?: AbortSignal): Promise<void> {
+    if (free > 0) {
+      free--;
+      return Promise.resolve();
+    }
+    return new Promise((go) => {
+      waiting.push(go);
+      signal?.addEventListener("abort", () => {
+        const place = waiting.indexOf(go);
+        if (place >= 0) waiting.splice(place, 1);
+        go();
+      });
+    });
+  }
+
+  function info(now: Set<Scenario>): BridgeInfo {
+    return {
+      features: { modelSelect: false, piece: true, plan: true },
+      keyRequired: now.has("key403") || (options.keyRequired ?? false),
+      limits: {
+        parallel: options.parallel ?? 8,
+        planBytes: options.planBytes ?? 5_000_000,
+        requestBytes,
+      },
+      model: { id: MODEL, maxModelLen: 8192 },
+      version: "0.5.0",
+    };
+  }
+
+  function plan(body: TranslateRequest): FakeResponse {
+    const status = options.planStatus ?? 200;
+    if (status !== 200) return json(status, { error: `The fake answers ${status}` });
+    const made = fakePlan(body.q, pieceChars, requestBytes);
+    sent = made.pieces
+      .filter((piece) => piece.t)
+      .map((piece) => ({ text: body.q.slice(piece.o, piece.o + piece.n), answered: false }));
+    return json(200, {
+      ...made,
+      ...(body.source === "auto" && { detectedLanguage: DETECTED }),
+      keptAttributeTexts: options.keptAttributeTexts ?? 0,
+      keptScriptTexts: options.keptScriptTexts ?? 0,
+    });
+  }
+
+  /** The place of a piece in the last plan, from 0. -1 = this text is not a piece of it. */
+  function placeOf(body: TranslateRequest): number {
+    if (body.piece !== true) return -1;
+    const next = sent.findIndex((piece) => piece.text === body.q && !piece.answered);
+    return next >= 0 ? next : sent.findIndex((piece) => piece.text === body.q);
+  }
+
+  function translate(body: TranslateRequest, now: Set<Scenario>): FakeResponse {
+    const { q } = body;
+    const place = placeOf(body);
+    if (now.has("networkCut") && place === 13) return { cut: true };
+    const piece = sent[place];
+    if (piece) piece.answered = true;
+
+    const marked = now.has("fallbackMark") && (place === 6 || place === 17);
+    const same = marked || now.has("unchanged") || options.echo;
+    const hit = now.has("cacheHits") && (body.piece !== true || place % 9 === 4);
+    const tokens = String(Math.ceil(countChars(q) / 4));
+    const stats: Record<string, string> = hit
+      ? { "X-Translate-Time-Ms": "2", "X-Translate-Cache": "hit" }
+      : {
+          "X-Translate-Time-Ms": "250",
+          "X-Translate-Model": MODEL,
+          "X-Translate-Calls": "1",
+          "X-Translate-Units": "0",
+          "X-Translate-Repairs": "0",
+          "X-Translate-Tokens-In": tokens,
+          "X-Translate-Tokens-Out": tokens,
+          "X-Translate-Cache": "miss",
+        };
+    return json(
+      200,
+      {
+        ...(body.source === "auto" && { detectedLanguage: DETECTED }),
+        ...(marked && { fallback: "incomplete" }),
+        translatedText: same ? q : fakeTranslate(q),
+        ...(marked && { untranslatedChars: countChars(q) }),
+      },
+      { "X-Translate-Stats": "1", ...stats },
+    );
+  }
+
+  function answer(req: FakeRequest, now: Set<Scenario>, count: number): FakeResponse {
+    if (now.has("down503")) return json(503, { error: "Service unavailable" });
+    if (now.has("busy429") && count <= 3) {
+      return json(429, { error: "Too many requests" }, { "Retry-After": "1" });
+    }
+    const noPlan = now.has("noPlan") || now.has("unchanged");
+    const route = `${req.method} ${req.path}`;
+    if (route === "GET /languages") return json(200, LANGUAGES);
+    if (route === "GET /frontend/settings") {
+      return json(200, { charLimit: options.charLimit ?? 5000, keyRequired: false });
+    }
+    if (route === "GET /bridge/info" && !noPlan) return json(200, info(now));
+    if (route === "POST /translate" || (route === "POST /translate_plan" && !noPlan)) {
+      const body: TranslateRequest = JSON.parse(req.body);
+      const keyFits = options.key !== undefined && body.api_key === options.key;
+      if (now.has("key403") && !keyFits) return json(403, { error: "Invalid API key" });
+      return req.path === "/translate" ? translate(body, now) : plan(body);
+    }
+    return json(404, { error: "Not found" });
+  }
+
+  return {
+    log,
+    /** The highest number of `/translate` requests that were open at one time. */
+    peak: () => peak,
+
+    /** `signal` is for a client that closes its connection: the request is then not open any more. */
+    async handle(req: FakeRequest, signal?: AbortSignal): Promise<FakeResponse> {
+      log.push(req);
+      // `set` changes only later requests, so these two are read before the wait.
+      const now = rules;
+      const count = (asked.get(req.path) ?? 0) + 1;
+      asked.set(req.path, count);
+      if (req.path !== "/translate") return answer(req, now, count);
+
+      open++;
+      peak = Math.max(peak, open);
+      await turn(signal);
+      open--;
+      return signal?.aborted ? { cut: true } : answer(req, now, count);
+    },
+
+    /** Lets `count` answers go, also later ones. Without `count`: all, now and later. */
+    release(count = Number.POSITIVE_INFINITY, order: "first" | "last" = "first"): void {
+      free += count;
+      while (free > 0) {
+        const go = order === "last" ? waiting.pop() : waiting.shift();
+        if (!go) return;
+        free--;
+        go();
+      }
+    },
+
+    set(next: Scenario | Scenario[]): void {
+      rules = new Set([next].flat());
+      asked = new Map();
+    },
+  };
+}
