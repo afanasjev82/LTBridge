@@ -224,6 +224,7 @@ async def run(
     config: Config | None = None,
     engine: FakeEngine | None = None,
     info: EngineInfo | None = None,
+    piece: bool = False,
 ) -> tuple[RunResult, FakeEngine]:
     """Run one translation of ``q`` against ``engine`` (a fresh :class:`FakeEngine` by default)."""
     engine = engine or FakeEngine()
@@ -232,7 +233,13 @@ async def run(
     info = info or EngineInfo(llm)
     detected = detect_language(q) if source == "auto" else None
     job = make_job(
-        q=q, fmt=fmt, source_code=source, target_code=target, detected=detected, config=config
+        q=q,
+        fmt=fmt,
+        source_code=source,
+        target_code=target,
+        detected=detected,
+        config=config,
+        piece=piece,
     )
     result = await run_translation(job, config=config, llm=llm, engine=info)
     return result, engine

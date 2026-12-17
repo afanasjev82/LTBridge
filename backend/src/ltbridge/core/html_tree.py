@@ -465,6 +465,26 @@ def stray_markup_count(text: str) -> int:
     )
 
 
+#: What can close unterminated markup in the text that follows it (:func:`ends_open`): the
+#: end of a tag, also after an open attribute value, of a comment and of a ``<?...>``.
+_OPEN_ENDS = (">", '">', "'>", "-->", "?>")
+
+
+def ends_open(text: str) -> bool:
+    """True when ``text`` ends inside an open ``<``: text put after it could become part of a
+    tag or a comment, and a browser would then hide it.
+
+    The stripped text ends with ``<`` or ``</``, or it holds unterminated markup
+    (:func:`stray_markup_count`) that one of :data:`_OPEN_ENDS` after it closes. A stray
+    ``<`` that meets later markup of the same text (``<td</td>``) does not count: text after
+    the end cannot join it. ``a < b`` and ``<3`` are text."""
+    text = text.strip()
+    if text.endswith(("<", "</")):
+        return True
+    strays = stray_markup_count(text)
+    return strays > 0 and any(stray_markup_count(text + end) < strays for end in _OPEN_ENDS)
+
+
 #: Elements whose content a browser does not show as text: it reads what follows the start tag
 #: as script data, raw text or escapable raw text up to the matching end tag (``script``,
 #: ``style``, ``textarea``, ``title``, ``xmp``, ``iframe``, ``noembed``, ``noframes``,

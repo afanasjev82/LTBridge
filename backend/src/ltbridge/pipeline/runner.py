@@ -15,6 +15,10 @@ An optional piece never fails the request and never writes a failure counter: af
 answer, an engine failure, the call limit, the time limit or an exception, it keeps its source
 text. When the join check fails with the optional answers in place, the source text goes back
 into each optional piece (the take-back, design 10.24).
+
+A job with ``piece`` is one piece of a longer text that the client cut and joins itself. It
+runs as one unit of a cut text, and an ``html`` answer that ends inside an open ``<`` is never
+accepted, because no check follows the client's join.
 """
 
 from __future__ import annotations
@@ -53,6 +57,7 @@ from ..core.errors import (
 )
 from ..core.formatting import improve_formatting
 from ..core.html_cut import halve_html, html_text_runs, repair_html
+from ..core.html_tree import ends_open
 from ..core.languages import DetectionResult, Language, get_language_by_code
 from ..core.prompt import Prompt, PromptBuilder
 from ..core.script_text import fix_scripts, merge_script
@@ -134,7 +139,8 @@ class TranslateJob:
     ``source_name`` is ``"auto"`` for an auto source; ``unit_source_name`` is the name units
     made by a cut use (the detected language when the detection is confident and differs from
     the target). ``dense`` selects the short check's dense ratio; ``first_cap`` is the
-    ``output_cap`` value of the whole text (None: no ``max_tokens``).
+    ``output_cap`` value of the whole text (None: no ``max_tokens``). ``piece``: ``q`` is one
+    piece of a longer text that the client cut; it runs as one unit of a cut text.
     """
 
     q: str
@@ -146,15 +152,16 @@ class TranslateJob:
     unit_source_name: str
     dense: bool
     first_cap: int | None
+    piece: bool = False
 
 
 @dataclass(frozen=True)
 class RunResult:
     """The outcome of :func:`run_translation`.
 
-    ``translated`` is the raw joined text (``improve_formatting`` is applied by the caller);
-    ``fallback`` is the marked reason or None; ``untranslated_chars`` counts source characters
-    left in ``translated``.
+    ``translated`` is the raw joined text (``improve_formatting`` is applied by the caller,
+    not to the answer of a piece); ``fallback`` is the marked reason or None;
+    ``untranslated_chars`` counts source characters left in ``translated``.
     """
 
     translated: str
@@ -178,6 +185,7 @@ def make_job(
     target_code: str,
     detected: DetectionResult | None,
     config: Config,
+    piece: bool = False,
 ) -> TranslateJob:
     """Resolve the language names, the dense flag and the first call's output cap."""
     target = _language(target_code)
@@ -210,6 +218,7 @@ def make_job(
             config.llm_max_tokens_mult,
             config.llm_max_tokens_floor,
         ),
+        piece=piece,
     )
 
 
@@ -297,8 +306,9 @@ class _Run:
         self.t_max: int | None = None
         #: Set once a count failed: units are sized by bytes for the rest of the request.
         self.bytes_mode = False
-        #: Paragraphs and lines apply (text, or html without any tag); else tags apply.
-        self.structure = structure_applies(job.q, job.fmt)
+        #: Paragraphs and lines apply (text, or html without any tag); else tags apply. An
+        #: html piece is always an HTML unit: its missing tags can be in another piece.
+        self.structure = job.fmt == "text" if job.piece else structure_applies(job.q, job.fmt)
         self.calls = 0
         self.tokenize_calls = 0
         self.units_cut = 0
@@ -378,23 +388,8 @@ class _Run:
         job, q = self.job, self.job.q
         await self._set_budget()
         whole = Segment(q, True, KIND_TEXT if self.structure else KIND_HTML)
-        prompt = self._prompt(whole, whole=True)
-        count = sizing.byte_count(q)
-        piece: int | None = None
-        if self.t_max is not None and not sizing.fits_by_bytes(q, self.t_max):
-            counted = await self._count(prompt)
-            if counted is None:
-                piece = sizing.piece_chars(self.t_max, len(q), sizing.utf8_len(q))
-            elif counted <= self.t_max:
-                count = counted
-            else:
-                piece = sizing.piece_chars(self.t_max, len(q), counted)
-        if piece is None:
-            raw = await self._solve(whole, prompt, count, whole=True)
-        else:
-            segments = self._first_cut(piece)
-            self.units_cut += sum(s.send for s in segments)
-            raw = await self._cut_units(segments)
+        # A piece is a unit that the client cut: the unit rules apply from the first call.
+        raw = await (self._cut_units([whole]) if job.piece else self._fit_or_cut(whole))
         rules = CheckRules(
             structure=self.structure,
             markup=not self.structure,
@@ -416,6 +411,17 @@ class _Run:
         if self.filled_units:
             reason = FALLBACK_LLM_ERROR if self.filled_by_engine else FALLBACK_INCOMPLETE
             return translated, reason, self.untranslated_chars
+        if job.piece and job.fmt == "html" and ends_open(translated):
+            # The client joins the pieces without a check: the next piece could close this
+            # open end and hide text. Only a copied part can bring it here (see _solve).
+            self.failed_checks[CHECK_JOIN] += 1
+            _log.error(
+                "translate piece ends inside an open tag (q_chars=%d src=%s tgt=%s)",
+                len(q),
+                job.source_code,
+                job.target_code,
+            )
+            return q, FALLBACK_INCOMPLETE, len(q)
         failed = visible_failed or self._join_failed(parts, translated, rules)
         if failed and any(
             isinstance(p, Deferred) and (p.values or p.body is not None) for p in raw
@@ -445,12 +451,34 @@ class _Run:
         )
         return translated, FALLBACK_INCOMPLETE, len(q)
 
+    async def _fit_or_cut(self, whole: Segment) -> list[str | Deferred]:
+        """The output parts of a request: ``whole`` sent as one when it fits, else its cut."""
+        q = whole.text
+        prompt = self._prompt(whole, whole=True)
+        count = sizing.byte_count(q)
+        piece: int | None = None
+        if self.t_max is not None and not sizing.fits_by_bytes(q, self.t_max):
+            counted = await self._count(prompt)
+            if counted is None:
+                piece = sizing.piece_chars(self.t_max, len(q), sizing.utf8_len(q))
+            elif counted <= self.t_max:
+                count = counted
+            else:
+                piece = sizing.piece_chars(self.t_max, len(q), counted)
+        if piece is None:
+            return await self._solve(whole, prompt, count, whole=True)
+        segments = self._first_cut(piece)
+        self.units_cut += sum(s.send for s in segments)
+        return await self._cut_units(segments)
+
     def _join_failed(
         self, parts: Sequence[str], translated: str, rules: CheckRules
     ) -> tuple[str, ...]:
-        """The join check of the joined ``translated`` and its ``parts``."""
+        """The join check of the joined ``translated`` and its ``parts``, on the text as it is
+        served: a piece is not polished."""
         q = self.job.q
-        failed = check_structure(q, improve_formatting(q, translated), rules, joined=True)
+        served = translated if self.job.piece else improve_formatting(q, translated)
+        failed = check_structure(q, served, rules, joined=True)
         if self.job.fmt == "html" and hidden_at_join(parts, translated):
             # Text visible in the parts became markup once they were joined.
             failed = (*failed, CHECK_HIDDEN)
@@ -844,7 +872,12 @@ class _Run:
                 # engine decoded from its references): what is left cannot be checked, so
                 # the answer counts as cut off.
                 failed = (*failed, CHECK_CUT)
-            if not failed and whole and self.job.fmt == "html" and not self.structure:
+            if self.job.piece and rules.html and ends_open(done.text):
+                # No check follows the client's join of the pieces, so an open end fails here.
+                failed = (*failed, CHECK_HIDDEN)
+            # A cut of the runner copies the scripts; a whole text or a piece can hold one.
+            scripts = whole or (self.job.piece and rules.html)
+            if not failed and scripts and self.job.fmt == "html" and not self.structure:
                 # Proof D: each script pairs with a source script by its start tag and keeps
                 # the code of its source; only the proven strings of the answer are taken
                 # (with script texts on). Scripts that do not pair, a fixed answer that fails
@@ -852,7 +885,7 @@ class _Run:
                 fixed: str | None
                 try:
                     fixed = fix_scripts(
-                        self.job.q,
+                        text,
                         done.text,
                         texts=config.html_script_texts and config.html_texts,
                     )
@@ -863,7 +896,7 @@ class _Run:
                     failed = (CHECK_TAGS,)
                 else:
                     self.passed = True
-                    return [fixed]
+                    return [fixed if whole else render_answer(segment, fixed)]
             if not failed:
                 self.passed = True
                 if not whole:
