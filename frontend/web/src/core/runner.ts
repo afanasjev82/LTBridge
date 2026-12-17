@@ -86,13 +86,13 @@ function piecesOf({ text, pieces }: RunInput): Piece[] {
 /** What a 200 answer is worth. Only a text that can be a translation gives `ok` or `cache`. */
 function judge(q: string, answer: TranslateAnswer, checkUnchanged: boolean): Outcome {
   const { text, fallback, stats } = answer;
-  const letters = hasLetters(q);
-  // This check is first, so that an empty text never takes the place of the source text.
-  if (letters && text.trim() === "") {
+  // This check is first and for each piece, also one without letters ("12 500"). So an empty text
+  // never takes the place of the source text.
+  if (text.trim() === "") {
     return { status: "mark", why: "empty", message: NO_TEXT, out: null };
   }
   if (fallback !== null) return { status: "mark", why: "fallback", message: null, out: text };
-  if (checkUnchanged && letters && text === q) {
+  if (checkUnchanged && text === q && hasLetters(q)) {
     return { status: "mark", why: "unchanged", message: UNCHANGED, out: text };
   }
   const status = stats.cache === "hit" ? "cache" : "ok";

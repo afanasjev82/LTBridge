@@ -278,6 +278,38 @@ describe("a 200 answer", () => {
     expect(off.having("ok")).toEqual(range(0, 23));
   });
 
+  // MUTATION: the check for an empty answer only for a text with letters -> observed red
+  it.each(["12 500", "---", "2024-12-17"])(
+    "an empty answer is a mark also for a piece without letters: %j",
+    async (bare) => {
+      const text = `${bare}\n\nword`;
+      const pieces = [
+        { o: 0, n: bare.length, t: true },
+        { o: bare.length, n: 2, t: false },
+        { o: bare.length + 2, n: 4, t: true },
+      ];
+      for (const translatedText of ["", " "]) {
+        for (const fallback of [undefined, "incomplete"]) {
+          const { runner, now, pass, piece } = withFetch(
+            server((_, body) =>
+              body.q === bare ? json(200, { translatedText, fallback }) : good(body),
+            ),
+          );
+          runner.start(inputOf(text, pieces, { checkUnchanged: false }));
+          await pass();
+          expect(piece(0)).toMatchObject({
+            status: "mark",
+            why: "empty",
+            message: NO_TEXT,
+            out: null,
+          });
+          expect(piece(1)).toMatchObject({ status: "ok", out: "WORD" });
+          expect(counts(now())).toMatchObject({ translated: 1, notTranslated: 1 });
+        }
+      }
+    },
+  );
+
   it("a piece without letters can come back unchanged", async () => {
     const { runner, pass, piece } = withFetch(server((_, body) => good(body)));
     runner.start(inputOf("12 500", null));
