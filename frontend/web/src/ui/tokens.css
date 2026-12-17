@@ -338,23 +338,11 @@
     white-space: pre-wrap;
     overflow-wrap: break-word;
   }
+  /* It stays in view while the text below it scrolls. */
   .note {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 12px;
-    padding: 0 22px 18px;
-    font: 500 14px / 1.4 var(--ui);
-    color: var(--c);
-  }
-  .note:first-child {
-    padding-top: 18px;
-  }
-  .note button {
-    min-height: 32px;
-    font-weight: 600;
-    text-decoration: underline;
-    text-underline-offset: 3px;
+    position: sticky;
+    top: 0;
+    z-index: 1;
   }
   .sk {
     display: block;

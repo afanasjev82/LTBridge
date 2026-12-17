@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useStore } from "../app/store";
 import { browserTimers } from "../app/timers";
 import { figures, fmtClock, fmtNumber } from "../core/figures";
@@ -9,6 +9,8 @@ import { Icon } from "./parts/icons";
 
 const TICK_MS = 250;
 const SHORT_TIME_MS = 10_000;
+/** Two clicks within this time are a double click. */
+const DOUBLE_CLICK_MS = 500;
 
 /** The time of now, again and again while `running`. */
 function useNow(running: boolean): number {
@@ -84,8 +86,23 @@ function FigureList() {
   );
 }
 
+/**
+ * Calls `act` for the first click of a double click only. The button starts and stops a run, so the
+ * second click would undo the first.
+ */
+function useOneClick(): (act: () => void) => (event: MouseEvent) => void {
+  const last = useRef(Number.NEGATIVE_INFINITY);
+  return (act) =>
+    ({ timeStamp }) => {
+      const first = timeStamp - last.current > DOUBLE_CLICK_MS;
+      last.current = timeStamp;
+      if (first) act();
+    };
+}
+
 function GoButton() {
   const page = usePage();
+  const oneClick = useOneClick();
   const { controller, draft } = page;
   const waiting = useStore(draft.store, (state) => state.waiting);
   const caps = useApp((state) => state.caps);
@@ -94,7 +111,12 @@ function GoButton() {
 
   if (run?.phase === "running") {
     return (
-      <button type="button" className="btn pri" data-testid="go" onClick={controller.cancel}>
+      <button
+        type="button"
+        className="btn pri"
+        data-testid="go"
+        onClick={oneClick(controller.cancel)}
+      >
         Cancel
       </button>
     );
@@ -108,7 +130,7 @@ function GoButton() {
       className="btn pri"
       data-testid="go"
       disabled={empty || refused}
-      onClick={() => go(page)}
+      onClick={oneClick(() => go(page))}
     >
       {run?.phase === "stopped" ? `Continue, ${counts(run).waiting} left` : "Translate"}
     </button>

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
-import { expect, openPage, test } from "./fixtures";
+import { expect, longText, openPage, test } from "./fixtures";
 
 const SIXTY = "The bridge opens at eight, and the first boat waits already.";
 
@@ -194,6 +194,73 @@ test("an answer without a translation is not shown as a success", async ({ page,
   await buttonOf(page, "Retry").click();
   await expect(resultOf(page)).toHaveText(SIXTY.toUpperCase());
   await expect(page.getByText("It is possibly not translated")).toHaveCount(0);
+});
+
+// MUTATION: <Problem /> after the result text -> observed red
+// MUTATION: `.note` without `position: sticky` -> observed red
+// MUTATION: <Problem /> at the top of the translation pane -> observed red on the phone
+test("the message of an answer without a translation stays in view", async ({ page, fake }) => {
+  // A small phone shows only a part of the first pane.
+  if (isPhone(page)) await page.setViewportSize({ width: 360, height: 640 });
+  const server = await fake("unchanged");
+  await openPage(page);
+  // As long as a text can be that the page sends whole: about 3,900 characters.
+  const text = longText(15);
+  await translate(page, text);
+  await expect(resultOf(page)).toHaveText(text, { useInnerText: true });
+  expect(server.log.filter((request) => request.path === "/translate")).toHaveLength(1);
+
+  const message = page.getByTestId("problem");
+  await expect(message).toContainText("It is possibly not translated");
+  await expect(message).toBeInViewport({ ratio: 1 });
+  await expect(buttonOf(page, "Retry")).toBeInViewport({ ratio: 1 });
+
+  // Also for a user who reads the text to its end.
+  const main = page.getByRole("main");
+  expect(await main.evaluate((box) => box.scrollHeight - box.clientHeight)).toBeGreaterThan(1000);
+  await main.evaluate((box) => box.scrollTo(0, box.scrollHeight));
+  await expect(message).toBeInViewport({ ratio: 1 });
+  await expect(buttonOf(page, "Retry")).toBeInViewport({ ratio: 1 });
+});
+
+// MUTATION: the result is shown when no piece has an answer -> observed red
+test("no answer is not shown as a translation", async ({ page, fake }) => {
+  const server = await fake("normal");
+  await openPage(page);
+  server.set("down503");
+  await translate(page, SIXTY);
+  // The page tries some times before it gives up.
+  await expect(page.getByTestId("problem")).toContainText("No answer from the server", {
+    timeout: 20_000,
+  });
+  await expect(page.locator('[data-seg="0"]')).toHaveAttribute("data-st", "fail");
+  await expect(page.getByText("There is no translation.")).toBeVisible();
+  await expect(resultOf(page)).toHaveCount(0);
+  await expect(page.getByTestId("copy")).toHaveCount(0);
+});
+
+// MUTATION: `oneClick` calls `act` for each click -> observed red
+test("a double click on the main button is one click", async ({ page, fake }) => {
+  const server = await fake("normal", { hold: true });
+  await openPage(page);
+  await type(page, SIXTY);
+  const button = page.getByTestId("go");
+  await button.dblclick();
+  // The second click has reached the page when `dblclick` returns.
+  await expect(button).toHaveText("Cancel");
+  await page.waitForTimeout(600);
+  await expect(button).toHaveText("Cancel");
+  expect(server.log.filter((request) => request.path === "/translate")).toHaveLength(1);
+
+  // The other way round: the second click on Cancel does not start the run again.
+  await button.dblclick();
+  await expect(button).toHaveText("Continue, 1 left");
+  await page.waitForTimeout(600);
+  await expect(button).toHaveText("Continue, 1 left");
+
+  await button.click();
+  server.release();
+  await expect(resultOf(page)).toHaveText(SIXTY.toUpperCase());
 });
 
 test("cancel and continue", async ({ page, fake }) => {

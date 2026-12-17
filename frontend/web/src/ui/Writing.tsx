@@ -53,18 +53,22 @@ function Source() {
   );
 }
 
-/** What went wrong, with the way to try again. */
+/**
+ * What went wrong, with the way to try again. It is above both panes and stays in view: below a long
+ * result, or in the second pane of a small phone, nobody sees it.
+ */
 function Problem() {
   const { controller } = usePage();
   const run = useApp((state) => state.run);
-  const bad = run?.pieces.filter(({ status }) => status === "mark" || status === "fail") ?? [];
+  if (run?.phase !== "done") return null;
+  const bad = run.pieces.filter(({ status }) => status === "mark" || status === "fail");
   const [first] = bad;
   if (!first) return null;
   return (
-    <p className="note" data-st={first.status}>
+    <p className="line note" data-testid="problem">
       {bad.length === 1 ? reasonOf(first) : controller.summary()}
       {bad.some((piece) => piece.why !== "too-long") && (
-        <button type="button" onClick={controller.retryAll}>
+        <button type="button" className="btn out" onClick={controller.retryAll}>
           Retry
         </button>
       )}
@@ -92,26 +96,26 @@ function Result() {
     return <p className="short text-soft">The translation is not finished.</p>;
   }
   // When nothing came back, the source text alone would look like an answer.
-  const answered = run.pieces.some((piece) => piece.out !== null);
+  if (!run.pieces.some((piece) => piece.out !== null)) {
+    return <p className="short text-soft">There is no translation.</p>;
+  }
   return (
-    <>
-      {answered && (
-        <p className="short" data-testid="result" dir="auto" lang={run.input.target}>
-          {controller.result()}
-        </p>
-      )}
-      <Problem />
-    </>
+    <p className="short" data-testid="result" dir="auto" lang={run.input.target}>
+      {controller.result()}
+    </p>
   );
 }
 
 export function Writing() {
   return (
-    <div className="write">
-      <Source />
-      <section className="pane" aria-label="Translation">
-        <Result />
-      </section>
-    </div>
+    <>
+      <Problem />
+      <div className="write">
+        <Source />
+        <section className="pane" aria-label="Translation">
+          <Result />
+        </section>
+      </div>
+    </>
   );
 }
