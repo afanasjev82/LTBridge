@@ -30,7 +30,8 @@ WHOLE_COUNT_CHARS = 24_000
 SAMPLE_CHARS = 8_000
 #: The piece size when the engine limit is not known or the budget is too small to cut.
 FIXED_PIECE_CHARS = 2_000
-#: A piece above the request limit is cut again, but never with a target below this.
+#: The smallest piece size. A budget just above the allowance would give pieces of a few
+#: characters, and a piece above the request limit is cut again: both stop here.
 MIN_PIECE_CHARS = 200
 #: The language detection reads at most this many characters.
 DETECT_CHARS = 100_000
@@ -95,7 +96,12 @@ async def size_plan(
     config: Config,
     engine: EngineInfo,
 ) -> Sizing:
-    """Choose the piece size of ``q``, in the order of the runner (``_Run._fit_or_cut``)."""
+    """Choose the piece size of ``q``, in the order of the runner (``_Run._fit_or_cut``).
+
+    The size is at least :data:`MIN_PIECE_CHARS`, so the number of pieces stays in proportion
+    to the text. The runner has no such floor: ``split_max_calls`` stops it. It cuts a sent
+    piece again when the piece does not fit.
+    """
     budget = sizing.budget(await engine.model_limit(), config.split_max_tokens)
     t_max = 0 if budget is None else sizing.prompt_share(budget, config.split_expansion)
     if t_max <= sizing.ALLOWANCE_TOKENS:
@@ -103,6 +109,11 @@ async def size_plan(
         return Sizing(MODE_FIXED, None if one else FIXED_PIECE_CHARS)
     if sizing.fits_by_bytes(q, t_max):
         return Sizing(MODE_TOKENS, None)
+
+    def cut_size(mode: str, tokens: int) -> Sizing:
+        if len(q.strip()) <= MIN_PIECE_CHARS:
+            return Sizing(mode, None)
+        return Sizing(mode, max(MIN_PIECE_CHARS, sizing.piece_chars(t_max, len(q), tokens)))
 
     async def count(text: str) -> int | None:
         builder = PromptBuilder()
@@ -121,11 +132,11 @@ async def size_plan(
     estimate = 0
     for sample, counted in zip(samples, counts, strict=True):
         if counted is None:
-            return Sizing(MODE_BYTES, sizing.piece_chars(t_max, len(q), sizing.utf8_len(q)))
+            return cut_size(MODE_BYTES, sizing.utf8_len(q))
         estimate = max(estimate, math.ceil(counted * len(q) / len(sample)))
     if estimate <= t_max:
         return Sizing(MODE_TOKENS, None)
-    return Sizing(MODE_TOKENS, sizing.piece_chars(t_max, len(q), estimate))
+    return cut_size(MODE_TOKENS, estimate)
 
 
 def build_plan(q: str, fmt: str, piece_chars: int | None, *, config: Config, detect: bool) -> Plan:

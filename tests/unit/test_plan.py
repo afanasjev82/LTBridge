@@ -21,6 +21,7 @@ from ltbridge.pipeline import engine as engine_module
 from ltbridge.pipeline import plan as plan_module
 from ltbridge.pipeline import runner
 from ltbridge.pipeline.plan import (
+    MIN_PIECE_CHARS,
     MODE_BYTES,
     MODE_FIXED,
     MODE_TOKENS,
@@ -270,6 +271,7 @@ def test_detect() -> None:
 # --- the size -----------------------------------------------------------------------------
 
 _T_MAX = 455  # prompt_share(2048, 3.5)
+_T_MAX_4096 = 910  # prompt_share(4096, 3.5): dense texts stay above MIN_PIECE_CHARS
 
 
 async def _size(q: str, engine: FakeEngine, fmt: str = "text", **overrides: Any) -> Sizing:
@@ -336,12 +338,12 @@ async def test_size_by_three_samples(dense_at: int) -> None:
     q = _words(60_000)
     q = q[:dense_at] + "語" * 8_000 + q[dense_at + 8_000 :]
     assert len(q) == 60_000
-    engine = FakeEngine(max_model_len=2048, tokenize_delay_s=0.01)
+    engine = FakeEngine(max_model_len=4096, tokenize_delay_s=0.01)
     size = await _size(q, engine)
     samples = [q[:8_000], q[26_000:34_000], q[-8_000:]]
     count = max(math.ceil(_counted(s) * len(q) / len(s)) for s in samples)
     assert count > 60_000  # the dense sample, not one of the other two
-    assert size == Sizing(MODE_TOKENS, sizing.piece_chars(_T_MAX, len(q), count))
+    assert size == Sizing(MODE_TOKENS, sizing.piece_chars(_T_MAX_4096, len(q), count))
     assert engine.tokenize_calls == 3
     assert engine.max_tokenize_in_flight == 3
 
@@ -359,15 +361,56 @@ async def test_size_of_a_long_text_that_fits_by_samples() -> None:
 
 async def test_size_by_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     for q in (_words(10_000), "Слово " * 1_500, "Слово " * 10_000):
-        engine = FakeEngine(max_model_len=2048, tokenize="404")
-        expected = sizing.piece_chars(_T_MAX, len(q), sizing.utf8_len(q))
+        engine = FakeEngine(max_model_len=4096, tokenize="404")
+        expected = sizing.piece_chars(_T_MAX_4096, len(q), sizing.utf8_len(q))
         assert await _size(q, engine) == Sizing(MODE_BYTES, expected)
     # One of three counts fails.
     monkeypatch.setattr(engine_module, "HELPER_TIMEOUT_S", 0.05)
     q = _words(60_000)
-    engine = FakeEngine(max_model_len=2048, tokenize_hang_after=1)
-    expected = sizing.piece_chars(_T_MAX, len(q), sizing.utf8_len(q))
+    engine = FakeEngine(max_model_len=4096, tokenize_hang_after=1)
+    expected = sizing.piece_chars(_T_MAX_4096, len(q), sizing.utf8_len(q))
     assert await _size(q, engine) == Sizing(MODE_BYTES, expected)
+
+
+@pytest.mark.parametrize("tokenize", ["ok", "404"])
+@pytest.mark.parametrize("chars", [10_000, 60_000])
+async def test_size_has_a_floor(chars: int, tokenize: str) -> None:
+    """A budget just above the allowance does not cut a text into pieces of one character.
+
+    MUTATION: no floor for the computed size -> observed red.
+    """
+    q = _words(chars)
+    limit = 1_157
+    t_max = sizing.prompt_share(limit, _config().split_expansion)
+    assert t_max == sizing.ALLOWANCE_TOKENS + 1
+    size = await _size(q, FakeEngine(tokenize=tokenize), split_max_tokens=limit)
+    mode = MODE_TOKENS if tokenize == "ok" else MODE_BYTES
+    assert size == Sizing(mode, MIN_PIECE_CHARS)
+    plan = build_plan(q, "text", size.piece_chars, config=_config(), detect=False)
+    assert len(plan.pieces) < chars // 50
+    assert "".join(text for text, _t in _slices(q, plan)) == q
+
+
+async def test_a_text_below_the_floor_is_one_piece() -> None:
+    """The size is never more than the text: such a text is sent whole.
+
+    MUTATION: the floor is also the size of a shorter text -> observed red.
+    """
+
+    async def size(q: str) -> Sizing:
+        return await _size(q, FakeEngine(tokenize="404"), split_max_tokens=1_157)
+
+    assert await size("w" * MIN_PIECE_CHARS + " " * 50) == Sizing(MODE_BYTES, None)
+    assert await size("w" * (MIN_PIECE_CHARS + 1)) == Sizing(MODE_BYTES, MIN_PIECE_CHARS)
+
+
+async def test_a_piece_of_the_floor_is_translated_complete() -> None:
+    """The runner takes a piece of the smallest size also with the smallest budget."""
+    for q in (_words(MIN_PIECE_CHARS), "語" * MIN_PIECE_CHARS):
+        config = _config(split_max_tokens=1_157)
+        result, _engine = await run(q, engine=FakeEngine(), config=config, piece=True)
+        assert result.fallback is None
+        assert result.untranslated_chars == 0
 
 
 def _joined_copies(parts: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
