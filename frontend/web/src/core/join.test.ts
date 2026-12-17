@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fakeTranslate } from "../../fake/fake";
+import { fakePlan, fakeTranslate } from "../../fake/fake";
 import { detectEol, joinResult, resultName } from "./join";
 import type { Piece } from "./runner";
 import type { PlanPiece } from "./types";
@@ -25,6 +25,7 @@ const piece = (i: number, o: number, n: number, out: string | null): Piece => ({
   againAtMs: null,
   stats: null,
   ms: null,
+  retryFailed: false,
 });
 
 const sent = (plan: PlanPiece[], text: string, outOf: (slice: string) => string | null): Piece[] =>
@@ -32,10 +33,14 @@ const sent = (plan: PlanPiece[], text: string, outOf: (slice: string) => string 
     .filter((each) => each.t)
     .map((each, i) => piece(i, each.o, each.n, outOf(text.slice(each.o, each.o + each.n))));
 
+// The emoji text of fake/fake.test.ts: each emoji has two UTF-16 units.
+const EMOJI = "\u{1F600} \u{1F600}\u{1F600} \u{1F468}\u200D\u{1F469}\n\n\u{1F680} end";
+
 const SYNTHETIC = [
   TEXT,
   "One.\r\n\r\nTwo\r\nlines.\n\nThree.",
   "<p>Alpha</p>\n\n<p>Beta</p>\n\n<p>Gamma</p>",
+  EMOJI,
 ];
 
 function planOf(text: string): PlanPiece[] {
@@ -101,14 +106,40 @@ describe("joinResult", () => {
   it("no plan: the one answer has the line ends of the file too", () => {
     const answer = [piece(0, 0, 4, "A\nB\r\nC")];
     expect(joinResult("a\r\nb", null, answer, "crlf")).toBe("A\r\nB\r\nC");
-    expect(joinResult("a\nb", null, answer, "lf")).toBe("A\nB\r\nC");
-    expect(joinResult("a\nb", null, answer, "mixed")).toBe("A\nB\r\nC");
+    expect(joinResult("a\nbc", null, answer, "lf")).toBe("A\nB\r\nC");
+    expect(joinResult("a\nbc", null, answer, "mixed")).toBe("A\nB\r\nC");
   });
 
   it("no plan: the source stays as it is", () => {
     const q = "A\nB\r\nC";
     expect(joinResult(q, null, [piece(0, 0, q.length, null)], "crlf")).toBe(q);
     expect(joinResult(q, null, [], "crlf")).toBe(q);
+  });
+
+  it("emoji: each answer goes to its place", () => {
+    const { pieces: plan } = fakePlan(EMOJI, 4, 131072);
+    const pieces = sent(plan, EMOJI, (slice) => `[${slice}]`);
+    expect(pieces.length).toBeGreaterThan(2);
+    const result = joinResult(EMOJI, plan, pieces);
+    expect(result.replace(/[[\]]/g, "")).toBe(EMOJI);
+    expect(result).toContain("\n\n[\u{1F680}");
+  });
+
+  // MUTATION: an empty `out` is used -> observed red
+  it.each(["", " ", "\r\n\t"])("an empty answer gives the source: %j", (out) => {
+    const pieces = sent(PLAN, TEXT, fakeTranslate);
+    pieces[1] = { ...(pieces[1] as Piece), out };
+    expect(joinResult(TEXT, PLAN, pieces)).toBe("AA BB.\n\nCc dd.\n\nEE.");
+    expect(joinResult("abc", null, [piece(0, 0, 3, out)])).toBe("abc");
+  });
+
+  // MUTATION: the place of a piece is only its `o` -> observed red
+  it("an answer for another part of the text is not used", () => {
+    const pieces = sent(PLAN, TEXT, fakeTranslate);
+    pieces[1] = { ...(pieces[1] as Piece), n: 5 };
+    pieces[2] = { ...(pieces[2] as Piece), o: 15 };
+    expect(joinResult(TEXT, PLAN, pieces)).toBe("AA BB.\n\nCc dd.\n\nEe.");
+    expect(joinResult("abcd", null, [piece(0, 0, 3, "ABC")])).toBe("abcd");
   });
 
   it("crlf is restored only in answers", () => {

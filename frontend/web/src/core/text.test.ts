@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { countChars, endsOpen, hasLetters, utf8Bytes, wellFormed } from "./text";
+import { countChars, endsOpen, hasLetters, outsideTags, utf8Bytes, wellFormed } from "./text";
 
 describe("wellFormed", () => {
   it("keeps a good text", () => {
@@ -115,5 +115,19 @@ describe("endsOpen", () => {
     expect(endsOpen(`<${"a".repeat(n)}`)).toBe(true);
     expect(endsOpen(`<a ${'b="'.repeat(n)}`)).toBe(true);
     expect(performance.now() - start).toBeLessThan(1000);
+  });
+});
+
+describe("outsideTags", () => {
+  // MUTATION: the text after an open tag is also a part -> observed red
+  it.each([
+    ["a < b", "a < b"],
+    ['<p title="x>y">One</p><p>two</p>', "One|two"],
+    ["<style>p { a: b }</style>One<script>two()</script><!-- three -->", "One"],
+    ["Fish&nbsp;&amp; chips", "Fish & chips"],
+    ["One <b two three", "One "],
+    ["", ""],
+  ])("gives what a reader sees: %j", (html, parts) => {
+    expect([...outsideTags(html)].filter((part) => part !== "").join("|")).toBe(parts);
   });
 });

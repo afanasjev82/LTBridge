@@ -26,6 +26,7 @@ const piece = (i: number, status: PieceStatus, chars = 100, more?: Partial<Piece
   againAtMs: null,
   stats: null,
   ms: null,
+  retryFailed: false,
   ...more,
 });
 
@@ -38,6 +39,7 @@ const runOf = (pieces: Piece[], more?: Partial<RunState>): RunState => ({
     target: "ru",
     format: "text",
     parallel: 4,
+    checkUnchanged: "any",
   },
   pieces,
   parallelNow: 4,

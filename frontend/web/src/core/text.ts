@@ -52,3 +52,23 @@ export function endsOpen(html: string): boolean {
   for (const [markup] of html.trimEnd().matchAll(MARKUP)) if (markup === "<") return true;
   return false;
 }
+
+/**
+ * The parts of html that a browser shows as text: no tag, no attribute, no comment, no script and
+ * no style. What follows an open tag is hidden, so it is not a part. Gives one part at a time,
+ * because a caller can often stop early.
+ */
+export function* outsideTags(html: string): Generator<string> {
+  let end = 0;
+  for (const { 0: markup, index } of html.matchAll(MARKUP)) {
+    yield withoutNames(html.slice(end, index));
+    if (markup === "<") return;
+    end = index + markup.length;
+  }
+  yield withoutNames(html.slice(end));
+}
+
+/** The name in "&nbsp;" is not a word of the text. */
+function withoutNames(text: string): string {
+  return text.replace(/&(nbsp|amp|lt|gt|quot);/g, (_, name) => (name === "nbsp" ? " " : "&"));
+}

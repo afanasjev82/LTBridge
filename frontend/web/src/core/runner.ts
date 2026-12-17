@@ -1,13 +1,17 @@
 // Sends the pieces of a text and decides for each answer whether the piece is translated.
-import { type Api, backoffMs, type TranslateAnswer } from "./api";
+import { type Api, backoffMs, type Result, type TranslateAnswer } from "./api";
 import { GONE_STEPS_MS, NO_ANSWER, type Timers } from "./planner";
-import { countChars, endsOpen, hasLetters } from "./text";
+import { countChars, endsOpen, hasLetters, outsideTags } from "./text";
 import type { Format, PieceStatus, PlanPiece, Stats, TranslateRequest, Why } from "./types";
 
 /**
  * One piece to send. `i` is its place in the list, `o` and `n` are in UTF-16 units. `out` is null
  * when there is no text to use: then the source text stays in the result. `againAtMs` is the time
  * before which a waiting piece is not sent. `ms` is the time of the last request.
+ *
+ * A good translation that is sent again keeps `out`, `stats` and `ms` until a better one comes. So
+ * a piece with the status `wait` or `run` and an `out` has an older good translation.
+ * `retryFailed`: the last new try gave no better result, and the older translation is still here.
  */
 export type Piece = {
   i: number;
@@ -21,12 +25,17 @@ export type Piece = {
   againAtMs: number | null;
   stats: Stats | null;
   ms: number | null;
+  retryFailed: boolean;
 };
 
 /** `idle` is for a page without a run. A runner never reports it. */
 export type Phase = "idle" | "running" | "stopped" | "need-key" | "done";
 
-/** `pieces: null` is one request with the whole text. `checkUnchanged` is on if it is not `false`. */
+/**
+ * `pieces: null` is one request with the whole text. `checkUnchanged` says which source texts an
+ * answer may not repeat: `any` text with letters, or only a `sentence`, because a product name
+ * alone often stays as it is.
+ */
 export type RunInput = {
   text: string;
   pieces: PlanPiece[] | null;
@@ -34,7 +43,7 @@ export type RunInput = {
   target: string;
   format: Format;
   parallel: number;
-  checkUnchanged?: boolean;
+  checkUnchanged: "any" | "sentence";
 };
 
 /**
@@ -56,6 +65,7 @@ export type SavedRun = { input: RunInput; pieces: Piece[]; activeMs: number };
 type Outcome = Pick<Piece, "status" | "why" | "message" | "out">;
 
 const ANSWERS_FOR_ONE_MORE = 10;
+const WORDS_OF_A_SENTENCE = 5;
 const NO_TEXT = "The server returned no text";
 const UNCHANGED = "The server returned the text unchanged. It is possibly not translated";
 
@@ -66,9 +76,23 @@ const CLEAN = {
   out: null,
   stats: null,
   ms: null,
+  retryFailed: false,
 } as const;
 
 const isOpen = (piece: Piece) => piece.status === "wait" || piece.status === "run";
+const isGood = ({ status }: Pick<Piece, "status">) => status === "ok" || status === "cache";
+const goodStatus = (stats: Stats | null) => (stats?.cache === "hit" ? "cache" : "ok");
+
+/** The older good translation of an open piece, or null. */
+function olderOf(piece: Piece): Piece | null {
+  if (!isOpen(piece) || piece.out === null) return null;
+  return { ...piece, status: goodStatus(piece.stats), againAtMs: null, retryFailed: true };
+}
+
+/** The input with a number of requests that can work: whole and at least 1. */
+function usable(input: RunInput): RunInput {
+  return { ...input, parallel: Math.max(1, Math.floor(input.parallel) || 1) };
+}
 
 function piecesOf({ text, pieces }: RunInput): Piece[] {
   const toSend = pieces?.filter((piece) => piece.t) ?? [{ o: 0, n: text.length, t: true }];
@@ -83,25 +107,45 @@ function piecesOf({ text, pieces }: RunInput): Piece[] {
   }));
 }
 
+/** The parts of a text that a reader sees. */
+const visible = (text: string, format: Format) => (format === "html" ? outsideTags(text) : [text]);
+
+function showsLetters(text: string, format: Format): boolean {
+  for (const part of visible(text, format)) if (hasLetters(part)) return true;
+  return false;
+}
+
+/** True with 5 or more words that hold a letter. A word ends at white space or at a tag. */
+function isSentence(text: string, format: Format): boolean {
+  let words = 0;
+  for (const part of visible(text, format)) {
+    words += part.split(/\s+/).filter(hasLetters).length;
+    if (words >= WORDS_OF_A_SENTENCE) return true;
+  }
+  return false;
+}
+
 /** What a 200 answer is worth. Only a text that can be a translation gives `ok` or `cache`. */
 function judge(q: string, answer: TranslateAnswer, input: RunInput): Outcome {
   const { text, fallback, stats } = answer;
+  const { format } = input;
   // This check is first and for each piece, also one without letters ("12 500"). So an empty text
   // never takes the place of the source text.
-  if (text.trim() === "") {
+  const lostText = () =>
+    format === "html" && !showsLetters(text, format) && showsLetters(q, format);
+  if (text.trim() === "" || lostText()) {
     return { status: "mark", why: "empty", message: NO_TEXT, out: null };
   }
   if (fallback !== null) {
     // A marked answer can end inside an open tag. Its source takes the place then: the tag would
     // hide the text of the next piece, which is translated and has no mark.
-    const hides = input.pieces !== null && input.format === "html" && endsOpen(text);
+    const hides = input.pieces !== null && format === "html" && endsOpen(text);
     return { status: "mark", why: "fallback", message: null, out: hides ? null : text };
   }
-  if (input.checkUnchanged !== false && text === q && hasLetters(q)) {
+  if (text === q && (input.checkUnchanged === "any" ? hasLetters(q) : isSentence(q, format))) {
     return { status: "mark", why: "unchanged", message: UNCHANGED, out: text };
   }
-  const status = stats.cache === "hit" ? "cache" : "ok";
-  return { status, why: null, message: null, out: text };
+  return { status: goodStatus(stats), why: null, message: null, out: text };
 }
 
 export function createRunner(deps: {
@@ -113,7 +157,10 @@ export function createRunner(deps: {
   start(input: RunInput): void;
   cancel(): void;
   resume(): void;
-  /** Sends these pieces again, also finished ones. All waiting pieces go on too. */
+  /**
+   * Sends these pieces again, also finished ones. All waiting pieces go on too. A good translation
+   * stays until a new good one comes.
+   */
   retry(indexes: number[], options?: { noCache?: boolean }): void;
   load(saved: SavedRun): void;
   state(): RunState | null;
@@ -147,12 +194,20 @@ export function createRunner(deps: {
     onChange(next);
   }
 
+  /** A later retry of this piece starts from new. */
+  function forget(i: number): void {
+    tries.delete(i);
+    noCache.delete(i);
+  }
+
   /** The end of the phase `running`. */
   function halt(from: RunState, phase: Phase): RunState {
     stopAll();
-    const pieces = from.pieces.map(
-      (piece): Piece => (piece.status === "run" ? { ...piece, status: "wait" } : piece),
-    );
+    const pieces = from.pieces.map((piece): Piece => {
+      const older = olderOf(piece);
+      if (older) forget(piece.i);
+      return older ?? (piece.status === "run" ? { ...piece, status: "wait" } : piece);
+    });
     const openMs = from.startedAtMs === null ? 0 : timers.now() - from.startedAtMs;
     return { ...from, phase, pieces, activeMs: from.activeMs + openMs, startedAtMs: null };
   }
@@ -190,7 +245,8 @@ export function createRunner(deps: {
     report({ ...from, phase: "running", pieces, startedAtMs: from.startedAtMs ?? now });
   }
 
-  async function send(input: RunInput, { i, o, n }: Piece): Promise<void> {
+  async function send(input: RunInput, sent: Piece): Promise<void> {
+    const { i, o, n } = sent;
     const request = new AbortController();
     open.set(i, request);
     const sentAtMs = timers.now();
@@ -200,7 +256,12 @@ export function createRunner(deps: {
     if (input.pieces) body.piece = true;
     if (noCache.has(i)) body.no_cache = true;
 
-    const answer = await api.translate(body, request.signal);
+    let answer: Result<TranslateAnswer>;
+    try {
+      answer = await api.translate(body, request.signal);
+    } catch {
+      answer = { ok: false, error: { kind: "gone", status: null } };
+    }
     // A late answer, after `cancel`, `load`, `dispose` or a new start, changes nothing.
     if (request.signal.aborted || !state) return;
     open.delete(i);
@@ -210,9 +271,9 @@ export function createRunner(deps: {
     const change = (patch: Partial<Piece>) =>
       from.pieces.map((piece) => (piece.i === i ? { ...piece, ...patch } : piece));
     const finish = (outcome: Outcome, stats: Stats | null, parallelNow = from.parallelNow) => {
-      tries.delete(i);
-      noCache.delete(i);
-      const pieces = change({ ...outcome, stats, ms: now - sentAtMs });
+      forget(i);
+      const older = isGood(outcome) ? null : olderOf(sent);
+      const pieces = change(older ?? { ...outcome, stats, ms: now - sentAtMs });
       run({ ...from, pieces, parallelNow, doneThisRun: from.doneThisRun + 1 });
     };
 
@@ -231,6 +292,7 @@ export function createRunner(deps: {
       return finish({ status: "mark", why: "refused", message: error.message, out: null }, null);
     }
     if (error.kind === "busy") {
+      goodAnswers = 0;
       tries.set(i, { busy: busy + 1, gone });
       const againAtMs = now + backoffMs(busy, error.retryAfterS);
       const parallelNow = Math.max(1, Math.floor(from.parallelNow / 2));
@@ -245,9 +307,10 @@ export function createRunner(deps: {
   }
 
   return {
-    start(input) {
+    start(wanted) {
       if (state?.phase === "running") return;
       clear();
+      const input = usable(wanted);
       const pieces = piecesOf(input);
       const parallelNow = input.parallel;
       run({
@@ -262,7 +325,10 @@ export function createRunner(deps: {
     },
 
     cancel() {
-      if (state?.phase === "running") report(halt(state, "stopped"));
+      if (state?.phase !== "running") return;
+      const halted = halt(state, "stopped");
+      // With only good translations that were sent again, nothing is left to continue.
+      report(halted.pieces.some(isOpen) ? halted : { ...halted, phase: "done" });
     },
 
     resume() {
@@ -283,16 +349,22 @@ export function createRunner(deps: {
       if (options?.noCache) for (const i of named) noCache.add(i);
       run({
         ...state,
-        pieces: pieces.map((piece) => (named.has(piece.i) ? { ...piece, ...CLEAN } : piece)),
+        pieces: pieces.map((piece): Piece => {
+          if (!named.has(piece.i)) return piece;
+          const good = isGood(piece) || olderOf(piece) !== null;
+          return good ? { ...piece, status: "wait", retryFailed: false } : { ...piece, ...CLEAN };
+        }),
       });
     },
 
-    load({ input, pieces, activeMs }) {
+    load({ input: saved, pieces, activeMs }) {
       clear();
-      // The time of the next try belongs to the clock of the older page.
-      const loaded = pieces.map(
-        (piece): Piece => (isOpen(piece) ? { ...piece, status: "wait", againAtMs: null } : piece),
-      );
+      const input = usable(saved);
+      const loaded = pieces.map((piece): Piece => {
+        if (!isOpen(piece)) return piece;
+        // The time of the next try belongs to the clock of the older page.
+        return olderOf(piece) ?? { ...piece, status: "wait", againAtMs: null };
+      });
       report({
         phase: loaded.some(isOpen) ? "stopped" : "done",
         input,

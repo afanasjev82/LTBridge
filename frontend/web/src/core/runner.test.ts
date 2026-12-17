@@ -10,7 +10,14 @@ import { fakeFetch } from "../../fake/fetch";
 import { manualTimers } from "../../fake/timers";
 import { createApi, type FetchLike, type Result, type TranslateAnswer } from "./api";
 import { joinResult } from "./join";
-import { counts, createRunner, type Piece, type RunInput, type RunState } from "./runner";
+import {
+  counts,
+  createRunner,
+  type Phase,
+  type Piece,
+  type RunInput,
+  type RunState,
+} from "./runner";
 import type { PieceStatus, PlanPiece, TranslateRequest } from "./types";
 
 const UNCHANGED = "The server returned the text unchanged. It is possibly not translated";
@@ -30,7 +37,7 @@ const inputOf = (text: string, pieces: PlanPiece[] | null, more?: Partial<RunInp
   target: "ru",
   format: "text",
   parallel: 8,
-  checkUnchanged: true,
+  checkUnchanged: "any",
   ...more,
 });
 
@@ -121,6 +128,28 @@ const range = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 describe("the requests", () => {
+  it.each([
+    [0, 1],
+    [-3, 1],
+    [Number.NaN, 1],
+    [2.9, 2],
+  ])("the parallel number %d is used as %d", async (parallel, used) => {
+    const { runner, now, pass, having, states } = setup(() => new Promise(() => {}));
+    runner.start(planned(5, { parallel }));
+    expect(having("run")).toHaveLength(used);
+    expect(now().parallelNow).toBe(used);
+    runner.load({ input: planned(5, { parallel }), pieces: now().pieces, activeMs: 0 });
+    expect(now().parallelNow).toBe(used);
+
+    const all = withFetch(server((_, body) => good(body)));
+    all.runner.start(planned(24, { parallel }));
+    await all.pass();
+    // 24 good answers do not raise it above the whole number.
+    expect(all.now()).toMatchObject({ phase: "done", parallelNow: used });
+    await pass();
+    expect(states.every((state) => Number.isInteger(state.parallelNow))).toBe(true);
+  });
+
   it("order and parallel limit", async () => {
     const { fake, input, slices, runner, now, pass, sent, having } = await withFake("normal", {
       hold: true,
@@ -219,7 +248,7 @@ describe("a 200 answer", () => {
 
   // MUTATION: the field `fallback` is not read -> observed red
   it("a marked answer is never ok", async () => {
-    const run = await withFake("fallbackMark", {}, { checkUnchanged: false });
+    const run = await withFake("fallbackMark", {}, { checkUnchanged: "sentence" });
     run.runner.start(run.input);
     await run.pass();
     expect(run.having("mark")).toEqual([6, 17]);
@@ -296,24 +325,89 @@ describe("a 200 answer", () => {
     }
   });
 
-  // MUTATION: the check for an unchanged answer is always on -> observed red
-  it("an unchanged answer is a mark only with checkUnchanged", async () => {
-    for (const checkUnchanged of [true, undefined]) {
-      const on = await withFake("unchanged", {}, { checkUnchanged });
-      on.runner.start({ ...on.input, pieces: null });
-      await on.pass();
-      expect(on.piece(0)).toMatchObject({
-        status: "mark",
-        why: "unchanged",
-        message: UNCHANGED,
-        out: on.input.text,
-      });
-    }
+  describe("an unchanged answer", () => {
+    const statusOf = async (text: string, more: Partial<RunInput>) => {
+      const { runner, pass, piece } = withFetch(
+        server((_, body) => json(200, { translatedText: body.q })),
+      );
+      runner.start(inputOf(text, null, more));
+      await pass();
+      const { status, why, message, out } = piece(0);
+      expect(out).toBe(text);
+      if (status === "mark")
+        expect({ why, message }).toEqual({ why: "unchanged", message: UNCHANGED });
+      return status;
+    };
+    const SENTENCE = "The red car stops here.";
 
-    const off = await withFake("unchanged", {}, { checkUnchanged: false });
-    off.runner.start(off.input);
-    await off.pass();
-    expect(off.having("ok")).toEqual(range(0, 23));
+    // MUTATION: "sentence" checks each text with letters, as "any" -> observed red
+    it.each<[string, Partial<RunInput>, PieceStatus, PieceStatus]>([
+      ["Samsung Galaxy S24", {}, "ok", "mark"],
+      ["Samsung Galaxy S24 Ultra", {}, "ok", "mark"],
+      [SENTENCE, {}, "mark", "mark"],
+      [
+        "\u041E\u043D\u0430 \u0438 \u043E\u043D\n\u0442\u0443\u0442 \u0436\u0438\u0432\u0443\u0442",
+        {},
+        "mark",
+        "mark",
+      ],
+      ["Size 12 500 x 30 / 40 mm", {}, "ok", "mark"],
+      ["12 500 30 40 50 60", {}, "ok", "ok"],
+      ['<p class="a b c d e">Samsung</p>', { format: "html" }, "ok", "mark"],
+      [`<p class="a">${SENTENCE}</p>`, { format: "html" }, "mark", "mark"],
+      [
+        "<ul><li>One</li><li>Two</li><li>Three</li><li>Four</li><li>Five</li></ul>",
+        { format: "html" },
+        "mark",
+        "mark",
+      ],
+      ["<style>p a b c d { color: red }</style>\n<p>Samsung</p>", { format: "html" }, "ok", "mark"],
+      ["<!-- one two three four five --><p>Samsung</p>", { format: "html" }, "ok", "mark"],
+      ["<p>Black &amp; White &nbsp; Red</p>", { format: "html" }, "ok", "mark"],
+    ])("%j", async (text, more, sentence, any) => {
+      expect(await statusOf(text, { ...more, checkUnchanged: "sentence" })).toBe(sentence);
+      expect(await statusOf(text, { ...more, checkUnchanged: "any" })).toBe(any);
+    });
+
+    it("marks each piece of a plan", async () => {
+      const { input, runner, pass, having } = await withFake(
+        "unchanged",
+        {},
+        { checkUnchanged: "sentence" },
+      );
+      runner.start(input);
+      await pass();
+      expect(having("mark")).toEqual(range(0, 23));
+    });
+  });
+
+  // MUTATION: no check for letters outside tags -> observed red
+  it.each([
+    ["<p>Hello</p>", "<p></p>"],
+    ["<p>Hello</p>", '<p class="hello"> </p>'],
+    ["<p>Hello</p>", "<p>&nbsp;</p>"],
+    ["<p>Hello</p>", "<!-- hello --><style>p { color: red }</style>"],
+    ["<p>Hello</p>", "<p hello"],
+  ])("html without its text is an empty answer: %j -> %j", async (text, translatedText) => {
+    for (const fallback of [undefined, "incomplete"]) {
+      const { runner, pass, piece } = withFetch(
+        server(() => json(200, { translatedText, fallback })),
+      );
+      runner.start(inputOf(text, null, { format: "html" }));
+      await pass();
+      expect(piece(0)).toMatchObject({ status: "mark", why: "empty", message: NO_TEXT, out: null });
+    }
+  });
+
+  it.each([
+    ['<img src="car.png">\n<p>12 500</p>', '<img src="car.png">\n<p>12,500</p>', "html"],
+    ["<td>&nbsp;</td>", "<td> </td>", "html"],
+    ["Hello", "<p></p>", "text"],
+  ] as const)("no text was lost: %j -> %j as %s", async (text, translatedText, format) => {
+    const { runner, pass, piece } = withFetch(server(() => json(200, { translatedText })));
+    runner.start(inputOf(text, null, { format }));
+    await pass();
+    expect(piece(0)).toMatchObject({ status: "ok", out: translatedText });
   });
 
   // MUTATION: the check for an empty answer only for a text with letters -> observed red
@@ -333,7 +427,7 @@ describe("a 200 answer", () => {
               body.q === bare ? json(200, { translatedText, fallback }) : good(body),
             ),
           );
-          runner.start(inputOf(text, pieces, { checkUnchanged: false }));
+          runner.start(inputOf(text, pieces, { checkUnchanged: "sentence" }));
           await pass();
           expect(piece(0)).toMatchObject({
             status: "mark",
@@ -441,6 +535,34 @@ describe("429", () => {
     expect(sent.map((each) => each.at)).toEqual([0, 1000, 3000, 5000, 6000]);
   });
 
+  // MUTATION: a 429 does not change the count of good answers -> observed red
+  it("a 429 starts the count of good answers again", async () => {
+    const { runner, now, pass } = withFetch(
+      server((count, body) => (count === 10 ? json(429, {}) : good(body))),
+    );
+    runner.start(planned(19, { parallel: 4 }));
+    await pass(1000);
+    // 9 good answers, a 429 (4 -> 2), 10 good answers.
+    expect(now()).toMatchObject({ phase: "done", parallelNow: 3 });
+    const {
+      runner: shorter,
+      now: after,
+      pass: go,
+    } = withFetch(server((count, body) => (count === 10 ? json(429, {}) : good(body))));
+    shorter.start(planned(18, { parallel: 4 }));
+    await go(1000);
+    expect(after()).toMatchObject({ phase: "done", parallelNow: 2 });
+  });
+
+  it("Retry-After 0 waits the first step", async () => {
+    const { runner, pass, sent } = withFetch(
+      server((count, body) => (count <= 2 ? json(429, {}, { "Retry-After": "0" }) : good(body))),
+    );
+    runner.start(planned(1));
+    await pass(5000);
+    expect(sent.map((each) => each.at)).toEqual([0, 1000, 2000]);
+  });
+
   it("a later piece goes on while an earlier one waits", async () => {
     const { runner, pass, having } = withFetch(
       server((count, body) => (count === 1 ? json(429, {}, { "Retry-After": "60" }) : good(body))),
@@ -475,6 +597,15 @@ describe("no answer", () => {
     await pass(10_000);
     expect(having("fail")).toEqual(range(0, 23));
     expect(sent).toHaveLength(72);
+    expect(now().phase).toBe("done");
+  });
+
+  it("a client that rejects counts as no answer", async () => {
+    const { runner, sent, now, pass, piece } = setup(() => Promise.reject(new Error("broken")));
+    runner.start(planned(1));
+    await pass(10_000);
+    expect(sent.map((each) => each.at)).toEqual([0, 2000, 10_000]);
+    expect(piece(0)).toMatchObject({ status: "fail", message: NO_ANSWER });
     expect(now().phase).toBe("done");
   });
 });
@@ -589,6 +720,172 @@ describe("cancel, continue and retry", () => {
       [3, true],
       [3, undefined],
     ]);
+  });
+
+  describe("a good translation that is translated again", () => {
+    const value = (text: string, fallback: string | null = null): Result<TranslateAnswer> => ({
+      ok: true,
+      value: { text, fallback, detected: null, stats: { tokensOut: 9 } },
+    });
+    const error = (kind: "gone" | "key" | "busy"): Result<TranslateAnswer> => ({
+      ok: false,
+      error:
+        kind === "busy"
+          ? { kind, retryAfterS: 1 }
+          : kind === "gone"
+            ? { kind, status: 503 }
+            : { kind },
+    });
+    /** A run of 3 pieces that ended well. The middle one came from the cache. */
+    const finished = async (parallel = 8) => {
+      let next: Call | null = null;
+      const run = setup((req, signal) => {
+        if (next) return next(req, signal);
+        const answer = value(fakeTranslate(req.q));
+        if (answer.ok) answer.value.stats = { cache: /2/.test(req.q) ? "hit" : "miss", repairs: 1 };
+        return Promise.resolve(answer);
+      });
+      const input = planned(3, { parallel });
+      run.runner.start(input);
+      await run.pass(70);
+      const result = () => joinResult(input.text, input.pieces, run.now().pieces);
+      expect(run.now().pieces.map((each) => each.status)).toEqual(["ok", "cache", "ok"]);
+      expect(run.now().pieces.map((each) => each.retryFailed)).toEqual([false, false, false]);
+      expect(result()).toBe(fakeTranslate(input.text));
+      const answerWith = (call: Call) => {
+        next = call;
+      };
+      return { ...run, input, result, answerWith };
+    };
+    const never: Call = () => new Promise(() => {});
+
+    // MUTATION: the new outcome always takes the place of the old one -> observed red
+    it.each<[string, Call, Phase]>([
+      ["a marked answer", async () => value("Half", "incomplete"), "done"],
+      ["an empty answer", async () => value(""), "done"],
+      ["an unchanged answer", async ({ q }) => value(q), "done"],
+      [
+        "a refused request",
+        async () => ({ ok: false, error: { kind: "refused", status: 400, message: "x" } }),
+        "done",
+      ],
+      ["no answer", async () => error("gone"), "done"],
+      ["403", async () => error("key"), "need-key"],
+    ])("keeps its old result after %s", async (_name, call, phase) => {
+      const { runner, now, pass, result, answerWith } = await finished();
+      const before = now().pieces;
+      const text = result();
+      answerWith(call);
+      runner.retry([0, 1], { noCache: true });
+      expect(now().pieces.map((each) => each.status)).toEqual(["run", "run", "ok"]);
+      expect(result()).toBe(text);
+      await pass(10_000);
+      expect(now().phase).toBe(phase);
+      expect(now().pieces).toEqual([
+        { ...before[0], retryFailed: true },
+        { ...before[1], retryFailed: true },
+        before[2],
+      ]);
+      expect(counts(now())).toMatchObject({
+        translated: 3,
+        cache: 1,
+        notTranslated: 0,
+        repairs: 3,
+      });
+      expect(result()).toBe(text);
+    });
+
+    // MUTATION: `halt` gives an open piece only the status `wait` -> observed red
+    it.each<[string, Call]>([
+      ["during the request", never],
+      ["during the wait after a 429", async () => error("busy")],
+      ["during the wait after no answer", async () => error("gone")],
+    ])("keeps its old result after a cancel %s", async (_name, call) => {
+      const { runner, now, pass, result, answerWith } = await finished(1);
+      const before = now().pieces;
+      const text = result();
+      answerWith(call);
+      // With one request at a time the third piece was not sent.
+      runner.retry([0, 1, 2]);
+      await pass();
+      expect(result()).toBe(text);
+      runner.cancel();
+      expect(now().pieces).toEqual(before.map((each) => ({ ...each, retryFailed: true })));
+      // Nothing waits, so there is nothing to continue.
+      expect(now().phase).toBe("done");
+      expect(result()).toBe(text);
+    });
+
+    it("takes a new good translation, and the sign goes away at the next try", async () => {
+      const { runner, now, pass, piece, answerWith } = await finished();
+      answerWith(async () => value("Half", "incomplete"));
+      runner.retry([0]);
+      await pass();
+      expect(piece(0).retryFailed).toBe(true);
+      answerWith(async () => value("Better"));
+      runner.retry([0]);
+      expect(piece(0)).toMatchObject({ status: "run", retryFailed: false });
+      await pass();
+      expect(piece(0)).toMatchObject({
+        status: "ok",
+        out: "Better",
+        stats: { tokensOut: 9 },
+        retryFailed: false,
+      });
+      expect(now().phase).toBe("done");
+    });
+
+    // MUTATION: the tries and `no_cache` stay after the cancel -> observed red
+    it("starts from new after a cancel", async () => {
+      const { runner, pass, sent, answerWith } = await finished();
+      answerWith(async () => error("gone"));
+      runner.retry([0], { noCache: true });
+      await pass(2000);
+      runner.cancel();
+      const before = sent.length;
+      runner.retry([0]);
+      await pass(10_000);
+      const again = sent.slice(before);
+      expect(again).toHaveLength(3);
+      expect(again.map((each) => each.req.no_cache)).toEqual([undefined, undefined, undefined]);
+    });
+
+    it("is not lost by a second retry while it waits", async () => {
+      const { runner, now, pass, piece, answerWith } = await finished();
+      const before = piece(0);
+      answerWith(async () => error("busy"));
+      runner.retry([0]);
+      await pass();
+      expect(piece(0)).toMatchObject({ status: "wait", out: before.out });
+      runner.retry([0]);
+      runner.cancel();
+      expect(now().pieces[0]).toEqual({ ...before, retryFailed: true });
+    });
+
+    it("comes back when the run was saved during the new try", async () => {
+      const first = await finished();
+      const before = first.now().pieces;
+      first.answerWith(never);
+      first.runner.retry([1]);
+      const { input, pieces, activeMs } = first.now();
+
+      const { runner, now } = withFetch(server((_, body) => good(body)));
+      runner.load({ input, pieces, activeMs });
+      expect(now().phase).toBe("done");
+      expect(now().pieces).toEqual([before[0], { ...before[1], retryFailed: true }, before[2]]);
+    });
+  });
+
+  it("a retry of a marked or failed piece shows its new result", async () => {
+    const { runner, pass, piece } = withFetch(
+      server((count) => json(200, { translatedText: `Half ${count}`, fallback: "incomplete" })),
+    );
+    runner.start(planned(1));
+    await pass();
+    runner.retry([0]);
+    expect(piece(0)).toMatchObject({ status: "run", out: null, retryFailed: false });
+    await pass();
+    expect(piece(0)).toMatchObject({ status: "mark", out: "Half 2", retryFailed: false });
   });
 
   it("a failed piece gets all its tries again", async () => {

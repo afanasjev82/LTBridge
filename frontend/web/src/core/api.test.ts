@@ -307,7 +307,7 @@ describe("waiting times", () => {
       1000, 2000, 4000, 8000, 15000, 15000,
     ]);
     expect(backoffMs(9, 2)).toBe(2000);
-    expect(backoffMs(9, 0)).toBe(0);
+    expect(backoffMs(9, 0)).toBe(1000);
   });
 });
 

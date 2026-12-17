@@ -38,11 +38,12 @@ export type Api = {
 
 const LONGEST_RETRY_AFTER_S = 60;
 const LAST_STEP_MS = 15_000;
-const STEPS_MS = [1000, 2000, 4000, 8000];
+const FIRST_STEP_MS = 1000;
+const STEPS_MS = [FIRST_STEP_MS, 2000, 4000, 8000];
 
-/** The wait before the next try. `attempt` counts from 0. */
+/** The wait before the next try, at least the first step. `attempt` counts from 0. */
 export function backoffMs(attempt: number, retryAfterS: number | null): number {
-  if (retryAfterS !== null) return retryAfterS * 1000;
+  if (retryAfterS !== null) return Math.max(FIRST_STEP_MS, retryAfterS * 1000);
   return STEPS_MS[attempt] ?? LAST_STEP_MS;
 }
 
