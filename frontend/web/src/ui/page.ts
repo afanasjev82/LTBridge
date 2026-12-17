@@ -57,18 +57,15 @@ async function showFile({ draft }: Page, opened: Promise<boolean>): Promise<void
 export function openFile(page: Page, file: File): Promise<void> {
   const { controller, draft } = page;
   draft.flush();
-  const read = async () => {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    // The text of now is kept first, so the controller must have all of it.
-    draft.flush();
-    return bytes;
-  };
-  return showFile(page, controller.openFile(file.name, file.size, read));
+  const read = async () => new Uint8Array(await file.arrayBuffer());
+  // The user can type while the file is read and while the text of now is kept.
+  return showFile(page, controller.openFile(file.name, file.size, read, draft.flush));
 }
 
 export function chooseEncoding(page: Page, encoding: string): Promise<void> {
-  page.draft.flush();
-  return showFile(page, page.controller.chooseEncoding(encoding));
+  const { controller, draft } = page;
+  draft.flush();
+  return showFile(page, controller.chooseEncoding(encoding, draft.flush));
 }
 
 export const newTranslation = ({ controller, draft }: Page) =>

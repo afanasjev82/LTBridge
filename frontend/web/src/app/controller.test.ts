@@ -1611,6 +1611,76 @@ describe("files", () => {
     }
   });
 
+  // MUTATION: makeRoom does not call flush after the keep -> observed red
+  it("a text typed while the old text is kept stays, and nothing opens", async () => {
+    const FIRST = "First text of the user.";
+    const MORE = `${FIRST} And one more sentence.`;
+    const ways = ["file", "encoding", "entry"] as const;
+    for (const way of ways) {
+      const { app, backend, get, pass, finish } = await ready();
+      if (way === "entry") {
+        app.setText(SHORT, "typed");
+        await app.translate();
+        await finish();
+      }
+      app.setText(FIRST, "typed");
+      // A question keeps nothing yet.
+      if (way === "encoding") expect(await openFile(app, "a.txt", CYRILLIC)).toBe(false);
+
+      // The browser keeps the text only when the test says so.
+      const { put } = backend;
+      let release = () => {};
+      const held = new Promise<void>((go) => {
+        release = go;
+      });
+      backend.put = async (e) => {
+        await held;
+        return put(e);
+      };
+      /** The text that the box has and the controller not yet. */
+      let waiting: string | null = null;
+      const flush = () => {
+        if (waiting !== null) app.setText(waiting, "typed");
+        waiting = null;
+      };
+
+      const opening =
+        way === "file"
+          ? app.openFile("b.txt", 9, async () => utf8("One line."), flush)
+          : way === "encoding"
+            ? app.chooseEncoding("windows-1251", flush)
+            : app.openEntry("id-1", flush).then(() => false);
+      await pass();
+      expect(app.text()).toBe(FIRST);
+      waiting = MORE;
+      release();
+      expect(await opening).toBe(false);
+      expect(app.text()).toBe(MORE);
+      expect(get()).toMatchObject({ file: null, toast: null, entryId: null, run: null });
+      const texts = [...backend.rows.values()].map((each) => each.run?.input.text);
+      expect(texts).toContain(FIRST);
+    }
+  });
+
+  // MUTATION: openFile does not call flush after the read -> observed red
+  it("a text typed while the file is read is kept before the file opens", async () => {
+    const FIRST = "First text of the user.";
+    const { app, backend, get } = await ready();
+    let waiting: string | null = null;
+    const flush = () => {
+      if (waiting !== null) app.setText(waiting, "typed");
+      waiting = null;
+    };
+    const read = async () => {
+      waiting = FIRST;
+      return utf8("One line.");
+    };
+    expect(await app.openFile("a.txt", 9, read, flush)).toBe(true);
+    expect(app.text()).toBe("One line.");
+    expect(get()).toMatchObject({ toast: KEPT, file: { name: "a.txt" } });
+    expect([...backend.rows.values()]).toMatchObject([{ run: { input: { text: FIRST } } }]);
+  });
+
   // MUTATION: a file opens also when the text is not kept -> observed red
   it("a file does not open while the text cannot be kept", async () => {
     for (const bytes of [utf8("One line."), CYRILLIC]) {

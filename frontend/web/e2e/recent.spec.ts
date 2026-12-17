@@ -18,6 +18,7 @@ import {
   platesIn,
   resultOf,
   run,
+  savesOf,
   TEXT,
   test,
   translate,
@@ -229,6 +230,44 @@ test("a typed text that is not translated is kept when an entry opens", async ({
   await page.keyboard.press("Control+Enter");
   await expect(resultOf(page)).toHaveText("EDIT PLEASE CLOSE THE GATE.");
   expect(await keptBy(page)).toBe(3);
+});
+
+// MUTATION: Entry.open gives no flush to openEntry -> observed red
+test("a text typed while the old text is kept stays, and the entry does not open", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  const saves = await savesOf(page);
+  await open(page);
+  await translateShort(page, "Please close the gate.");
+  // An entry with no translation opens at once in the text box.
+  const first = "The second text, not translated yet.";
+  await boxOf(page).fill(first);
+  await openPanel(page);
+  await openEntry(page);
+  await buttonOf(page, "Edit text").click();
+  await expect(boxOf(page)).toHaveValue("Please close the gate.");
+
+  const typed = "The third text, typed now.";
+  const more = `${typed} And one more sentence.`;
+  await boxOf(page).fill(typed);
+  if (isPhone(page)) await panelButtonOf(page).click();
+  await expect(entriesIn(page).first()).toContainText(first);
+  await saves.hold();
+  await entriesIn(page).first().getByRole("button").click();
+  await expect.poll(saves.held).toBeGreaterThan(0);
+  await saves.typeAndRelease(more);
+  await expect.poll(() => keptBy(page)).toBe(3);
+  // The page uses the end of the write with no timer, so it has done so by now.
+  await page.waitForTimeout(300);
+  await expect(boxOf(page)).toHaveValue(more);
+  // The text box does not lose the text later.
+  await saves.resume();
+  await page.waitForTimeout(300);
+  await expect(boxOf(page)).toHaveValue(more);
+  await expect(entriesIn(page)).toHaveCount(3);
+  await expect(entriesIn(page).first()).toContainText(typed);
 });
 
 // MUTATION: only a text without a run is kept -> observed red

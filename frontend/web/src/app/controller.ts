@@ -123,6 +123,13 @@ export type Deps = {
   newId(): string;
 };
 
+/**
+ * Gives the controller the text that the user typed and that it does not have yet (the draft). An
+ * open calls it after each wait and before the new text takes the place of the old one. Then a text
+ * that was typed during the wait is not lost: it is a change, so nothing opens.
+ */
+export type Flush = () => void;
+
 const KEY = "ltbridge.key.v1";
 const LANGS = "ltbridge.langs.v1";
 const MIN_OK_FOR_SPEED = 3;
@@ -267,13 +274,18 @@ export function createController(deps: Deps): {
   /**
    * Puts the text of a file in the place of the text of now, which is kept first as in `openEntry`.
    * The last file wins. True = the page has the text of the file. When the bytes are not UTF-8 the
-   * page asks for the encoding first, and a file that is refused changes nothing.
+   * page asks for the encoding first, and a file that is refused changes nothing. See `Flush`.
    */
-  openFile(name: string, size: number, read: () => Promise<Uint8Array>): Promise<boolean>;
+  openFile(
+    name: string,
+    size: number,
+    read: () => Promise<Uint8Array>,
+    flush?: Flush,
+  ): Promise<boolean>;
   /** Shows the file that waits in another encoding. */
   tryEncoding(encoding: string): void;
   /** Opens the file that waits. True = the page has its text. */
-  chooseEncoding(encoding: string): Promise<boolean>;
+  chooseEncoding(encoding: string, flush?: Flush): Promise<boolean>;
   cancelAsk(): void;
   setSource(code: string): void;
   setTarget(code: string): void;
@@ -297,9 +309,9 @@ export function createController(deps: Deps): {
   /**
    * Puts an entry in the place of the text of now. A text that is not translated yet and a run that
    * did not end are kept as an entry first. When the browser does not keep all of it, nothing opens,
-   * and a toast says so.
+   * and a toast says so. See `Flush`.
    */
-  openEntry(id: string): Promise<void>;
+  openEntry(id: string, flush?: Flush): Promise<void>;
   clearHistory(): Promise<void>;
   setKeep(on: boolean): void;
   setKey(key: string, remember: boolean): void;
@@ -474,11 +486,14 @@ export function createController(deps: Deps): {
   /**
    * Keeps the text of now, so that an entry or a file can take its place. Gives what the page says
    * then. Null = nothing opens: the text is not kept, or the user did something else in between.
+   * `flush` gives the text that the user typed during the keep. A change of the text ends `opening`,
+   * so that text stays on the page.
    */
-  async function makeRoom(id: string | null): Promise<Partial<AppState> | null> {
+  async function makeRoom(id: string | null, flush: Flush): Promise<Partial<AppState> | null> {
     const mine = { id };
     opening = mine;
     const kept = await keepText();
+    flush();
     if (opening !== mine) return null;
     if (!kept) {
       store.set({ toast: NOT_OPENED });
@@ -579,6 +594,7 @@ export function createController(deps: Deps): {
     bytes: Uint8Array,
     decoded: string,
     info: Omit<FileInfo, "bytes" | "eol">,
+    flush: Flush,
   ): Promise<boolean> {
     const next = wellFormed(decoded);
     const { caps } = store.get();
@@ -588,7 +604,7 @@ export function createController(deps: Deps): {
       store.set({ notice: refusal });
       return false;
     }
-    const toast = isKept() ? {} : await makeRoom(null);
+    const toast = isKept() ? {} : await makeRoom(null, flush);
     if (toast === null) return false;
 
     opensPieces = true;
@@ -782,7 +798,7 @@ export function createController(deps: Deps): {
       }
     },
 
-    async openFile(name, size, read) {
+    async openFile(name, size, read, flush = () => {}) {
       const { caps } = store.get();
       const kind = kindOf(name);
       // In UTF-16 a letter can have two bytes and only one in UTF-8, so the text can be half as large.
@@ -801,13 +817,15 @@ export function createController(deps: Deps): {
         store.set({ notice: NOT_READ });
         return false;
       }
+      // The text of now is kept first, so the controller must have all of it.
+      flush();
       opening = null; // What waits is older than this file.
 
       const found = sniff(bytes, kind);
       if (found.kind === "text") {
         const { encoding, hadBom } = found;
         const declared = declaredBy(kind, bytes);
-        return openText(bytes, found.text, { name, kind, encoding, hadBom, declared });
+        return openText(bytes, found.text, { name, kind, encoding, hadBom, declared }, flush);
       }
       asked = { name, kind, bytes };
       const { first, choices } = found;
@@ -820,13 +838,13 @@ export function createController(deps: Deps): {
       if (asked && ask) store.set({ ask: { ...ask, ...lookOf(asked.bytes, encoding) } });
     },
 
-    async chooseEncoding(encoding) {
+    async chooseEncoding(encoding, flush = () => {}) {
       if (asked === null) return false;
       const { name, kind, bytes } = asked;
       store.set({ ask: forgetAsked() });
       const declared = declaredBy(kind, bytes);
       const decoded = decodeAs(bytes, encoding);
-      return openText(bytes, decoded, { name, kind, encoding, hadBom: false, declared });
+      return openText(bytes, decoded, { name, kind, encoding, hadBom: false, declared }, flush);
     },
 
     cancelAsk: () => store.set({ ask: forgetAsked() }),
@@ -863,7 +881,7 @@ export function createController(deps: Deps): {
       change({ file: null, view: "writing", ask: forgetAsked() }, "now", "");
     },
 
-    async openEntry(id) {
+    async openEntry(id, flush = () => {}) {
       const { history: list, run: runNow, entryId } = store.get();
       const entry = list.find((each) => each.id === id);
       if (!entry) return;
@@ -873,7 +891,7 @@ export function createController(deps: Deps): {
       }
       if (entry.run === null) return store.set({ toast: ONLY_FIGURES });
 
-      const toast = isKept() ? {} : await makeRoom(id);
+      const toast = isKept() ? {} : await makeRoom(id, flush);
       if (toast === null) return;
       unkept.delete(id); // From now on the page has the state of the row.
 

@@ -164,6 +164,63 @@ export const keptBy = (page: Page) =>
       }),
   );
 
+/**
+ * Lets the test hold the writes of the history. Call it before `open`. After `hold` the browser
+ * ends no write until `typeAndRelease`. That one also stops the timers of the page, so the text box
+ * does not give its text by itself (after 150 ms) before the page has used the end of the write.
+ * `resume` starts them again.
+ */
+export async function savesOf(page: Page) {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const native = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, "oncomplete");
+    const state = { on: false, held: 0, release: () => {}, gate: Promise.resolve() };
+    Reflect.set(window, "saves", state);
+    Object.defineProperty(IDBTransaction.prototype, "oncomplete", {
+      configurable: true,
+      get() {
+        return native?.get?.call(this);
+      },
+      set(handler: ((event: Event) => void) | null) {
+        const held = function (this: IDBTransaction, event: Event) {
+          if (!state.on) return handler?.call(this, event);
+          state.held++;
+          void state.gate.then(() => handler?.call(this, event));
+        };
+        native?.set?.call(this, handler && held);
+      },
+    });
+  });
+  type Saves = { on: boolean; held: number; release(): void; gate: Promise<void> };
+  return {
+    hold: () =>
+      page.evaluate(() => {
+        const state = Reflect.get(window, "saves") as Saves;
+        state.on = true;
+        state.gate = new Promise((go) => {
+          state.release = go;
+        });
+      }),
+    held: () => page.evaluate(() => (Reflect.get(window, "saves") as Saves).held),
+    /** In one step: the user types this text, and the browser ends the writes that wait. */
+    async typeAndRelease(text: string) {
+      // The time must not be in the past when the pause arrives. The jump fires only timers that
+      // waited before the user types.
+      const now = await page.evaluate(() => Date.now());
+      await page.clock.pauseAt(now + 1000);
+      await page.evaluate((typed) => {
+        const box = document.querySelector("textarea");
+        if (box) box.value = typed;
+        box?.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        const state = Reflect.get(window, "saves") as Saves;
+        state.on = false;
+        state.release();
+      }, text);
+    },
+    resume: () => page.clock.resume(),
+  };
+}
+
 const SENTENCES = [
   "The keeper walks along the deck and looks at each joint.",
   "A dry drain does not prove that the wall behind it is dry.",

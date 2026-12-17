@@ -16,6 +16,7 @@ import {
   panelOf,
   platesIn,
   run,
+  savesOf,
   TEXT,
   test,
   translate,
@@ -34,6 +35,8 @@ const questionOf = (page: Page) =>
 const encodingOf = (page: Page) => questionOf(page).getByRole("combobox", { name: "Encoding" });
 const formatOf = (page: Page, name: string) =>
   page.getByRole("group", { name: "Format" }).getByRole("button", { name, pressed: true });
+
+type Saves = Awaited<ReturnType<typeof savesOf>>;
 
 const plansOf = (fake: Fake) =>
   fake.log.filter(({ path }) => path === "/translate_plan").map(({ body }) => JSON.parse(body));
@@ -331,6 +334,55 @@ test("a typed text is kept when a file opens", async ({ page, fake }) => {
 
   await openPanel(page);
   await expect(panelOf(page)).toContainText(typed);
+});
+
+/** The user types while the text of now is kept. That text stays, and the file does not open. */
+async function typeDuringKeep(page: Page, saves: Saves, openIt: () => Promise<void>) {
+  const typed = "The text of the user, not translated yet.";
+  const more = `${typed} And one more sentence.`;
+  await boxOf(page).fill(typed);
+  await saves.hold();
+  await openIt();
+  await expect.poll(saves.held).toBeGreaterThan(0);
+  await saves.typeAndRelease(more);
+  await expect.poll(() => keptBy(page)).toBe(1);
+  // The page uses the end of the write with no timer, so it has done so by now.
+  await page.waitForTimeout(300);
+  await expect(boxOf(page)).toHaveValue(more);
+  // The text box does not lose the text later.
+  await saves.resume();
+  await page.waitForTimeout(300);
+  await expect(boxOf(page)).toHaveValue(more);
+  await expect(cardOf(page)).toHaveCount(0);
+  await expect(toastOf(page)).toHaveCount(0);
+  await openPanel(page);
+  await expect(panelOf(page)).toContainText(typed);
+}
+
+// MUTATION: page.openFile gives no flush to the controller -> observed red
+test("a text typed while the old text is kept stays, and the file does not open", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  const saves = await savesOf(page);
+  await open(page);
+  await typeDuringKeep(page, saves, () => drop(page, "log.txt", "The text of the file."));
+});
+
+// MUTATION: page.chooseEncoding gives no flush to the controller -> observed red
+test("a text typed after Use this encoding stays, and the file does not open", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  const saves = await savesOf(page);
+  await open(page);
+  await typeDuringKeep(page, saves, async () => {
+    await drop(page, "log.txt", in1251(CYRILLIC));
+    await buttonOf(page, "Use this encoding").click();
+    await expect(questionOf(page)).toHaveCount(0);
+  });
 });
 
 // MUTATION: a file opens also when the text is not kept -> observed red

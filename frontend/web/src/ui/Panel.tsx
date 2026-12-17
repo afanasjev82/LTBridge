@@ -237,7 +237,8 @@ function Entry({ entry, onOpened }: { entry: HistoryEntry; onOpened(): void }) {
   async function open(): Promise<void> {
     // A text that waits would end the run that opens here.
     draft.flush();
-    await controller.openEntry(id);
+    // The user can type while the text of now is kept.
+    await controller.openEntry(id, draft.flush);
     if (controller.store.get().entryId !== id) return;
     // An entry without a translation opens in the text box.
     draft.show();
