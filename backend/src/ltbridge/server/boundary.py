@@ -172,6 +172,7 @@ def _guess_mime(suffix: str) -> str:
         ".png": "image/png",
         ".ico": "image/x-icon",
         ".svg": "image/svg+xml",
+        ".woff2": "font/woff2",
     }.get(suffix.lower(), "application/octet-stream")
 
 
@@ -232,7 +233,26 @@ def _resolve_static_path(
     return file_path, canonical
 
 
-def _static_asgi_response(file_path: Path, *, is_head: bool) -> ASGIResponse:
+_NO_CACHE = "no-cache"
+_IMMUTABLE = "public, max-age=31536000, immutable"
+
+
+def _cache_control(canonical: str) -> str | None:
+    """The ``cache-control`` value for a canonical static label, or None.
+
+    The index must be checked again at each load. A file under ``/ui/`` has a
+    hash in its name, so it never changes. All other files get no header.
+    """
+    if canonical in ("/", "/index.html"):
+        return _NO_CACHE
+    if canonical.startswith("/ui/"):
+        return _IMMUTABLE
+    return None
+
+
+def _static_asgi_response(
+    file_path: Path, *, is_head: bool, cache_control: str | None = None
+) -> ASGIResponse:
     """A 200 for a resolved static asset.
 
     ``ASGIResponse``'s ``is_head_response=True`` path forbids a non-empty body
@@ -243,11 +263,16 @@ def _static_asgi_response(file_path: Path, *, is_head: bool) -> ASGIResponse:
     ``setdefault`` then leaves alone since the key is already present).
     """
     content = file_path.read_bytes()
+    headers: dict[str, str] = {}
+    if is_head:
+        headers["content-length"] = str(len(content))
+    if cache_control is not None:
+        headers["cache-control"] = cache_control
     return ASGIResponse(
         body=b"" if is_head else content,
         media_type=_guess_mime(file_path.suffix),
         status_code=HTTP_200_OK,
-        headers={"content-length": str(len(content))} if is_head else None,
+        headers=headers or None,
     )
 
 
@@ -318,8 +343,12 @@ def boundary(
 
         resolved = _resolve_static_path(path, api_paths=api_paths) if serve_static else None
         if resolved is not None:
-            file_path, _canonical = resolved
-            response = _static_asgi_response(file_path, is_head=method == "HEAD")
+            file_path, canonical = resolved
+            response = _static_asgi_response(
+                file_path,
+                is_head=method == "HEAD",
+                cache_control=_cache_control(canonical),
+            )
         else:
             # A path Rust's actix router never matches either — it falls
             # through to the embedded static-file service, which allows
