@@ -6,6 +6,7 @@ import type { createDraft } from "../app/draft";
 import { useStore } from "../app/store";
 import type { Piece } from "../core/runner";
 import { boxPlace } from "../core/text";
+import { showCaretLine } from "./caret";
 
 export type Page = {
   controller: ReturnType<typeof createController>;
@@ -47,10 +48,15 @@ function toTextBox(act: () => void, at = 0): void {
 
 /**
  * Shows the text box. `at` is a place in the text of the controller (UTF-16 units): the caret goes
- * to it, for example at a click on the source text of a piece.
+ * to it, for example at a click on the source text of a piece. The box scrolls so that the caret
+ * line and the line below it are in view.
  */
 export function editText({ controller }: Page, at = 0): void {
   toTextBox(controller.editText, boxPlace(controller.text(), at));
+  // The focus of the browser shows the caret line, often at the bottom edge of the box. The user
+  // also sees the line below it, so the place of the click has context.
+  const box = document.querySelector("textarea");
+  if (box) showCaretLine(box);
 }
 
 /** The text box gets the text of a file that opened, and the focus when nothing else has it. */

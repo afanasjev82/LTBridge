@@ -1,12 +1,20 @@
 // A long text piece by piece: the source, the numbered pier and the answer.
-import { type MouseEvent, memo, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  memo,
+  type PointerEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { isHalted } from "../app/controller";
 import type { Piece } from "../core/runner";
 import { OpenFile } from "./OpenFile";
 import { editText, type OnPick, type Place, tryPiece, useApp, usePage, usePieces } from "./page";
 import { cn } from "./parts/cn";
 import { TextTools } from "./TextTools";
-import { DOUBLE_CLICK_MS } from "./timing";
+import { SOURCE_CLICK_MS } from "./timing";
 import { labelOfPiece, NO_BETTER, reasonOf } from "./words";
 
 /** Three lines in the place of a text that is not here yet. */
@@ -93,6 +101,8 @@ function placeIn(source: Element, { clientX, clientY }: MouseEvent): number {
  * the controller). Null = a click that selects a word or a line: then the text box does not open.
  */
 type OnEdit = (at: number | null) => void;
+/** The pointer went down on this source text: it looks pressed until the text box opens or not. */
+type OnPress = (source: Element) => void;
 
 /** A run changes only the `piece` of a row that changes, so all other rows stay as they are. */
 const Row = memo(function Row(props: {
@@ -102,8 +112,9 @@ const Row = memo(function Row(props: {
   halted: boolean;
   onPick: OnPick;
   onEdit: OnEdit;
+  onPress: OnPress;
 }) {
-  const { piece, target, current, halted, onPick, onEdit } = props;
+  const { piece, target, current, halted, onPick, onEdit, onPress } = props;
   const { controller } = usePage();
   const { i, o, n, status } = piece;
   const source = controller.text().slice(o, o + n);
@@ -127,9 +138,20 @@ const Row = memo(function Row(props: {
     onPick(placeOf(event, event.currentTarget.querySelector(".pier")));
   }
 
+  function onPointerDown({ button, target }: PointerEvent<HTMLElement>): void {
+    const text = (target as Element).closest(".src");
+    if (button === 0 && text) onPress(text);
+  }
+
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the pier in it is a button, for the keyboard.
-    <li className="row" data-row={i} aria-current={current || undefined} onClick={onClick}>
+    <li
+      className="row"
+      data-row={i}
+      aria-current={current || undefined}
+      onClick={onClick}
+      onPointerDown={onPointerDown}
+    >
       {/* Not a button: a user can also select a part of the text, for a copy. */}
       <p className="pc src" dir="auto" title="Click to edit">
         {source}
@@ -161,21 +183,64 @@ export function Pieces({ onPick }: { onPick: OnPick }) {
   const [said, setSaid] = useState("");
   const count = pieces?.length ?? 0;
   const later = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const pressed = useRef<Element | null>(null);
+
+  const release = useCallback(() => {
+    pressed.current?.classList.remove("pressed");
+    pressed.current = null;
+  }, []);
+
+  // The source text looks pressed at once. When no click comes (the pointer went up on another
+  // part, or a touch became a scroll), it looks normal again.
+  const onPress = useCallback<OnPress>(
+    (source) => {
+      release();
+      source.classList.add("pressed");
+      pressed.current = source;
+      const end = () => {
+        removeEventListener("pointerup", end, true);
+        removeEventListener("pointercancel", end, true);
+        // The click comes after the pointerup, in the same task.
+        setTimeout(() => later.current === undefined && release());
+      };
+      addEventListener("pointerup", end, true);
+      addEventListener("pointercancel", end, true);
+    },
+    [release],
+  );
 
   // The first click of a double click must not open the text box: the user selects a word. So the
-  // text box opens when no second click came. The text must still be the same.
+  // text box opens when no second click came. The text must still be the same. Any later pointer
+  // or key ends the wait (also the second click): that action is for another part of the page.
+  const waiting = useRef<() => void>(() => {});
   const onEdit = useCallback<OnEdit>(
     (at) => {
-      clearTimeout(later.current);
+      waiting.current();
+      // The pointerup of the click ends a pressed look (onPress).
       if (at === null) return;
       const text = page.controller.text();
+      const end = () => {
+        clearTimeout(later.current);
+        later.current = undefined;
+        removeEventListener("pointerdown", cancel, true);
+        removeEventListener("keydown", cancel, true);
+        waiting.current = () => {};
+      };
+      const cancel = () => {
+        end();
+        release();
+      };
       later.current = setTimeout(() => {
+        cancel();
         if (page.controller.text() === text) editText(page, at);
-      }, DOUBLE_CLICK_MS);
+      }, SOURCE_CLICK_MS);
+      addEventListener("pointerdown", cancel, true);
+      addEventListener("keydown", cancel, true);
+      waiting.current = end;
     },
-    [page],
+    [page, release],
   );
-  useEffect(() => () => clearTimeout(later.current), []);
+  useEffect(() => () => waiting.current(), []);
 
   // The view came by itself (a paste of a long text, Ctrl+Enter): the text box went away with the
   // focus. The focus goes to "Edit text", and the status says what is on the page now.
@@ -211,6 +276,7 @@ export function Pieces({ onPick }: { onPick: OnPick }) {
               halted={halted}
               onPick={onPick}
               onEdit={onEdit}
+              onPress={onPress}
             />
           ))}
         </ol>

@@ -570,8 +570,15 @@
   .row .src {
     cursor: text;
   }
-  .row .pc:hover {
+  /* The answer selects the piece. The source text does not, so it has no hover background. */
+  .row .pc:not(.src):hover {
     background: var(--sel);
+  }
+  /* The source text waits for a second click (a double click selects a word), then the text box
+     opens. It looks pressed from the moment the pointer goes down: also on a selected row. */
+  .row .src.pressed {
+    background: var(--sel);
+    box-shadow: inset 3px 0 0 var(--acc);
   }
   .pier {
     display: flex;

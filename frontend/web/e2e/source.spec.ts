@@ -1,7 +1,7 @@
 // "Copy text", "Clear text" and "Undo clear" for the source text, in the writing view and in the
 // piece view. A click on the source text of a piece opens the text box at that place.
 import type { Page } from "@playwright/test";
-import { DOUBLE_CLICK_MS } from "../src/ui/timing";
+import { SOURCE_CLICK_MS } from "../src/ui/timing";
 import {
   answerOf,
   boxOf,
@@ -363,11 +363,16 @@ const caretOf = (page: Page) =>
     const { offsetTop: top, offsetHeight: height } = mark;
     copy.remove();
     const { scrollTop, clientHeight } = box;
+    // The mark is in the middle of its line.
+    const line = Number.parseFloat(style.lineHeight);
+    const lineBottom = top + height + (line - height) / 2;
     return {
       start: box.selectionStart,
       end: box.selectionEnd,
       scrollTop,
       inView: top >= scrollTop && top + height <= scrollTop + clientHeight,
+      /** The room under the caret line, in lines, to the bottom edge of the box. */
+      linesBelow: (scrollTop + clientHeight - lineBottom) / line,
     };
   });
 
@@ -384,7 +389,7 @@ async function showPieces(page: Page, number: number) {
 const PERSON_MS = 150;
 
 /** Waits until a click that waits for a second click would have opened the text box. */
-const pastDoubleClick = (page: Page) => page.waitForTimeout(DOUBLE_CLICK_MS + QUIET_MS);
+const pastDoubleClick = (page: Page) => page.waitForTimeout(SOURCE_CLICK_MS + QUIET_MS);
 
 // MUTATION: a click on the source text selects the piece (the old click) -> observed red
 // MUTATION: the caret goes to the start of the piece (no placeIn) -> observed red
@@ -428,6 +433,8 @@ test("a click in a word of a piece opens the text box with the caret in that wor
   expect(scrolled.start).toBeGreaterThan(TEXT.indexOf("Entry 20 "));
   expect(scrolled.scrollTop).toBeGreaterThan(0);
   expect(scrolled.inView).toBe(true);
+  // The line below the caret line is in view too.
+  expect(scrolled.linesBelow).toBeGreaterThanOrEqual(1);
 });
 
 // MUTATION: the caret is the place in the text of the controller (no boxPlace) -> observed red
@@ -541,4 +548,187 @@ test("during a run a click on the source text does what Edit text does", async (
   await expect(boxOf(page)).toBeFocused();
   expect(await state()).toEqual(byClick);
   expect(byClick).toEqual({ rows: 0, value: TEXT, focused: true, go: "Cancel" });
+});
+
+const isPressed = (page: Page, number: number) =>
+  sourceOf(page, number).evaluate((source) => source.classList.contains("pressed"));
+
+// MUTATION: no onPointerDown on the row (no pressed look) -> observed red
+// MUTATION: `.row .src.pressed` without the box-shadow and background -> observed red
+// MUTATION: no pointerup listener in onPress -> observed red (at the double click, and also with
+//   the double click part removed: at the pointer that goes up outside of the row)
+test("the source text looks pressed from the pointer down until the text box opens", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  await paste(page, TEXT);
+  await expect(rowsOf(page)).toHaveCount(24);
+  const word = await find(page, 3, WORD);
+  const before = await sourceOf(page, 3).evaluate((source) => getComputedStyle(source).boxShadow);
+
+  await page.mouse.move(word.x, word.y);
+  await page.mouse.down();
+  // At once, with no wait: the class is set in the handler of the pointer down.
+  expect(await isPressed(page, 3)).toBe(true);
+  await expect(sourceOf(page, 3)).not.toHaveCSS("box-shadow", before);
+  await expect(sourceOf(page, 3)).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await page.mouse.up();
+  // It waits for a second click, and still looks pressed.
+  expect(await isPressed(page, 3)).toBe(true);
+  await expect(boxOf(page)).toBeFocused();
+
+  // A double click selects a word, and the text looks normal again.
+  await showPieces(page, 3);
+  if (isPhone(page)) return;
+  const drain = await find(page, 3, "drain");
+  await page.mouse.click(drain.x, drain.y);
+  await page.waitForTimeout(PERSON_MS);
+  await page.mouse.click(drain.x, drain.y, { clickCount: 2 });
+  await expect.poll(() => isPressed(page, 3)).toBe(false);
+  await pastDoubleClick(page);
+  await expect(rowsOf(page)).toHaveCount(24);
+  expect(await isPressed(page, 3)).toBe(false);
+
+  // A pointer that goes up outside of the row makes no click on it: the text looks normal again.
+  // Not on the selected word: a drag of a selection is a drop, and the browser cancels the pointer.
+  await page.evaluate(() => getSelection()?.removeAllRanges());
+  const keeper = await find(page, 3, WORD);
+  await page.mouse.move(keeper.x, keeper.y);
+  await page.mouse.down();
+  expect(await isPressed(page, 3)).toBe(true);
+  const plate = await plateOf(page, 10).boundingBox();
+  if (!plate) throw new Error("no plate");
+  await page.mouse.move(plate.x + plate.width / 2, plate.y + plate.height / 2, { steps: 3 });
+  await page.mouse.up();
+  await expect.poll(() => isPressed(page, 3)).toBe(false);
+  await pastDoubleClick(page);
+  await expect(rowsOf(page)).toHaveCount(24);
+});
+
+// MUTATION: no capture listener for the pointer down while the click waits -> observed red
+// MUTATION: no capture listener for the keys while the click waits -> observed red
+test("a click on a plate or a key while a source click waits keeps the piece view", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  await paste(page, TEXT);
+  await expect(rowsOf(page)).toHaveCount(24);
+  const word = await find(page, 3, WORD);
+  // The place of the plate is read before: a click within the wait has no time for a look.
+  const plate = await plateOf(page, 10).boundingBox();
+  if (!plate) throw new Error("no plate");
+
+  await page.mouse.click(word.x, word.y);
+  await page.mouse.click(plate.x + plate.width / 2, plate.y + plate.height / 2);
+  await pastDoubleClick(page);
+  await expect(boxOf(page)).toHaveCount(0);
+  await expect(rowsOf(page)).toHaveCount(24);
+  await expect(plateOf(page, 10)).toHaveAttribute("aria-current", "true");
+  await expect(rowOf(page, 10)).toHaveAttribute("aria-current", "true");
+  expect(await isPressed(page, 3)).toBe(false);
+  // On a phone the plate opened the card of the piece in a window.
+  if (isPhone(page)) {
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
+
+  const again = await find(page, 3, WORD);
+  await page.mouse.click(again.x, again.y);
+  await page.keyboard.press("Shift");
+  await pastDoubleClick(page);
+  await expect(boxOf(page)).toHaveCount(0);
+  await expect(rowsOf(page)).toHaveCount(24);
+  expect(await isPressed(page, 3)).toBe(false);
+});
+
+// MUTATION: `.row .pc:hover` (the source text has the hover background again) -> observed red
+// MUTATION: no hover background (`.row .pc:not(.src):hover` removed) -> observed red
+test("only the answer has a hover background", async ({ page, fake }) => {
+  test.skip(isPhone(page), "There is no mouse.");
+  await fake("normal");
+  await open(page);
+  await paste(page, TEXT);
+  await expect(rowsOf(page)).toHaveCount(24);
+  const none = "rgba(0, 0, 0, 0)";
+  await sourceOf(page, 3).hover({ position: { x: 20, y: 10 } });
+  await expect(sourceOf(page, 3)).toHaveCSS("background-color", none);
+  await answerOf(page, 3).hover({ position: { x: 20, y: 10 } });
+  await expect(answerOf(page, 3)).not.toHaveCSS("background-color", none);
+});
+
+// MUTATION: Pieces waits DOUBLE_CLICK_MS (500 ms) in the place of SOURCE_CLICK_MS -> observed red
+test("the text box opens SOURCE_CLICK_MS after a click on the source text", async ({
+  page,
+  fake,
+}) => {
+  await page.clock.install();
+  await fake("normal");
+  await open(page);
+  await paste(page, TEXT);
+  await expect(rowsOf(page)).toHaveCount(24);
+  const word = await find(page, 3, WORD);
+  // The time stops: only runFor moves it.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  await page.mouse.click(word.x, word.y);
+  await page.clock.runFor(SOURCE_CLICK_MS - 1);
+  await expect(boxOf(page)).toHaveCount(0);
+  expect(await isPressed(page, 3)).toBe(true);
+  await page.clock.runFor(1);
+  await expect(boxOf(page)).toBeFocused();
+});
+
+// Chromium scrolls the caret line to about the middle of the box at the focus. Firefox and WebKit
+// scroll it only to the bottom edge. This test makes the focus do that, so the page must scroll.
+// MUTATION: no showCaretLine in editText -> observed red (0 lines below the caret line)
+test("after a click on the source text the line below the caret line is in view", async ({
+  page,
+  fake,
+}) => {
+  await page.addInitScript(() => {
+    const native = HTMLElement.prototype.focus;
+    HTMLTextAreaElement.prototype.focus = function (this: HTMLTextAreaElement, options) {
+      native.call(this, options);
+      const style = getComputedStyle(this);
+      const copy = document.createElement("div");
+      for (const name of ["font", "letterSpacing", "wordSpacing", "tabSize"] as const) {
+        copy.style[name] = style[name];
+      }
+      for (const name of ["paddingTop", "paddingLeft", "paddingRight"] as const) {
+        copy.style[name] = style[name];
+      }
+      Object.assign(copy.style, {
+        position: "absolute",
+        visibility: "hidden",
+        boxSizing: "border-box",
+        width: `${this.clientWidth}px`,
+        whiteSpace: "pre-wrap",
+        overflowWrap: "break-word",
+      });
+      copy.textContent = this.value.slice(0, this.selectionStart);
+      const mark = document.createElement("span");
+      mark.textContent = "|";
+      copy.append(mark);
+      document.body.append(copy);
+      const line = Number.parseFloat(style.lineHeight);
+      const bottom = mark.offsetTop + mark.offsetHeight + (line - mark.offsetHeight) / 2;
+      copy.remove();
+      this.scrollTop = bottom - this.clientHeight;
+    };
+  });
+  await fake("normal");
+  await open(page);
+  await paste(page, TEXT);
+  await expect(rowsOf(page)).toHaveCount(24);
+  await showPieces(page, 20);
+  const far = await find(page, 20, WORD);
+  await page.mouse.click(far.x, far.y);
+  await expect(boxOf(page)).toBeFocused();
+  const caret = await caretOf(page);
+  expect(caret.start).toBeGreaterThan(TEXT.indexOf("Entry 20 "));
+  expect(caret.inView).toBe(true);
+  expect(caret.linesBelow).toBeGreaterThanOrEqual(1);
 });
