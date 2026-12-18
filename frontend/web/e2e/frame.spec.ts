@@ -991,3 +991,31 @@ test("the frame of the text box ends above the buttons under it", async ({ page,
     }
   }
 });
+
+/** The text box on a phone: room for about four lines of 19 px text. */
+const PHONE_BOX_PX = 160;
+
+// MUTATION: no `min-height` on the text box in the phone layout -> observed red (about 99 px)
+test("on a phone the text box keeps its height when the buttons under it wrap", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  if ((await panelOf(page).count()) > 0) await panelButtonOf(page).click();
+  await expect(panelOf(page)).toHaveCount(0);
+  await type(page, SIXTY);
+  await expect(buttonOf(page, "Clear text")).toBeVisible();
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    for (const width of [360, 400]) {
+      await page.setViewportSize({ width, height: 800 });
+      const where = `${colorScheme}, ${width} px`;
+      // The buttons wrap: else this test would not show the cause.
+      const tops = new Set(await toolTopsOf(page));
+      expect(tops.size, where).toBeGreaterThan(1);
+      const height = await boxOf(page).evaluate((box) => box.getBoundingClientRect().height);
+      expect(height, where).toBeGreaterThanOrEqual(PHONE_BOX_PX);
+    }
+  }
+});

@@ -871,6 +871,11 @@
     .pane {
       min-height: 200px;
     }
+    /* The buttons under the text box wrap to two or three lines here, and the text box has the
+       rest of the pane: without a minimum that was about 99 px, three lines of text. */
+    .pane textarea {
+      min-height: 160px;
+    }
     /* One column: the source, then the answer, with the pier at the side of both */
     .row {
       grid-template-columns: 36px minmax(0, 1fr);
