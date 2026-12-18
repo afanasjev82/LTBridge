@@ -19,7 +19,10 @@ export class Crash extends Component<Props, State> {
     const value = what === "text" ? controller.text() : controller.result();
     const done = value !== "" && (await toClipboard(value));
     const name = what === "text" ? "The text" : "The result";
-    const said = value === "" ? `${name} is empty.` : `${name} was copied.`;
+    // As at a normal copy, the user must know that the result is not complete.
+    const left = what === "result" ? controller.summary() : null;
+    const copied = left === null ? `${name} was copied.` : `${name} was copied. ${left}`;
+    const said = value === "" ? `${name} is empty.` : copied;
     this.setState({ said: done || value === "" ? said : "The browser did not permit the copy." });
   }
 

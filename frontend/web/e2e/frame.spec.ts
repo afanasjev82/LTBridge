@@ -5,13 +5,18 @@ import {
   boxOf,
   buttonOf,
   expect,
+  goOf,
   isPhone,
   keptBy,
   longText,
+  open,
   openPage,
   openPanel,
+  PIECES,
   panelButtonOf,
+  platesIn,
   resultOf,
+  run,
   TEST_ERROR,
   test,
   translate,
@@ -718,4 +723,41 @@ test("after an error the user can copy the text and the result", async ({
   await buttonOf(page, "Copy the result").click();
   await expect(said).toHaveText("The result was copied.");
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(SIXTY.toUpperCase());
+});
+
+// MUTATION: the error view says nothing of the pieces that are not translated -> observed red
+test("after an error the copy of a stopped run says what is not translated", async ({
+  page,
+  context,
+  fake,
+}) => {
+  const server = await fake("normal", { hold: true });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await open(page);
+  await run(page);
+  await expect(platesIn(page, "run")).toHaveCount(5);
+  server.release(2);
+  await expect(platesIn(page, "ok")).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(goOf(page)).toHaveText("Continue, 22 left");
+  await page.evaluate((message) => {
+    Number.prototype.toLocaleString = () => {
+      throw new Error(message);
+    };
+  }, TEST_ERROR);
+  const heading = page.getByRole("heading", { name: "The page stopped because of an error." });
+  // A small screen can show a number first and stop before the click, so the click must not wait.
+  for (let click = 0; click < 2 && (await heading.count()) === 0; click++) {
+    await page.evaluate(() =>
+      document.querySelector<HTMLButtonElement>("[data-panel-button]")?.click(),
+    );
+  }
+  await expect(heading).toBeVisible();
+  await buttonOf(page, "Copy the result").click();
+  await expect(page.getByRole("main").getByRole("status")).toHaveText(
+    "The result was copied. 22 pieces are not translated.",
+  );
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  // A piece that is not translated is in the result as its source text.
+  expect(copied).toContain(PIECES[23]);
 });
