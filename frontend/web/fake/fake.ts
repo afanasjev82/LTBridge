@@ -70,6 +70,11 @@ export type FakeOptions = {
    * real server after an engine failure: it counts no tokens then.
    */
   bytesMode?: boolean;
+  /**
+   * As the real server with its split off: `/bridge/info` says no plan and no piece,
+   * `/translate_plan` answers 501, and the field `piece` has no effect.
+   */
+  splitOff?: boolean;
 };
 
 /** The piece size of the real server in the mode `bytes`: its smallest piece size. */
@@ -238,16 +243,18 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
     });
   }
 
+  const split = options.splitOff !== true;
+
   function info(now: Set<Scenario>): BridgeInfo {
     return {
-      features: { modelSelect: false, piece: true, plan: true },
+      features: { modelSelect: false, piece: split, plan: split },
       keyRequired: now.has("key403") || (options.keyRequired ?? false),
       limits: {
         parallel: options.parallel ?? 8,
         planBytes: options.planBytes ?? 5_000_000,
         requestBytes,
       },
-      model: { id: MODEL, maxModelLen: 8192 },
+      model: { id: MODEL, maxModelLen: split ? 8192 : null },
       version: "0.5.0",
     };
   }
@@ -270,9 +277,12 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
     });
   }
 
+  /** The field `piece` counts only with the split on, as on the real server. */
+  const isPiece = (body: TranslateRequest) => split && body.piece === true;
+
   /** The place of a piece in the last plan, from 0. -1 = this text is not a piece of it. */
   function placeOf(body: TranslateRequest): number {
-    if (body.piece !== true) return -1;
+    if (!isPiece(body)) return -1;
     const next = sent.findIndex((piece) => piece.text === body.q && !piece.answered);
     return next >= 0 ? next : sent.findIndex((piece) => piece.text === body.q);
   }
@@ -291,8 +301,8 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
     const same = marked || now.has("unchanged") || options.echo;
     const text = same ? q : fakeTranslate(q);
     // As the real server, which polishes the answer to a whole text but not to a piece.
-    const polished = body.piece === true ? text : text.trim();
-    const hit = now.has("cacheHits") && (body.piece !== true || place % 9 === 4);
+    const polished = isPiece(body) ? text : text.trim();
+    const hit = now.has("cacheHits") && (!isPiece(body) || place % 9 === 4);
     const tokens = String(Math.ceil(countChars(q) / 4));
     const stats: Record<string, string> = hit
       ? { "X-Translate-Time-Ms": "2", "X-Translate-Cache": "hit" }
@@ -332,8 +342,13 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
       return json(200, { charLimit: options.charLimit ?? 5000, keyRequired: false });
     }
     if (route === "GET /bridge/info" && !noPlan) return json(200, info(now));
+    if (route === "POST /translate_plan" && !split) return json(501, { error: "Not implemented" });
     if (route === "POST /translate" || (route === "POST /translate_plan" && !noPlan)) {
       const body: TranslateRequest = JSON.parse(req.body);
+      // The real server checks the fields before the key.
+      if (typeof body.q !== "string" || body.q.trim() === "") {
+        return json(400, { error: "Invalid request: missing q parameter" });
+      }
       const keyFits = options.key !== undefined && body.api_key === options.key;
       if (now.has("key403") && !keyFits) return json(403, { error: "Invalid API key" });
       return req.path === "/translate" ? translate(body, now) : plan(body);

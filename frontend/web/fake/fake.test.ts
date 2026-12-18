@@ -248,6 +248,45 @@ describe("the scenarios", () => {
     expect(await translated()).toBe("One.");
   });
 
+  // As the real server with the split off: it ignores `piece` and polishes each answer.
+  // MUTATION: splitOff keeps the plan and the field piece -> observed red
+  it("splitOff has info without plan and piece, 501 for the plan, and no pieces", async () => {
+    const fake = createFake("key403", { splitOff: true, key: "k" });
+    const info = await answer(fake.handle(get("/bridge/info")));
+    expect(info).toMatchObject({
+      status: 200,
+      json: {
+        features: { piece: false, plan: false },
+        keyRequired: true,
+        model: { id: "fake-model", maxModelLen: null },
+      },
+    });
+    // The real server answers 501 before it reads the body or the key.
+    expect(await answer(fake.handle(post("/translate_plan", { q: "One." })))).toMatchObject({
+      status: 501,
+      json: { error: "Not implemented" },
+    });
+    expect((await answer(fake.handle(post("/translate", { q: "One." })))).status).toBe(403);
+    const got = await answer(
+      fake.handle(post("/translate", { q: " One.\n", piece: true, api_key: "k" })),
+    );
+    expect(got).toMatchObject({ status: 200, json: { translatedText: "ONE." } });
+  });
+
+  // MUTATION: the fake answers a q of whitespace only with 200 -> observed red
+  it.each(["/translate", "/translate_plan"])(
+    "%s refuses a q of whitespace only before the key",
+    async (path) => {
+      const fake = createFake("key403");
+      for (const q of ["", " \r\n\t"]) {
+        expect(await answer(fake.handle(post(path, { q })))).toMatchObject({
+          status: 400,
+          json: { error: "Invalid request: missing q parameter" },
+        });
+      }
+    },
+  );
+
   // The real server polishes the answer to a whole text, so its outer whitespace goes.
   // MUTATION: the fake returns each answer with its outer whitespace -> observed red
   it("removes the outer whitespace of an answer to a request without piece", async () => {

@@ -1499,6 +1499,28 @@ describe("the key", () => {
     expect(get().history).toMatchObject([{ id: "id-1", translated: 1 }]);
   });
 
+  // A server with the split off has /bridge/info but no plan: the page takes the legacy way.
+  // MUTATION: capsFrom takes each server with /bridge/info for one with the plan -> observed red
+  it("a server with the split off and a key", async () => {
+    const { app, fake, get, pass, finish } = await ready("key403", { splitOff: true, key: "k" });
+    expect(get().caps).toMatchObject({ kind: "legacy", info: { keyRequired: true } });
+    const text = "One two three four five six.\n";
+    app.setText(text, "typed");
+    await app.translate();
+    await pass();
+    expect(get()).toMatchObject({ way: "legacy", run: { phase: "need-key" }, keyNeeded: true });
+    app.setKey("k", false);
+    await finish();
+    expect(get()).toMatchObject({ run: { phase: "done" }, keyNeeded: false });
+    expect(plansOf(fake)).toHaveLength(0);
+    expect(sentTo(fake)).toEqual([
+      { q: text, source: "auto", target: "ru", format: "text" },
+      { q: text, source: "auto", target: "ru", format: "text", api_key: "k" },
+    ]);
+    expect(app.result()).toBe(text.toUpperCase());
+    expect(app.summary()).toBe(null);
+  });
+
   // MUTATION: setKey asks only for the plan -> observed red
   it("a key after a 403 on the plan", async () => {
     const { app, fake, states, get, finish, pass } = await ready("key403", { key: "k" });
