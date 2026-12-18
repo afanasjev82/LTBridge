@@ -91,28 +91,54 @@ function Toast() {
 /** A drag that has a file in it. A text that the user drags goes to the text box as before. */
 const hasFile = (event: DragEvent) => event.dataTransfer?.types.includes("Files") ?? false;
 
-/** A file can drop anywhere on the page. The browser would open it in the place of the page. */
-function useDrop(page: Page): void {
+const ONLY_FIRST = "Only the first file was opened.";
+
+/**
+ * A file can drop anywhere on the page. The browser would open it in the place of the page. True
+ * while a file is over the page: each element that the drag enters gives one enter and one leave.
+ */
+function useDrop(page: Page): boolean {
+  const [inside, setInside] = useState(0);
   useEffect(() => {
+    const enter = (event: DragEvent) => {
+      if (hasFile(event)) setInside((n) => n + 1);
+    };
+    const leave = (event: DragEvent) => {
+      if (hasFile(event)) setInside((n) => Math.max(0, n - 1));
+    };
     const over = (event: DragEvent) => {
       if (!hasFile(event)) return;
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      // A drag that started before the page had its listeners gave no enter.
+      setInside((n) => Math.max(n, 1));
     };
-    const drop = (event: DragEvent) => {
+    const end = () => setInside(0);
+    const drop = async (event: DragEvent) => {
       if (!hasFile(event)) return;
       event.preventDefault();
-      // With more than one file, the first one opens.
-      const file = event.dataTransfer?.files[0];
-      if (file) void openFile(page, file);
+      setInside(0);
+      // With more than one file, the first one opens, and the page says so.
+      const files = event.dataTransfer?.files;
+      const file = files?.[0];
+      if (!file || !(await openFile(page, file)) || (files?.length ?? 0) < 2) return;
+      const { toast } = page.controller.store.get();
+      page.controller.say(toast === null ? ONLY_FIRST : `${toast} ${ONLY_FIRST}`);
     };
+    window.addEventListener("dragenter", enter);
+    window.addEventListener("dragleave", leave);
     window.addEventListener("dragover", over);
+    window.addEventListener("dragend", end);
     window.addEventListener("drop", drop);
     return () => {
+      window.removeEventListener("dragenter", enter);
+      window.removeEventListener("dragleave", leave);
       window.removeEventListener("dragover", over);
+      window.removeEventListener("dragend", end);
       window.removeEventListener("drop", drop);
     };
   }, [page]);
+  return inside > 0;
 }
 
 /**
@@ -144,7 +170,7 @@ export function App() {
   const page = usePage();
   const view = useApp((state) => state.view);
   useAskBeforeLeaving();
-  useDrop(page);
+  const dragging = useDrop(page);
   useReadOnReturn(page);
   // On a small screen the panel lies over the text, so it starts closed.
   const [panelOpen, setPanelOpen] = useState(isWide);
@@ -186,6 +212,11 @@ export function App() {
       </div>
       <Footer />
       <EncodingDialog />
+      {dragging && (
+        <div className="drop" aria-hidden="true">
+          <p>Drop the file to open it</p>
+        </div>
+      )}
     </div>
   );
 }

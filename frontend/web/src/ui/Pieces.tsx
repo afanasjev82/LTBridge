@@ -1,7 +1,8 @@
 // A long text piece by piece: the source, the numbered pier and the answer.
-import { type MouseEvent, memo } from "react";
+import { type MouseEvent, memo, useEffect, useRef, useState } from "react";
 import { isHalted } from "../app/controller";
 import type { Piece } from "../core/runner";
+import { OpenFile } from "./OpenFile";
 import { editText, type OnPick, type Place, tryPiece, useApp, usePage, usePieces } from "./page";
 import { cn } from "./parts/cn";
 import { labelOfPiece, NO_BETTER, reasonOf } from "./words";
@@ -118,12 +119,29 @@ export function Pieces({ onPick }: { onPick: OnPick }) {
   const target = useApp((state) => state.target);
   const selected = useApp((state) => state.selected);
   const halted = useApp((state) => isHalted(state.run));
+  const edit = useRef<HTMLButtonElement>(null);
+  const [said, setSaid] = useState("");
+  const count = pieces?.length ?? 0;
+
+  // The view came by itself (a paste of a long text, Ctrl+Enter): the text box went away with the
+  // focus. The focus goes to "Edit text", and the status says what is on the page now.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the view opens.
+  useEffect(() => {
+    if (document.activeElement !== document.body && document.activeElement !== null) return;
+    edit.current?.focus();
+    if (count > 0) setSaid(`The text is shown in ${count} pieces`);
+  }, []);
+
   return (
     <>
       <div className="tools">
-        <button type="button" className="btn out" onClick={() => editText(page)}>
+        <button ref={edit} type="button" className="btn out" onClick={() => editText(page)}>
           Edit text
         </button>
+        <OpenFile />
+        <p role="status" className="sr-only">
+          {said}
+        </p>
       </div>
       {pieces === null ? (
         <p className="short text-soft">The pieces of the text appear here.</p>

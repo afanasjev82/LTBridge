@@ -43,18 +43,22 @@ function toTextBox(act: () => void): void {
 export const editText = ({ controller }: Page) => toTextBox(controller.editText);
 
 /** The text box gets the text of a file that opened, and the focus when nothing else has it. */
-async function showFile({ draft }: Page, opened: Promise<boolean>): Promise<void> {
-  if (!(await opened)) return;
+/** True = the file is open. */
+async function showFile({ draft }: Page, opened: Promise<boolean>): Promise<boolean> {
+  if (!(await opened)) return false;
   draft.show();
   const box = document.querySelector("textarea");
-  if (box && document.activeElement === document.body) {
+  // The focus goes to the text, unless the user has moved it to another place in the meantime.
+  const from = document.activeElement;
+  if (box && (from === document.body || from?.closest("[data-open-file]"))) {
     box.setSelectionRange(0, 0);
     box.focus();
   }
+  return true;
 }
 
-/** Opens a file that the user chose or dropped. */
-export function openFile(page: Page, file: File): Promise<void> {
+/** Opens a file that the user chose or dropped. True = the file is open. */
+export function openFile(page: Page, file: File): Promise<boolean> {
   const { controller, draft } = page;
   draft.flush();
   const read = async () => new Uint8Array(await file.arrayBuffer());
@@ -62,7 +66,7 @@ export function openFile(page: Page, file: File): Promise<void> {
   return showFile(page, controller.openFile(file.name, file.size, read, draft.flush));
 }
 
-export function chooseEncoding(page: Page, encoding: string): Promise<void> {
+export function chooseEncoding(page: Page, encoding: string): Promise<boolean> {
   const { controller, draft } = page;
   draft.flush();
   return showFile(page, controller.chooseEncoding(encoding, draft.flush));

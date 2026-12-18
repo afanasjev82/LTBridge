@@ -634,7 +634,7 @@ test("a stopped run has no Retry, Continue is the next step", async ({ page, fak
   await openPanel(page);
   await run(page);
   server.release(10);
-  await expect(answerOf(page, 7)).toContainText("Not translated");
+  await expect(answerOf(page, 7)).toContainText("Possibly not translated");
   // While the run goes on, the card of a good piece has "Translate again".
   await tileOf(page, 1).click();
   await expect(cardOf(page)).toContainText("Piece 1 of");

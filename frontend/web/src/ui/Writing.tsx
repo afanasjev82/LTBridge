@@ -1,19 +1,16 @@
 import { useEffect, useRef } from "react";
 import { LONG_SAMPLE, SAMPLE_SOURCE, SHORT_SAMPLE, sampleTarget } from "../app/samples";
 import { useStore } from "../app/store";
-import { KNOWN_TYPES } from "../core/files";
 import { counts } from "../core/runner";
+import { OpenFile } from "./OpenFile";
 import { Skeleton } from "./Pieces";
-import { openFile, useApp, usePage } from "./page";
-import { Icon } from "./parts/icons";
+import { useApp, usePage } from "./page";
 
 const PASTES = ["insertFromPaste", "insertFromDrop"];
 
 function Source() {
-  const page = usePage();
-  const { controller, draft } = page;
+  const { controller, draft } = usePage();
   const box = useRef<HTMLTextAreaElement>(null);
-  const picker = useRef<HTMLInputElement>(null);
   const waiting = useStore(draft.store, (state) => state.waiting);
   const chars = useApp((state) => state.chars);
 
@@ -43,32 +40,19 @@ function Source() {
           else draft.typed();
         }}
       />
-      {(waiting ?? chars) === 0 && (
-        <div className="flex flex-wrap gap-2 px-[22px] pb-[22px]">
-          <button type="button" className="btn out" onClick={() => trySample(SHORT_SAMPLE)}>
-            Try a short text
-          </button>
-          <button type="button" className="btn out" onClick={() => trySample(LONG_SAMPLE)}>
-            Try a long text
-          </button>
-          <button type="button" className="btn out" onClick={() => picker.current?.click()}>
-            <Icon name="file" />
-            Open a file
-          </button>
-          <input
-            ref={picker}
-            type="file"
-            accept={KNOWN_TYPES.join(",")}
-            hidden
-            onChange={({ currentTarget }) => {
-              const file = currentTarget.files?.[0];
-              // The same file can then be chosen again.
-              currentTarget.value = "";
-              if (file) void openFile(page, file);
-            }}
-          />
-        </div>
-      )}
+      <div className="flex flex-wrap gap-2 px-[22px] pb-[22px]">
+        {(waiting ?? chars) === 0 && (
+          <>
+            <button type="button" className="btn out" onClick={() => trySample(SHORT_SAMPLE)}>
+              Try a short text
+            </button>
+            <button type="button" className="btn out" onClick={() => trySample(LONG_SAMPLE)}>
+              Try a long text
+            </button>
+          </>
+        )}
+        <OpenFile />
+      </div>
     </section>
   );
 }

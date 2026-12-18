@@ -65,6 +65,29 @@ async function record(page: Page) {
   };
 }
 
+// MUTATION: the piece view does not move the focus when it takes the place of the text box -> observed red
+test("the focus goes to Edit text when the pieces take the place of the text box", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  await boxOf(page).focus();
+  await paste(page, TEXT);
+  await expect(page.locator("[data-row]")).toHaveCount(24);
+  await expect(buttonOf(page, "Edit text")).toBeFocused();
+  await expect(
+    page.getByRole("status").filter({ hasText: "The text is shown in 24 pieces" }),
+  ).toHaveCount(1);
+
+  // A click on a plate moves the focus on purpose: the piece view does not take it.
+  await buttonOf(page, "Edit text").click();
+  await expect(boxOf(page)).toBeFocused();
+  await plateOf(page, 7).click();
+  await expect(page.locator("[data-row]")).toHaveCount(24);
+  await expect(buttonOf(page, "Edit text")).not.toBeFocused();
+});
+
 test("planned", async ({ page, fake }) => {
   await fake("normal");
   await open(page);
@@ -510,8 +533,8 @@ test("a plan in the mode bytes", async ({ page, fake }) => {
   await expect(goOf(page)).toHaveText(/^Translate \d+ pieces$/);
   const pieces = Number((await goOf(page).textContent())?.match(/\d+/)?.[0]);
   expect(pieces).toBeGreaterThan(120);
-  // Above 120 pieces a plate stands for more than one piece.
-  const plates = Math.ceil(pieces / Math.ceil(pieces / 120));
+  // Above 120 pieces a plate stands for more than one piece. A narrow deck has more in one.
+  const plates = Math.ceil(pieces / (await groupSizeOf(page, pieces)));
   await expect(platesIn(page, "wait")).toHaveCount(plates);
   await expect(page.locator("[data-row]")).toHaveCount(pieces);
   await goOf(page).click();

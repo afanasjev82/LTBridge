@@ -14,6 +14,7 @@ import {
   openPanel,
   PIECES,
   panelOf,
+  paste,
   platesIn,
   run,
   savesOf,
@@ -46,7 +47,7 @@ const plansOf = (fake: Fake) =>
 const in1251 = (text: string) =>
   Buffer.from(Array.from(text, (char) => char.charCodeAt(0)).map((c) => (c < 128 ? c : c - 848)));
 
-/** Chooses a file with the button of the empty page. */
+/** Chooses a file with the button "Open a file". */
 async function choose(page: Page, name: string, content: string | Buffer) {
   const chooser = page.waitForEvent("filechooser");
   await buttonOf(page, "Open a file").click();
@@ -55,21 +56,41 @@ async function choose(page: Page, name: string, content: string | Buffer) {
 }
 
 /** Drops a file on a part of the page. The browser must not open it by itself. */
-async function drop(page: Page, name: string, content: string | Buffer, on = "header") {
+async function drop(
+  page: Page,
+  name: string,
+  content: string | Buffer,
+  on = "header",
+  more: string[] = [],
+) {
   const taken = await page.evaluate(
-    ({ name, base64, on }) => {
+    ({ name, base64, on, more }) => {
       const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
       const dataTransfer = new DataTransfer();
       dataTransfer.items.add(new File([bytes], name));
+      for (const other of more) dataTransfer.items.add(new File(["Another file."], other));
       return ["dragover", "drop"].map((type) => {
         const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer });
         document.querySelector(on)?.dispatchEvent(event);
         return event.defaultPrevented;
       });
     },
-    { name, base64: Buffer.from(content).toString("base64"), on },
+    { name, base64: Buffer.from(content).toString("base64"), on, more },
   );
   expect(taken).toEqual([true, true]);
+}
+
+/** Sends one drag event with a file to a part of the page. */
+async function drag(page: Page, type: "dragenter" | "dragover" | "dragleave", on = "header") {
+  await page.evaluate(
+    ({ type, on }) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File(["A file."], "log.txt"));
+      const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer });
+      document.querySelector(on)?.dispatchEvent(event);
+    },
+    { type, on },
+  );
 }
 
 /** Translates the pieces of the file that is open. */
@@ -496,6 +517,58 @@ test("the focus goes to the text of the file", async ({ page, fake }) => {
   await buttonOf(page, "Use this encoding").press("Enter");
   await expect(boxOf(page)).toHaveValue(CYRILLIC);
   await expect(boxOf(page)).toBeFocused();
+});
+
+// MUTATION: "Open a file" shows only on the empty page -> observed red
+// MUTATION: no OpenFile in the tools row of the piece view -> observed red
+test("Open a file is there with a text and in the piece view", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await boxOf(page).fill("Please close the gate.");
+  await expect(buttonOf(page, "Open a file")).toBeVisible();
+  await expect(buttonOf(page, "Try a short text")).toHaveCount(0);
+  await paste(page, TEXT);
+  await expect(page.locator("[data-row]")).toHaveCount(24);
+  await expect(buttonOf(page, "Open a file")).toBeVisible();
+  await choose(page, "log.txt", "The text of the file.");
+  await expect(cardOf(page)).toContainText("log.txt");
+  await expect(boxOf(page)).toHaveValue("The text of the file.");
+  await expect(toastOf(page)).toHaveText(KEPT);
+});
+
+// MUTATION: dragleave, dragend and drop do not lower the count of the drag -> observed red
+test("a file over the page shows where it goes", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  const sign = page.getByText("Drop the file to open it");
+  await expect(sign).toHaveCount(0);
+  await drag(page, "dragenter");
+  await drag(page, "dragover");
+  await expect(sign).toBeVisible();
+  // From the header to the text box: one enter, then one leave.
+  await drag(page, "dragenter", "textarea");
+  await drag(page, "dragleave");
+  await expect(sign).toBeVisible();
+  await drag(page, "dragleave", "textarea");
+  await expect(sign).toHaveCount(0);
+  await drag(page, "dragenter");
+  await expect(sign).toBeVisible();
+  await drop(page, "log.txt", "The text of the file.");
+  await expect(sign).toHaveCount(0);
+  await expect(boxOf(page)).toHaveValue("The text of the file.");
+});
+
+// MUTATION: no word when more than one file was dropped -> observed red
+test("of more than one dropped file the first opens, and the page says so", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  await drop(page, "first.txt", "The text of the first file.", "header", ["second.txt"]);
+  await expect(cardOf(page)).toContainText("first.txt");
+  await expect(boxOf(page)).toHaveValue("The text of the first file.");
+  await expect(toastOf(page)).toContainText("Only the first file was opened.");
 });
 
 // MUTATION: each drop is taken, also one without a file -> observed red
