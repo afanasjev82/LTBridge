@@ -5,6 +5,7 @@ import type { Piece } from "../core/runner";
 import { OpenFile } from "./OpenFile";
 import { editText, type OnPick, type Place, tryPiece, useApp, usePage, usePieces } from "./page";
 import { cn } from "./parts/cn";
+import { TextTools } from "./TextTools";
 import { labelOfPiece, NO_BETTER, reasonOf } from "./words";
 
 /** Three lines in the place of a text that is not here yet. */
@@ -139,6 +140,7 @@ export function Pieces({ onPick }: { onPick: OnPick }) {
           Edit text
         </button>
         <OpenFile />
+        <TextTools />
         <p role="status" className="sr-only">
           {said}
         </p>

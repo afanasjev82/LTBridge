@@ -64,6 +64,15 @@ export function createDraft(controller: TextOwner) {
     /** Gives a waiting text to the controller. Call it before an action that needs the text. */
     flush,
 
+    /**
+     * The whole text of now. A waiting text is given first. Then it is the text of the controller,
+     * not of the box: the controller keeps the line ends of a file, the box has only "\n".
+     */
+    text(): string {
+      flush();
+      return controller.text();
+    },
+
     /** For an action that puts another text in the place of this one. A waiting text is dropped. */
     replace(act: () => void): void {
       settle();

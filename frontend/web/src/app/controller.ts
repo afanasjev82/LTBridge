@@ -123,6 +123,8 @@ export type AppState = {
   /** The store has the text and all pieces of now, so the page can close with no loss. */
   saved: boolean;
   history: HistoryEntry[];
+  /** "Undo clear" can put back the text of the last clear, see `clearText`. */
+  canUndoClear: boolean;
   /** The browser refused to read the list. */
   historyFailed: boolean;
   historyAvailable: boolean;
@@ -131,6 +133,15 @@ export type AppState = {
 
 /** What the button "Undo" puts back: the text and the state of a result that a change dropped. */
 type Dropped = { text: string; state: Partial<AppState> & { run: RunState } };
+
+/** What "Undo clear" puts back. `stop` ends the timer of the offer. */
+type Cleared = Pick<AppState, "source" | "target" | "format" | "file"> & {
+  text: string;
+  stop: AbortController;
+};
+
+/** How long "Undo clear" is offered after a clear. */
+export const UNDO_CLEAR_MS = 30_000;
 
 /** A short confirmation, or a message that stays until the user closes it. */
 export type Tone = "short" | "lasting";
@@ -382,6 +393,13 @@ export function createController(deps: Deps): {
   resultName(): string;
   /** Says how many pieces are not translated. Null only for a complete translation or no run. */
   summary(): string | null;
+  /**
+   * Empties the text as a new text does: a file closes, and a result is dropped as by each change.
+   * Not while a run is active. For `UNDO_CLEAR_MS`, until the text changes, `undoClear` can put
+   * back the text, the languages, the format and the file.
+   */
+  clearText(): void;
+  undoClear(): void;
   /** Shows a toast. See `Tone`. */
   say(text: string, tone?: Tone): void;
   /** Closes the toast. With an id only that toast, so the timer of an older one closes nothing. */
@@ -418,6 +436,7 @@ export function createController(deps: Deps): {
     canUndo: false,
     keySaved: key !== null,
     history: [],
+    canUndoClear: false,
     historyFailed: false,
     historyAvailable: history.available,
     keep: history.keep(),
@@ -451,6 +470,8 @@ export function createController(deps: Deps): {
   let lastDrop: Dropped | null = null;
   /** The result that the button "Undo" puts back. There is one level only. */
   let undoable: Dropped | null = null;
+  /** The text of the last clear, while "Undo clear" is offered. */
+  let cleared: Cleared | null = null;
   /** The entries that the browser refused. The page says it one time for each. */
   const refused = new Set<string>();
   /** The last save of each entry, while it runs and after it did not keep the text. */
@@ -482,6 +503,14 @@ export function createController(deps: Deps): {
   }
 
   const say = (text: string, tone?: Tone) => store.set(toastOf(text, tone));
+
+  /** Each other text ends the offer of "Undo clear": then it would delete a text. */
+  function endUndoClear(): void {
+    if (cleared === null) return;
+    cleared.stop.abort();
+    cleared = null;
+    store.set({ canUndoClear: false });
+  }
 
   /** The page asks for the key. With a key the server has refused that key. */
   const askKey = () => ({ keyNeeded: true, keyRefused: key !== null });
@@ -749,6 +778,7 @@ export function createController(deps: Deps): {
     tell = true,
   ): void {
     leave();
+    if (newText !== text) endUndoClear();
     const dropped = tell ? droppedNow() : null;
     const old = store.get();
     // Without the key the page cannot start, so the question stays.
@@ -1098,6 +1128,7 @@ export function createController(deps: Deps): {
     typing() {
       // A plan that comes now must not take the text box away.
       opensPieces = false;
+      endUndoClear();
     },
     resume: goOn,
     retry: (i) => onPiece(() => runner.retry([i])),
@@ -1173,6 +1204,7 @@ export function createController(deps: Deps): {
 
       leave();
       opensPieces = false;
+      endUndoClear();
       text = input.text;
       planner.clear();
       const oneRequest = input.checkUnchanged === "any" ? "legacy" : "whole";
@@ -1276,6 +1308,7 @@ export function createController(deps: Deps): {
       leave();
       const dropped = droppedNow();
       lastFile = null;
+      endUndoClear();
       text = back.text;
       const { run, ...state } = back.state;
       memory.write(LANGS, JSON.stringify({ source: state.source, target: state.target }));
@@ -1288,6 +1321,35 @@ export function createController(deps: Deps): {
       // A run that was stopped by the change comes back as stopped.
       runner.load({ input: run.input, pieces: run.pieces, activeMs: run.activeMs });
       if (dropped) tellDrop(dropped);
+    },
+
+    clearText() {
+      const { run, source, target, format, file } = store.get();
+      if (run?.phase === "running" || text === "") return;
+      const kept = { text, source, target, format, file };
+      lastFile = null; // A file that is read now is older than this click.
+      change({ file: null, view: "writing", ask: forgetAsked() }, "now", "");
+      const mine = { ...kept, stop: new AbortController() };
+      cleared = mine;
+      store.set({ canUndoClear: true });
+      void timers.sleep(UNDO_CLEAR_MS, mine.stop.signal).then(() => {
+        if (cleared === mine) endUndoClear();
+      });
+    },
+
+    undoClear() {
+      const back = cleared;
+      if (back === null) return;
+      endUndoClear();
+      const { source, target, format, file } = back;
+      memory.write(LANGS, JSON.stringify({ source, target }));
+      lastFile = null;
+      opensPieces = false;
+      change(
+        { source, target, format, file, view: "writing", ask: forgetAsked() },
+        "now",
+        back.text,
+      );
     },
 
     dismissToast(id) {

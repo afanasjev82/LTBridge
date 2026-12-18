@@ -231,6 +231,24 @@ export async function copy(page: Page): Promise<void> {
   else page.controller.say("The browser did not permit the copy.");
 }
 
+/** Copies the whole source text, with the line ends of its file. See `draft.text`. */
+export async function copyText({ controller, draft }: Page): Promise<void> {
+  const text = draft.text();
+  if (text === "") return;
+  if (await toClipboard(text)) controller.say("Text copied", "short");
+  else controller.say("The browser did not permit the copy.");
+}
+
+/** The button goes away, and "Undo clear" comes in its place: it gets the focus. */
+export function clearText({ controller, draft }: Page): void {
+  draft.flush();
+  flushSync(() => draft.replace(controller.clearText));
+  document.querySelector<HTMLElement>("[data-undo-clear]")?.focus();
+}
+
+export const undoClear = ({ controller, draft }: Page) =>
+  toTextBox(() => draft.replace(controller.undoClear));
+
 export function download(page: Page): void {
   if (!hasResult(page)) return;
   const { controller } = page;

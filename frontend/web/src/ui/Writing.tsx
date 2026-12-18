@@ -5,6 +5,7 @@ import { counts } from "../core/runner";
 import { OpenFile } from "./OpenFile";
 import { Skeleton } from "./Pieces";
 import { useApp, usePage } from "./page";
+import { TextTools } from "./TextTools";
 
 const PASTES = ["insertFromPaste", "insertFromDrop"];
 
@@ -52,6 +53,7 @@ function Source() {
           </>
         )}
         <OpenFile />
+        <TextTools />
       </div>
     </section>
   );
