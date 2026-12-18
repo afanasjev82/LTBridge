@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Plan, TranslateRequest } from "../src/core/types";
+import type { Format, Plan, TranslateRequest } from "../src/core/types";
 import { createFake, type FakeResponse, fakePlan, fakeTranslate } from "./fake";
 import { fakeFetch } from "./fetch";
 
@@ -87,6 +87,53 @@ describe("fakePlan", () => {
 
   it("copies a text of whitespace only", () => {
     expect(fakePlan(" \n\n ", 400, 131072).pieces).toEqual([{ o: 0, n: 4, t: false }]);
+  });
+
+  // As the real server: it copies `<!doctype html>\n<html lang="en">` and `\n</body></html>\n`.
+  const PAGE = [
+    "<!doctype html>",
+    '<html lang="en">',
+    "<body>",
+    "<p>One two three.</p>",
+    "",
+    "<ul>",
+    "  <li>Four five six.</li>",
+    "</ul>",
+    "</body>",
+    "</html>",
+    "",
+  ].join("\n");
+
+  // MUTATION: copyMarkup is not called -> observed red
+  it("with markup, copies each line of tags only and sends the rest", () => {
+    const plan = fakePlan(PAGE, 100, 131072, true);
+    expect(slices(PAGE, plan)).toEqual(["<p>One two three.</p>", "<li>Four five six.</li>"]);
+    const copies = plan.pieces.filter((piece) => !piece.t);
+    expect(copies.map((piece) => PAGE.slice(piece.o, piece.o + piece.n))).toEqual([
+      '<!doctype html>\n<html lang="en">\n<body>\n',
+      "\n\n<ul>\n  ",
+      "\n</ul>\n</body>\n</html>\n",
+    ]);
+    let end = 0;
+    for (const piece of plan.pieces) {
+      expect(piece.o).toBe(end);
+      end += piece.n;
+    }
+    expect(end).toBe(PAGE.length);
+    // Without markup only whitespace is copied.
+    expect(slices(PAGE, fakePlan(PAGE, 100, 131072))[0]).toContain("<!doctype html>");
+  });
+
+  // MUTATION: copyMarkup also for a text that goes whole -> observed red
+  it("with markup, a text that goes whole is one sent piece", () => {
+    expect(slices(PAGE, fakePlan(PAGE, 400, 131072, true))).toEqual([PAGE.trim()]);
+  });
+
+  // MUTATION: copyMarkup is not called -> observed red
+  it("with markup, a sent part above the request limit is marked", () => {
+    const q = `<body>\n<p>${"w".repeat(50)}</p>\n<p>Short.</p>\n</body>`;
+    const sent = fakePlan(q, 10, 40, true).pieces.filter((piece) => piece.t);
+    expect(sent.map((piece) => piece.x)).toEqual([true, undefined]);
   });
 });
 
@@ -213,6 +260,45 @@ describe("the scenarios", () => {
     await planned(fake);
     for (let i = 0; i < 3; i++) expect((await send(fake, pieces[6] ?? "")).status).toBe(429);
     expect((await send(fake, pieces[6] ?? "")).json.fallback).toBe("incomplete");
+  });
+
+  // MUTATION: markupCopies also for format text -> observed red
+  it("markupCopies copies the lines of tags only in format html", async () => {
+    const fake = createFake("normal", { markupCopies: true, pieceChars: 30 });
+    const q = "<body>\n<p>One two three.</p>\n\n<p>Four five six.</p>\n</body>";
+    const plan = async (format: Format) =>
+      (await answer(fake.handle(post("/translate_plan", { q, format })))).json as Plan;
+    expect(slices(q, await plan("html"))).toEqual([
+      "<p>One two three.</p>",
+      "<p>Four five six.</p>",
+    ]);
+    expect(slices(q, await plan("text"))).toEqual([
+      "<body>\n<p>One two three.</p>",
+      "<p>Four five six.</p>\n</body>",
+    ]);
+  });
+
+  // MUTATION: bytesMode keeps the mode tokens -> observed red
+  it("bytesMode gives the mode bytes and pieces of about 200 characters", async () => {
+    const fake = createFake("normal", { bytesMode: true });
+    const q = paragraphs(12).replaceAll("\n\n", " ");
+    const { json } = await answer(fake.handle(post("/translate_plan", { q })));
+    expect(json).toMatchObject({ mode: "bytes", pieceChars: 200 });
+    const sent = slices(q, json);
+    expect(sent.length).toBeGreaterThan(3);
+    for (const piece of sent) expect(piece.length).toBeLessThanOrEqual(200);
+    const normal = createFake("normal");
+    expect((await answer(normal.handle(post("/translate_plan", { q })))).json.mode).toBe("tokens");
+  });
+
+  // MUTATION: down503 says "Service unavailable" again -> observed red
+  it("down503 answers with the text of the real server", async () => {
+    const fake = createFake("down503");
+    for (const request of [get("/bridge/info"), post("/translate", { q: "One." })]) {
+      const { status, json } = await answer(fake.handle(request));
+      expect(status).toBe(503);
+      expect(json.error).toMatch(/^LLM API unreachable: /);
+    }
   });
 
   it("obeys the options of the plan", async () => {

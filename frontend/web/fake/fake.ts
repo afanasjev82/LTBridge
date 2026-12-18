@@ -60,7 +60,22 @@ export type FakeOptions = {
   noCache?: boolean;
   /** The piece at this place of the last plan gets a 400 with an error text. */
   refusePiece?: number;
+  /**
+   * In format html a line of tags only (`<body>`, `</ul>`) is copied, not sent, as the real
+   * server copies a run of pure markup. Without it the fake copies only whitespace.
+   */
+  markupCopies?: boolean;
+  /**
+   * The plan has the mode `bytes` and pieces of about 200 characters, as the first plan of the
+   * real server after an engine failure: it counts no tokens then.
+   */
+  bytesMode?: boolean;
 };
+
+/** The piece size of the real server in the mode `bytes`: its smallest piece size. */
+export const BYTES_PIECE_CHARS = 200;
+/** The text of a 503 of the real server when its engine does not answer starts so. */
+export const UNREACHABLE = "LLM API unreachable:";
 
 const MODEL = "fake-model";
 const DETECTED: Detected = { confidence: 99, language: "en" };
@@ -77,8 +92,64 @@ export function fakeTranslate(q: string): string {
   return q.replace(/(<[^<>]*>)|[^<]+|</g, (part, tag) => (tag ? part : part.toUpperCase()));
 }
 
-/** Cuts a text that is too long at its blank lines, then at spaces. All whitespace there is copied. */
-export function fakePlan(q: string, pieceChars: number, requestBytes: number): Plan {
+/** A line of tags only, with no text outside the tags. */
+const MARKUP_LINE = /^[ \t\r]*(?:<[^<>]*>[ \t\r]*)+$/;
+
+/**
+ * The pieces again, with each line of tags only in a sent piece copied. The parts of a sent piece
+ * between such lines are sent, each without its outer whitespace. Neighbouring copies become one.
+ */
+function copyMarkup(q: string, plan: PlanPiece[], requestBytes: number): PlanPiece[] {
+  const out: PlanPiece[] = [];
+  const add = (o: number, n: number, t: boolean) => {
+    if (n <= 0) return;
+    const last = out.at(-1);
+    if (!t && last && !last.t) {
+      last.n += n;
+      return;
+    }
+    const piece: PlanPiece = { o, n, t };
+    if (t && utf8Bytes(q.slice(o, o + n)) > requestBytes) piece.x = true;
+    out.push(piece);
+  };
+  const send = (from: number, to: number) => {
+    const text = q.slice(from, to);
+    const lead = text.length - text.trimStart().length;
+    const core = text.trim().length;
+    add(from, lead, false);
+    add(from + lead, core, true);
+    add(from + lead + core, text.length - lead - core, false);
+  };
+
+  for (const piece of plan) {
+    if (!piece.t) {
+      add(piece.o, piece.n, false);
+      continue;
+    }
+    const end = piece.o + piece.n;
+    let from = piece.o; // The start of the part that is not sent yet.
+    for (const line of q.slice(piece.o, end).matchAll(/[^\n]+\n?|\n/g)) {
+      const start = piece.o + line.index;
+      if (!MARKUP_LINE.test(line[0].replace(/\n$/, ""))) continue;
+      send(from, start);
+      add(start, line[0].length, false);
+      from = start + line[0].length;
+    }
+    send(from, end);
+  }
+  return out;
+}
+
+/**
+ * Cuts a text that is too long at its blank lines, then at spaces. All whitespace there is copied.
+ * With `markup` (format html and the option `markupCopies`) each line of tags only is copied too.
+ */
+export function fakePlan(
+  q: string,
+  pieceChars: number,
+  requestBytes: number,
+  markup = false,
+): Plan {
   const pieces: PlanPiece[] = [];
   const chars = countChars(q);
   const whole = countChars(q.trim()) <= pieceChars;
@@ -121,7 +192,8 @@ export function fakePlan(q: string, pieceChars: number, requestBytes: number): P
     mode: "tokens",
     offsetUnit: "utf16",
     pieceChars: whole ? chars : pieceChars,
-    pieces,
+    // A text that goes whole is one sent piece, also in format html.
+    pieces: markup && !whole ? copyMarkup(q, pieces, requestBytes) : pieces,
     requestBytes,
   };
 }
@@ -183,7 +255,10 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
   function plan(body: TranslateRequest): FakeResponse {
     const status = options.planStatus ?? 200;
     if (status !== 200) return json(status, { error: `The fake answers ${status}` });
-    const made = fakePlan(body.q, pieceChars, requestBytes);
+    const size = options.bytesMode ? BYTES_PIECE_CHARS : pieceChars;
+    const markup = options.markupCopies === true && body.format === "html";
+    const made = fakePlan(body.q, size, requestBytes, markup);
+    if (options.bytesMode) made.mode = "bytes";
     sent = made.pieces
       .filter((piece) => piece.t)
       .map((piece) => ({ text: body.q.slice(piece.o, piece.o + piece.n), answered: false }));
@@ -241,7 +316,9 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
   }
 
   function answer(req: FakeRequest, now: Set<Scenario>, count: number): FakeResponse {
-    if (now.has("down503")) return json(503, { error: "Service unavailable" });
+    if (now.has("down503")) {
+      return json(503, { error: `${UNREACHABLE} the fake engine does not answer` });
+    }
     if (now.has("busy429") && count <= 3) {
       return json(429, { error: "Too many requests" }, { "Retry-After": "1" });
     }

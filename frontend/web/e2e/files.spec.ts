@@ -118,6 +118,37 @@ for (const ext of ["html", "htm"]) {
   });
 }
 
+/** An html page: the real server copies its lines of tags only, not only whitespace. */
+const PAGE = [
+  "<!doctype html>",
+  '<html lang="en">',
+  "<body>",
+  PIECES.map((piece, i) => (i % 5 ? `<p>${piece}</p>` : `<h2 class="n${i}">${piece}</h2>`)).join(
+    "\n\n",
+  ),
+  "</body>",
+  "</html>",
+  "",
+].join("\n");
+
+// MUTATION: the join keeps only the whitespace of a copied piece -> observed red
+test("an html file whose plan copies markup", async ({ page, fake }) => {
+  const server = await fake("normal", { markupCopies: true });
+  await open(page);
+  await choose(page, "manual.html", PAGE);
+  await runFile(page);
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  // The lines of tags only were copied, not sent.
+  const sent = server.log
+    .filter(({ path }) => path === "/translate")
+    .map(({ body }) => JSON.parse(body).q as string);
+  expect(sent).toHaveLength(24);
+  expect(sent.filter((q) => /<!doctype|<\/?body>|<\/?html/.test(q))).toEqual([]);
+  const { name, bytes } = await save(page);
+  expect(name).toBe("manual.ru.html");
+  expect(bytes.toString("utf8")).toBe(PAGE.replace(/[^<>]+(?=<)/g, (t) => t.toUpperCase()));
+});
+
 // MUTATION: the text of the file gets the line ends of the text box -> observed red
 test("crlf is kept", async ({ page, fake }) => {
   await fake("normal", { echo: true });

@@ -493,6 +493,33 @@ test("copy and download repeat the number", async ({ page, context, fake }) => {
   expect(await readFile(await download.path(), "utf8")).toBe(result);
 });
 
+// The real server gives such a plan after an engine failure: it counts no tokens then, so the
+// pieces have about 200 characters and a plate can stand for more than one piece.
+// MUTATION: the page refuses a plan in the mode `bytes` -> observed red
+test("a plan in the mode bytes", async ({ page, fake }) => {
+  const server = await fake("normal", { bytesMode: true });
+  await open(page);
+  const text = longText(90);
+  await paste(page, text);
+  await expect(goOf(page)).toHaveText(/^Translate \d+ pieces$/);
+  const pieces = Number((await goOf(page).textContent())?.match(/\d+/)?.[0]);
+  expect(pieces).toBeGreaterThan(120);
+  // Above 120 pieces a plate stands for more than one piece.
+  const plates = Math.ceil(pieces / Math.ceil(pieces / 120));
+  await expect(platesIn(page, "wait")).toHaveCount(plates);
+  await expect(page.locator("[data-row]")).toHaveCount(pieces);
+  await goOf(page).click();
+  await expect(goOf(page)).toHaveText("New translation", { timeout: 20_000 });
+  await expect(platesIn(page, "ok")).toHaveCount(plates);
+  await expect(bannerOf(page)).toHaveCount(0);
+  expect(server.log.filter(({ path }) => path === "/translate")).toHaveLength(pieces);
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByTestId("download").click(),
+  ]);
+  expect(await readFile(await download.path(), "utf8")).toBe(text.toUpperCase());
+});
+
 test("kept attribute texts are said", async ({ page, fake }) => {
   const server = await fake("normal", { keptAttributeTexts: 12, keptScriptTexts: 2, hold: true });
   await open(page);
