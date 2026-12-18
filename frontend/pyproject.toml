@@ -14,3 +14,7 @@ packages = ["src/ltbridge_frontend"]
 
 [tool.hatch.build.targets.wheel.sources]
 "src/ltbridge_frontend/static" = "ltbridge_frontend/static"
+
+# The source package holds no local build or test output of the web page.
+[tool.hatch.build.targets.sdist]
+exclude = ["web/.e2e-dist", "web/test-results", "web/playwright-report", "web/node_modules"]
