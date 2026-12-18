@@ -10,9 +10,11 @@ const HTTP1_PARALLEL = 5; // A browser opens only 6 connections to one server.
 /** `short`, `whole` and `legacy` are one request with the whole text. */
 export type Way = "short" | "whole" | "pieces" | "legacy";
 
+/** A negative `charLimit` is no limit. */
 export function capsFrom(info: BridgeInfo | null, charLimit: number | null): ServerCaps {
   if (info?.features.plan && info.features.piece) return { kind: "bridge", info };
-  return { kind: "legacy", charLimit: charLimit ?? LEGACY_CHAR_LIMIT, info };
+  const limit = charLimit === null ? LEGACY_CHAR_LIMIT : charLimit;
+  return { kind: "legacy", charLimit: limit < 0 ? Number.POSITIVE_INFINITY : limit, info };
 }
 
 /** True when the pieces cover the text exactly. `textLength` is in UTF-16 units. */

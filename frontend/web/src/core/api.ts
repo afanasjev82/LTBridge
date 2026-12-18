@@ -117,7 +117,9 @@ const isInfo = (v: unknown): v is BridgeInfo =>
   (v.model.maxModelLen === null || isCount(v.model.maxModelLen)) &&
   isString(v.version);
 
-const isSettings = (v: unknown): v is { charLimit: number } => isObject(v) && isCount(v.charLimit);
+/** A negative `charLimit` is "no limit" (LibreTranslate sends -1). */
+const isSettings = (v: unknown): v is { charLimit: number } =>
+  isObject(v) && Number.isSafeInteger(v.charLimit);
 
 const isLanguage = (v: unknown): v is Language =>
   isObject(v) &&

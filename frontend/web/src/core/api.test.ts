@@ -273,6 +273,15 @@ describe("a 200 that the page cannot read", () => {
     }
   });
 
+  // LibreTranslate says "no limit" with a charLimit of -1.
+  // MUTATION: a negative charLimit is refused -> observed red
+  it("a negative charLimit is read", async () => {
+    const value = { ok: true, value: { charLimit: -1 } };
+    expect(await fixed(200, '{"charLimit":-1}').settings()).toEqual(value);
+    expect(await fixed(200, '{"charLimit":1.5}').settings()).toEqual(refused);
+    expect(await fixed(200, '{"charLimit":"-1"}').settings()).toEqual(refused);
+  });
+
   it("settings and languages of another shape are refused", async () => {
     expect(await fixed(200, "{}").settings()).toEqual(refused);
     expect(await fixed(200, "{}").languages()).toEqual(refused);

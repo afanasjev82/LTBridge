@@ -54,6 +54,13 @@ describe("capsFrom", () => {
     }
   });
 
+  // MUTATION: a negative charLimit is used as a limit -> observed red
+  it("a negative charLimit is no limit", () => {
+    const caps = capsFrom(null, -1);
+    expect(caps).toEqual({ kind: "legacy", charLimit: Number.POSITIVE_INFINITY, info: null });
+    expect(sizeRefusal(50_000_000, caps)).toBeNull();
+  });
+
   it("is legacy with 5000 when the server says nothing", () => {
     expect(capsFrom(null, null)).toEqual({ kind: "legacy", charLimit: 5000, info: null });
     expect(capsFrom(null, 0)).toEqual({ kind: "legacy", charLimit: 0, info: null });
