@@ -49,11 +49,13 @@ class FakeGh:
         directory: Path,
         existing: list[dict[str, Any]] | None = None,
         assets: list[dict[str, Any]] | None = None,
+        edit_publishes: bool = True,
     ) -> None:
         self.calls: list[list[str]] = []
         self.existing = existing or []
         self.assets = assets if assets is not None else [_asset(p) for p in _files(directory)]
         self.draft = True
+        self.edit_publishes = edit_publishes
 
     def __call__(self, args: list[str]) -> str:
         self.calls.append(list(args))
@@ -65,7 +67,8 @@ class FakeGh:
         if sub == ["release", "view"]:
             return json.dumps({"isDraft": self.draft, "assets": self.assets})
         if sub == ["release", "edit"]:
-            self.draft = False
+            if self.edit_publishes:
+                self.draft = False
             return ""
         raise AssertionError(f"unexpected call {args}")
 
@@ -169,6 +172,24 @@ def test_a_release_that_is_not_a_draft_after_create_is_not_edited(tmp_path: Path
         pr.publish(TAG, directory, notes, gh)
 
     assert gh.starts_with("release", "edit") == []
+
+
+def test_a_release_that_is_still_a_draft_after_the_edit_is_an_error(tmp_path: Path) -> None:
+    directory = _release_dir(tmp_path)
+    notes = tmp_path / "notes.md"
+    notes.write_text("text\n", encoding="utf-8")
+    gh = FakeGh(directory, edit_publishes=False)
+
+    with pytest.raises(pr.ReleaseError, match="still a draft"):
+        pr.publish(TAG, directory, notes, gh)
+
+    assert [call[:2] for call in gh.calls] == [
+        ["release", "list"],
+        ["release", "create"],
+        ["release", "view"],
+        ["release", "edit"],
+        ["release", "view"],
+    ]
 
 
 @pytest.mark.parametrize(
