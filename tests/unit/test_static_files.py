@@ -244,9 +244,7 @@ def test_post_trailing_slash_on_api_path_gets_pinned_405_not_200() -> None:
     # POST there silently 200-translated. It must now 405 like any other
     # non-GET/HEAD miss.
     with _client() as client:
-        r = client.post(
-            "/translate/", json={"q": "hi", "source": "en", "target": "ru"}
-        )
+        r = client.post("/translate/", json={"q": "hi", "source": "en", "target": "ru"})
         assert r.status_code == 405
         assert r.content == b"This resource only supports GET and HEAD."
         assert r.headers["allow"] == "GET, HEAD"
@@ -299,7 +297,7 @@ def test_delete_on_exact_api_path_still_gets_generic_405() -> None:
 # The built page (frontend/web, `pnpm build`): what static/ may hold
 # ---------------------------------------------------------------------------
 
-_PERMITTED_SUFFIXES = {".js", ".css", ".woff2", ".ico", ".svg", ".html"}
+_PERMITTED_SUFFIXES = {".js", ".css", ".woff2", ".ico", ".html"}
 # SHA-256 of static/favicon.ico at b066579, the last commit of the plain page.
 _FAVICON_SHA256 = "5b1e7b4b640cd7c0baead97ffcd95a711449a2469b56b6bbbb0773a9d9f592c2"
 
@@ -309,6 +307,7 @@ def _index_text() -> str:
 
 
 # MUTATION: add a file static/assets/x.js -> observed red
+# MUTATION: a file static/ui/x.svg added -> observed red
 def test_only_permitted_files_are_in_static() -> None:
     static_dir = get_static_dir()
     assert {p.name for p in static_dir.iterdir()} == {"index.html", "favicon.ico", "ui"}
@@ -321,14 +320,20 @@ def test_only_permitted_files_are_in_static() -> None:
             assert path.name not in {"manifest.json", "icon.svg"}, path
 
 
+# Each `src` and `href`, in any case and with double, single or no quotes.
+_REF = re.compile(r"""\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.IGNORECASE)
+
+
 # MUTATION: href of the style sheet in index.html changed to "/style.css" -> observed red
+# MUTATION: <img SRC='//example.com/x.png'> added to index.html -> observed red
 def test_index_html_names_only_own_files() -> None:
     static_dir = get_static_dir()
     text = _index_text()
-    refs = re.findall(r'\b(?:src|href)="([^"]*)"', text)
-    assert refs
+    refs = ["".join(groups) for groups in _REF.findall(text)]
+    assert len(refs) == 3, refs
     for ref in refs:
         assert ref == "/favicon.ico" or ref.startswith("/ui/"), ref
+        assert ".." not in ref and "//" not in ref and "\\" not in ref, ref
         assert (static_dir / ref.lstrip("/")).is_file(), ref
     assert 'rel="icon" href="/favicon.ico"' in text
 
@@ -341,22 +346,29 @@ def test_built_text_files_use_lf() -> None:
 
 
 # MUTATION: one character of the inline script in index.html changed -> observed red
+# MUTATION: <SCRIPT data-src="x">1</SCRIPT> added to index.html -> observed red
+# MUTATION: " object-src 'none';" added to the policy in index.html -> observed red
 def test_content_security_policy_matches_the_inline_script() -> None:
     text = _index_text()
-    scripts = re.findall(r"<script(\s[^>]*)?>(.*?)</script>", text, flags=re.DOTALL)
-    inline = [body for attrs, body in scripts if "src=" not in (attrs or "")]
+    pattern = r"<script(\s[^>]*)?>(.*?)</script\s*>"
+    scripts = re.findall(pattern, text, flags=re.DOTALL | re.IGNORECASE)
+    # `data-src` is no source: only an attribute that is named `src` is.
+    has_src = re.compile(r"(?:^|\s)src\s*=", re.IGNORECASE)
+    inline = [body for attrs, body in scripts if not has_src.search(attrs or "")]
     assert len(inline) == 1, inline
+    assert len(scripts) == 2, scripts
     digest = hashlib.sha256(inline[0].encode("utf-8")).digest()
     script_hash = base64.b64encode(digest).decode("ascii")
 
     policies = re.findall(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)"', text)
     assert len(policies) == 1, policies
-    policy = policies[0]
-    assert f"'sha256-{script_hash}'" in policy
-    assert "default-src 'none'" in policy
-    assert "connect-src 'self'" in policy
-    for word in ("http", "*", "unsafe-inline", "unsafe-eval"):
-        assert word not in policy, word
+    # Ruling R2, word for word.
+    assert policies[0] == (
+        "default-src 'none'; "
+        f"script-src 'self' 'sha256-{script_hash}'; "
+        "style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; "
+        "base-uri 'none'; form-action 'none'"
+    )
 
 
 # MUTATION: "SIL OPEN FONT LICENSE" changed to lower case in GolosText-OFL.txt -> observed red
