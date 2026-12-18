@@ -656,13 +656,14 @@ test("a stopped run has no Retry, Continue is the next step", async ({ page, fak
   await expect(cardOf(page).getByRole("button", { name: "Translate again" })).toHaveCount(1);
 });
 
-for (const [name, scenario, noCache, cache, repairs] of [
-  ["normal", "normal", false, "No", "0"],
-  ["cacheHits", "cacheHits", false, "Yes", "not reported"],
+for (const [name, scenario, noCache, cache, repairs, state] of [
+  ["normal", "normal", false, "No", "0", "Translated"],
+  ["cacheHits", "cacheHits", false, "Yes", "not reported", "From cache"],
   // LTBridge alone has no response cache, so its answers name no cache state.
-  ["no cache", "normal", true, "not reported", "0"],
+  ["no cache", "normal", true, "not reported", "0", "Translated"],
 ] as const) {
   // MUTATION: a text that goes whole shows the sentence for a long text -> observed red
+  // MUTATION: no row "State" in the list of a text that goes whole -> observed red
   // MUTATION: the fake ignores `noCache` -> observed red in the row "no cache"
   test(`the panel of a text that goes whole: ${name}`, async ({ page, fake }) => {
     await fake(scenario, { noCache });
@@ -674,12 +675,13 @@ for (const [name, scenario, noCache, cache, repairs] of [
     await expect(page.getByTestId("result")).toBeVisible();
     const whole = panelOf(page).getByTestId("whole");
     await expect(whole.locator("dt")).toHaveText([
+      "State",
       "Language found",
       "Pieces",
       "From cache",
       "Repairs",
     ]);
-    await expect(whole.locator("dd")).toHaveText(["English, 99 %", "1", cache, repairs]);
+    await expect(whole.locator("dd")).toHaveText([state, "English, 99 %", "1", cache, repairs]);
     await expect(panelOf(page)).not.toContainText("A long text shows its pieces here.");
   });
 }

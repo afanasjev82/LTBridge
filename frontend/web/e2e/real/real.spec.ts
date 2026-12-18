@@ -146,14 +146,16 @@ test("a short text", async ({ page }) => {
   // `noCache`).
   const whole = page.getByTestId("panel").getByTestId("whole");
   await expect(whole.locator("dt")).toHaveText([
+    "State",
     "Language found",
     "Pieces",
     "From cache",
     "Repairs",
   ]);
-  await expect(whole.locator("dd").nth(1)).toHaveText("1");
-  await expect(whole.locator("dd").nth(2)).toHaveText("not reported");
-  await expect(whole.locator("dd").nth(3)).toHaveText("0");
+  await expect(whole.locator("dd").nth(0)).toHaveText("Translated");
+  await expect(whole.locator("dd").nth(2)).toHaveText("1");
+  await expect(whole.locator("dd").nth(3)).toHaveText("not reported");
+  await expect(whole.locator("dd").nth(4)).toHaveText("0");
 });
 
 // MUTATION: `piece: true` left out of the body of a piece in the built page -> observed red

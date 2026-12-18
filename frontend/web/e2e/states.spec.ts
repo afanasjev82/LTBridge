@@ -67,8 +67,10 @@ async function expectMoreThanColour(page: Page) {
   );
   expect(parts.length).toBeGreaterThan(0);
   for (const { st, title, label } of parts) {
-    expect(title).toContain(STATE[st as PieceStatus] ?? "no state");
-    expect(label).toContain(STATE[st as PieceStatus] ?? "no state");
+    // "Possibly not translated" names one marked piece; a group says "Not translated".
+    const name = new RegExp(STATE[st as PieceStatus] ?? "no state", "i");
+    expect(title).toMatch(name);
+    expect(label).toMatch(name);
   }
 }
 

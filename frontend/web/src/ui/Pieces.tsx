@@ -4,7 +4,7 @@ import { isHalted } from "../app/controller";
 import type { Piece } from "../core/runner";
 import { editText, type OnPick, type Place, tryPiece, useApp, usePage, usePieces } from "./page";
 import { cn } from "./parts/cn";
-import { labelOf, NO_BETTER, reasonOf } from "./words";
+import { labelOfPiece, NO_BETTER, reasonOf } from "./words";
 
 /** Three lines in the place of a text that is not here yet. */
 export function Skeleton() {
@@ -77,7 +77,7 @@ const Row = memo(function Row(props: {
   const { controller } = usePage();
   const { i, o, n, status } = piece;
   const source = controller.text().slice(o, o + n);
-  const label = labelOf(i, i, status);
+  const label = labelOfPiece(piece);
 
   function onClick(event: MouseEvent<HTMLElement>): void {
     const part = event.target as Element;

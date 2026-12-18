@@ -28,6 +28,8 @@ import {
 } from "./fixtures";
 
 const KEPT = "Not translated, source text kept";
+/** The fake returns the source text with the mark: an answer, so not "source text kept". */
+const POSSIBLY = "Possibly not translated";
 
 const timeOf = (page: Page) => page.getByTestId("figure-time");
 
@@ -266,9 +268,9 @@ test("finished with problems", async ({ page, fake }) => {
   );
   for (const number of [7, 18]) {
     await expect(plateOf(page, number)).toHaveAttribute("data-st", "mark");
-    await expect(plateOf(page, number)).toHaveAttribute("title", `Piece ${number}: ${KEPT}`);
+    await expect(plateOf(page, number)).toHaveAttribute("title", `Piece ${number}: ${POSSIBLY}`);
     await expect(answerOf(page, number)).toContainText(PIECES[number - 1] ?? "none");
-    await expect(answerOf(page, number)).toContainText(KEPT);
+    await expect(answerOf(page, number)).toContainText(POSSIBLY);
     await expect(answerOf(page, number).getByRole("button", { name: "Retry" })).toHaveCount(1);
   }
   await expect(page.getByTestId("panel").locator(".big")).toHaveText("22 of 24");

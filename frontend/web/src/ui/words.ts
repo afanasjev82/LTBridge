@@ -8,7 +8,8 @@ export const STATE: Record<PieceStatus, string> = {
   run: "In progress",
   ok: "Translated",
   cache: "From cache",
-  mark: "Not translated, source text kept",
+  // A plate of several pieces. One piece has a closer name: stateNameOf.
+  mark: "Not translated",
   fail: "No answer from the server",
 };
 
@@ -22,15 +23,25 @@ export function labelOf(from: number, to: number, status: PieceStatus): string {
 }
 
 const TOO_LONG = "Not translated, too long";
-
-/** Why a piece is not translated. */
-export function reasonOf({ why, message, status }: Piece): string {
-  return why === "too-long" ? TOO_LONG : (message ?? STATE[status]);
-}
+/** A marked piece with no answer: the result holds the source text. */
+const KEPT = "Not translated, source text kept";
+/** A marked piece with an answer: the result holds the text that the server returned. */
+const POSSIBLY = "Possibly not translated";
 
 /** The name of the state of a piece. The text of an error is not in it. */
-export const stateNameOf = ({ why, status }: Piece): string =>
-  why === "too-long" ? TOO_LONG : STATE[status];
+export function stateNameOf({ why, status, out }: Piece): string {
+  if (why === "too-long") return TOO_LONG;
+  if (status === "mark") return out === null ? KEPT : POSSIBLY;
+  return STATE[status];
+}
+
+/** `Piece 7: Possibly not translated`. */
+export const labelOfPiece = (piece: Piece): string => `Piece ${piece.i + 1}: ${stateNameOf(piece)}`;
+
+/** Why a piece is not translated. */
+export function reasonOf(piece: Piece): string {
+  return piece.why === "too-long" ? TOO_LONG : (piece.message ?? stateNameOf(piece));
+}
 
 /** `UTF-8` and `UTF-16LE` in capitals, the other names as the browser knows them. */
 export const encodingName = (label: string): string =>

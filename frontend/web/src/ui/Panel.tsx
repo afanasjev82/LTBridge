@@ -18,7 +18,7 @@ import {
 } from "./page";
 import { cn } from "./parts/cn";
 import { Popover } from "./parts/popover";
-import { directionOf, labelOf, languageName, NO_BETTER, stateNameOf } from "./words";
+import { directionOf, labelOfPiece, languageName, NO_BETTER, stateNameOf } from "./words";
 
 const ARMED_MS = 5000;
 
@@ -133,7 +133,7 @@ function Tiles({ pieces, selected }: { pieces: Piece[]; selected: number | null 
     >
       {shown.map((piece) => {
         const { i, status } = piece;
-        const label = labelOf(i, i, status);
+        const label = labelOfPiece(piece);
         return (
           <button
             key={i}
@@ -241,6 +241,9 @@ function Whole({ run }: { run: RunState }) {
   else if (piece?.stats?.cache !== undefined) fromCache = "No";
   return (
     <dl className="kv" data-testid="whole">
+      {/* The one plate is no button, so the state of the piece is said here in words. */}
+      <dt>State</dt>
+      <dd>{piece ? stateNameOf(piece) : "not reported"}</dd>
       {run.input.source === "auto" && (
         <>
           <dt>Language found</dt>

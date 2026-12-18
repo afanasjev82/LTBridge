@@ -10,7 +10,7 @@ import {
 } from "../core/figures";
 import { counts } from "../core/runner";
 import { type OnPick, onArrows, showPiece, useApp, usePage, usePieces } from "./page";
-import { labelOf, STATE } from "./words";
+import { labelOf, labelOfPiece, STATE, stateNameOf } from "./words";
 
 const CABLE_TOP = 10;
 const DECK_TOP = 88;
@@ -164,8 +164,12 @@ export function Bridge({ onPick }: { onPick: OnPick }) {
         {plates.map((plate, i) => {
           const { from, to, status } = plate;
           const look = { "data-seg": i, ...lookOf(plate) };
-          if (plates.length === 1) return <span key={from} {...look} title={STATE[status]} />;
-          const label = labelOf(from, to, status);
+          // A plate of one piece has the name of that piece; a group has the name of its worst state.
+          const one = from === to ? pieces?.[from] : undefined;
+          if (plates.length === 1) {
+            return <span key={from} {...look} title={one ? stateNameOf(one) : STATE[status]} />;
+          }
+          const label = one ? labelOfPiece(one) : labelOf(from, to, status);
           return (
             <button
               key={from}
