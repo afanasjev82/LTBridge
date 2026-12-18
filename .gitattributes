@@ -6,3 +6,6 @@
 * text=auto eol=lf
 *.woff2 binary
 *.ico binary
+
+# The built page: git keeps the exact bytes of the container build. GitHub folds it in diffs.
+frontend/src/ltbridge_frontend/static/** -text linguist-generated=true
