@@ -41,8 +41,11 @@ Never approve the GitHub job yourself. The owner does that in the browser.
 - `python scripts/release_version.py set X.Y.Z`
 - `MSYS_NO_PATHCONV=1 wsl -d Ubuntu-20.04 -- bash -lc 'uv lock'`
 - `python scripts/changelog.py add X.Y.Z`. Read the new section. Make unclear lines clear. Remove names of
-  hosts, people and private projects: the repository is public. Show the section to the owner.
+  hosts, people and private projects: the repository is public. Keep the line `## X.Y.Z - YYYY-MM-DD` as it is,
+  and keep at least one line of text below it. Show the section to the owner.
 - `python scripts/release_version.py check --tag vX.Y.Z`
+- `python scripts/changelog.py show --tag vX.Y.Z` prints the section and ends with exit code 0. The `verify` job
+  runs this check only for a tag. If it fails there, the version number is used up.
 - `MSYS_NO_PATHCONV=1 wsl -d Ubuntu-20.04 -- bash -lc 'uv run pytest -q tests/unit/test_banner.py tests/unit/test_release_version.py tests/unit/test_changelog.py'`
 - `git status --porcelain` shows only `backend/pyproject.toml`, `frontend/pyproject.toml`, `uv.lock`, `CHANGELOG.md`.
   If it says nothing (a second start with the same version and no new change log line), make no commit and put
