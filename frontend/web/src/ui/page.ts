@@ -68,6 +68,15 @@ export function chooseEncoding(page: Page, encoding: string): Promise<void> {
   return showFile(page, controller.chooseEncoding(encoding, draft.flush));
 }
 
+/** Puts back a dropped result. A text that waits is given first, so a refused Undo loses nothing. */
+export function undo({ controller, draft }: Page, id: number): void {
+  draft.flush();
+  toTextBox(() => {
+    controller.undo(id);
+    draft.show();
+  });
+}
+
 export const newTranslation = ({ controller, draft }: Page) =>
   toTextBox(() => draft.replace(controller.newTranslation));
 

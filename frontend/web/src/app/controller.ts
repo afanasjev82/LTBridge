@@ -117,10 +117,15 @@ export type AppState = {
   keySaved: boolean;
   estimateMs: number | null;
   entryId: string | null;
+  /** The store has the text and all pieces of now, so the page can close with no loss. */
+  saved: boolean;
   history: HistoryEntry[];
   historyAvailable: boolean;
   keep: boolean;
 };
+
+/** What the button "Undo" puts back: the text and the state of a result that a change dropped. */
+type Dropped = { text: string; state: Partial<AppState> & { run: RunState } };
 
 /** A short confirmation, or a message that stays until the user closes it. */
 export type Tone = "short" | "lasting";
@@ -159,6 +164,8 @@ const ENTRY_CHANGED = "The translation did not open, because the text changed. O
 const NOT_READ = "The browser could not read this file.";
 const NO_TEXT = "This file has no text.";
 const FILE_DROPPED = "The line ends of the file are not kept after an edit.";
+const IN_RECENT = "The older translation is in Recent.";
+const REMOVED = "The translation was removed.";
 
 /**
  * The state without a plan and without a run. `keyNeeded` is also false: the page opens its key
@@ -177,10 +184,14 @@ const NO_RESULT = {
   selected: null,
   estimateMs: null,
   entryId: null,
+  saved: false,
 } satisfies Partial<AppState>;
 
 const isKeyError = (plan: PlannerState) => plan.kind === "error" && plan.message === NEEDS_KEY;
 const isFinished = ({ status }: Piece) => status !== "wait" && status !== "run";
+/** A run with at least one answer of the server. */
+export const isAnswered = (run: RunState | null) =>
+  run?.pieces.some(({ out }) => out !== null) ?? false;
 /** The server had its chance. A piece that is too long is finished from the start. */
 const wasSent = (piece: Piece) => isFinished(piece) && piece.why !== "too-long";
 /** The run did not end and can go on. */
@@ -357,6 +368,8 @@ export function createController(deps: Deps): {
   say(text: string, tone?: Tone): void;
   /** Closes the toast. With an id only that toast, so the timer of an older one closes nothing. */
   dismissToast(id?: number): void;
+  /** Puts back the result that a change dropped, when the toast with this id has "Undo". */
+  undo(id: number): void;
 } {
   const { timers, kv } = deps;
   const memory = memoryOf(kv);
@@ -415,6 +428,10 @@ export function createController(deps: Deps): {
   let jobs: Promise<void> = Promise.resolve();
   /** How many times the user cleared the history. An entry that opened before is not saved again. */
   let clears = 0;
+  /** The last result that a change dropped, until the page knows if the store has it. */
+  let lastDrop: Dropped | null = null;
+  /** The result that the button "Undo" puts back. There is one level only. */
+  let undoable: Dropped | null = null;
   /** The entries that the browser refused. The page says it one time for each. */
   const refused = new Set<string>();
   /** The last save of each entry, while it runs and after it did not keep the text. */
@@ -479,7 +496,8 @@ export function createController(deps: Deps): {
       if (result === "saved" && unkept.get(entry.id) === mine) unkept.delete(entry.id);
       // A later refusal of the same entry is news again.
       if (result === "saved") refused.delete(entry.id);
-      const patch: Partial<AppState> = { history: await history.list() };
+      const list = await history.list();
+      const patch: Partial<AppState> = { history: list, saved: savedNow(list) };
       if (result === "slim") Object.assign(patch, toastOf(TOO_LARGE_TO_KEEP));
       if (result === "failed" && history.available && !refused.has(entry.id)) {
         refused.add(entry.id);
@@ -491,12 +509,19 @@ export function createController(deps: Deps): {
 
   const hasRow = ({ history: list, entryId }: AppState) => list.some(({ id }) => id === entryId);
 
+  /** True when the rows have the entry of now with all its pieces. */
+  function savedNow(rows: HistoryEntry[]): boolean {
+    const { run, entryId } = store.get();
+    if (run?.phase === "running" || entryId === null || unkept.has(entryId)) return false;
+    return rows.some((row) => row.id === entryId && !row.slim);
+  }
+
   /** Reads the list from the store, after each save that waits. Another page can have changed it. */
   async function readRows(): Promise<HistoryEntry[]> {
     let rows: HistoryEntry[] = [];
     await enqueue(async () => {
       rows = await history.list();
-      store.set({ history: rows });
+      store.set({ history: rows, saved: savedNow(rows) });
     });
     return rows;
   }
@@ -506,10 +531,7 @@ export function createController(deps: Deps): {
    * finished run is not kept by itself.
    */
   async function isSaved(): Promise<boolean> {
-    const rows = await readRows();
-    const { run, entryId } = store.get();
-    if (run?.phase === "running" || entryId === null || unkept.has(entryId)) return false;
-    return rows.some((row) => row.id === entryId && !row.slim);
+    return savedNow(await readRows());
   }
 
   /** The text of now as a run that has sent nothing yet. */
@@ -638,9 +660,53 @@ export function createController(deps: Deps): {
     runner.dispose();
   }
 
-  /** The old result is not valid any more, and a new plan starts. */
-  function change(patch: Partial<AppState>, when: "now" | "later" = "now", newText = text): void {
+  /** The result of now, when it has an answer. Call it after `leave`: a run then does not run. */
+  function droppedNow(): Dropped | null {
+    const state = store.get();
+    const { run } = state;
+    if (run === null || !isAnswered(run)) return null;
+    const { source, target, format, file, view, way, planPieces, copiedChars, kept } = state;
+    const { detected, entryId, selected, chars, bytes } = state;
+    const parts = { source, target, format, file, view, way, planPieces, copiedChars, kept };
+    return { text, state: { ...parts, detected, entryId, selected, chars, bytes, run } };
+  }
+
+  /**
+   * Tells the user that a change dropped a result. The store has it: a short toast. Else the toast
+   * stays and has the button "Undo". A new drop ends the Undo of the one before.
+   */
+  function tellDrop(dropped: Dropped): void {
+    lastDrop = dropped;
+    if (undoable !== null) {
+      undoable = null;
+      if (store.get().canUndo) store.set({ toast: null, canUndo: false });
+    }
+    void enqueue(async () => {
+      if (lastDrop !== dropped) return;
+      const id = dropped.state.entryId ?? null;
+      const rows = await history.list();
+      if (lastDrop !== dropped) return;
+      lastDrop = null;
+      const saved =
+        id !== null && !unkept.has(id) && rows.some((row) => row.id === id && !row.slim);
+      if (saved) return store.set(toastOf(IN_RECENT, "short"));
+      undoable = dropped;
+      store.set(toastOf(REMOVED, "lasting", true));
+    });
+  }
+
+  /**
+   * The old result is not valid any more, and a new plan starts. `tell` = false for an open, which
+   * has kept the old text first.
+   */
+  function change(
+    patch: Partial<AppState>,
+    when: "now" | "later" = "now",
+    newText = text,
+    tell = true,
+  ): void {
     leave();
+    const dropped = tell ? droppedNow() : null;
     const old = store.get();
     // Without the key the page cannot start, so the question stays.
     const { keyNeeded, keyRefused } = isBootKeyless(old) ? old : NO_RESULT;
@@ -653,6 +719,7 @@ export function createController(deps: Deps): {
     }
     next.notice = next.caps && sizeRefusal(next.bytes, next.caps);
     store.set(next);
+    if (dropped) tellDrop(dropped);
     askPlan(when);
   }
 
@@ -688,7 +755,8 @@ export function createController(deps: Deps): {
 
     opensPieces = true;
     const file = { ...info, bytes: bytes.length, eol: detectEol(decoded) };
-    change({ ...toast, file, format: formatOf(file.kind), ask: forgetAsked() }, "now", next);
+    const patch = { ...toast, file, format: formatOf(file.kind), ask: forgetAsked() };
+    change(patch, "now", next, false);
     return true;
   }
 
@@ -702,6 +770,8 @@ export function createController(deps: Deps): {
     const next = { ...store.get(), ...arriving?.patch, run };
     const opened = arriving?.opened ?? false;
     arriving = null;
+    // An opened run comes with its own value.
+    if (!opened) next.saved = false;
     if (run.phase === "need-key") Object.assign(next, askKey());
     if (run.phase === "running" || opened) {
       store.set(next);
@@ -1006,6 +1076,7 @@ export function createController(deps: Deps): {
         file: fileOf(entry),
         ask: forgetAsked(),
         entryId: id,
+        saved: true,
         ...toast,
       };
       // A clean-up of the history can remove the entry at the same moment. Then it is saved again,
@@ -1021,7 +1092,7 @@ export function createController(deps: Deps): {
       if (!pieces.some(wasSent)) {
         // Nothing is translated yet, so this is the same as a paste of the text.
         opensPieces = true;
-        return change({ ...patch, view: "writing" }, "now", input.text);
+        return change({ ...patch, view: "writing" }, "now", input.text, false);
       }
 
       leave();
@@ -1057,7 +1128,7 @@ export function createController(deps: Deps): {
         clears++;
         const cleared = await history.clear();
         const list = await history.list();
-        store.set({ history: list, ...(!cleared && toastOf(NOT_DELETED)) });
+        store.set({ history: list, saved: savedNow(list), ...(!cleared && toastOf(NOT_DELETED)) });
       }),
 
     refreshHistory: () => void readRows(),
@@ -1111,9 +1182,32 @@ export function createController(deps: Deps): {
 
     say,
 
+    undo(id) {
+      const back = undoable;
+      const { canUndo, toastId } = store.get();
+      if (back === null || !canUndo || toastId !== id) return;
+      undoable = null;
+      leave();
+      const dropped = droppedNow();
+      lastFile = null;
+      text = back.text;
+      const { run, ...state } = back.state;
+      memory.write(LANGS, JSON.stringify({ source: state.source, target: state.target }));
+      planner.clear();
+      opensPieces = false;
+      const { caps } = store.get();
+      const notice = caps && sizeRefusal(back.state.bytes ?? 0, caps);
+      const patch = { ...NO_RESULT, ...state, notice, ask: forgetAsked(), toast: null };
+      arriving = { patch: { ...patch, canUndo: false }, opened: true };
+      // A run that was stopped by the change comes back as stopped.
+      runner.load({ input: run.input, pieces: run.pieces, activeMs: run.activeMs });
+      if (dropped) tellDrop(dropped);
+    },
+
     dismissToast(id) {
-      if (id === undefined || id === store.get().toastId)
-        store.set({ toast: null, canUndo: false });
+      if (id !== undefined && id !== store.get().toastId) return;
+      undoable = null;
+      store.set({ toast: null, canUndo: false });
     },
   };
 }

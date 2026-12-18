@@ -2502,3 +2502,167 @@ describe("a text that is not kept is never lost without a word", () => {
     }
   });
 });
+
+describe("a result that a change drops", () => {
+  const IN_RECENT = "The older translation is in Recent.";
+  const REMOVED = "The translation was removed.";
+  type Drop = (app: App) => unknown;
+  const drops: [string, Drop][] = [
+    ["typing", (app) => app.setText("A new text.", "typed")],
+    ["a language", (app) => app.setTarget("et")],
+    ["swap", (app) => app.swap()],
+    ["the format", (app) => app.setFormat("html")],
+    ["New translation", (app) => app.newTranslation()],
+  ];
+
+  /** The short text in Estonian from English, translated to its end. */
+  async function translated(backend: HistoryBackend | null, options?: FakeOptions) {
+    const parts = await ready("normal", options, { backend });
+    parts.app.setSource("en");
+    parts.app.setText(SHORT, "typed");
+    await parts.app.translate();
+    await parts.finish();
+    parts.app.dismissToast();
+    return parts;
+  }
+
+  // MUTATION: a drop says nothing -> observed red
+  it.each(drops)("%s over a saved result gives a short toast", async (_, drop) => {
+    const { app, get, pass } = await translated(memoryBackend());
+    expect(get().saved).toBe(true);
+    drop(app);
+    await pass();
+    expect(get()).toMatchObject({ toast: IN_RECENT, toastShort: true, canUndo: false });
+  });
+
+  // MUTATION: undo does not put back the languages and the format -> observed red
+  it.each(drops)("%s over a result that is not saved can be undone", async (_, drop) => {
+    const { app, get, pass } = await translated(null);
+    const before = get();
+    expect(before.saved).toBe(false);
+    drop(app);
+    await pass();
+    expect(get()).toMatchObject({ toast: REMOVED, toastShort: false, canUndo: true });
+    app.undo(get().toastId);
+    expect(app.text()).toBe(SHORT);
+    const { source, target, format, run, view, way } = get();
+    expect({ source, target, format, view, way }).toEqual({
+      source: before.source,
+      target: before.target,
+      format: before.format,
+      view: before.view,
+      way: before.way,
+    });
+    expect(run?.phase).toBe("done");
+    expect(run?.pieces.map((piece) => piece.out)).toEqual(before.run?.pieces.map((p) => p.out));
+    expect(get()).toMatchObject({ toast: null, canUndo: false });
+  });
+
+  // MUTATION: undo puts back no file -> observed red
+  it("undo puts back the file card, and a running run as stopped", async () => {
+    const { app, get, pass, fake, finish } = await ready(
+      "normal",
+      { hold: true },
+      { backend: null },
+    );
+    expect(await openFile(app, "log.txt", utf8(LONG))).toBe(true);
+    await pass();
+    void app.translate();
+    fake.release(2);
+    await pass();
+    expect(get().run?.phase).toBe("running");
+    const file = get().file;
+    app.newTranslation();
+    await pass();
+    expect(get()).toMatchObject({ toast: REMOVED, file: null, run: null });
+    app.undo(get().toastId);
+    expect(app.text()).toBe(LONG);
+    expect(get().file).toEqual(file);
+    expect(get().run?.phase).toBe("stopped");
+    const answered = get().run?.pieces.filter((piece) => piece.out !== null).length ?? 0;
+    expect(answered).toBeGreaterThan(0);
+    // The run goes on from there.
+    fake.release();
+    app.resume();
+    await finish();
+    expect(get().run?.phase).toBe("done");
+  });
+
+  // MUTATION: a drop keeps the older Undo -> observed red
+  it("a saved drop ends the Undo of the drop before", async () => {
+    const backend = memoryBackend({ failPut: (e) => e.target === "ru" });
+    const { app, get, pass, finish } = await translated(backend);
+    expect(get().saved).toBe(false);
+    app.setTarget("et");
+    await pass();
+    const first = get().toastId;
+    expect(get()).toMatchObject({ toast: REMOVED, canUndo: true });
+    await app.translate();
+    await finish();
+    expect(get().saved).toBe(true);
+    app.setText("Another text.", "typed");
+    await pass();
+    expect(get()).toMatchObject({ toast: IN_RECENT, canUndo: false });
+    app.undo(first);
+    expect(app.text()).toBe("Another text.");
+  });
+
+  // MUTATION: undo does not look at the id of the toast -> observed red
+  it("there is one level: Undo is gone after the next drop and when the toast is closed", async () => {
+    const { app, get, pass } = await translated(null);
+    app.setTarget("et");
+    await pass();
+    const first = get().toastId;
+    app.undo(first);
+    expect(app.text()).toBe(SHORT);
+    // The undone result is dropped again: the new toast has a new id.
+    app.setText("Another text.", "typed");
+    await pass();
+    expect(get().toastId).not.toBe(first);
+    app.undo(first);
+    expect(app.text()).toBe("Another text.");
+    app.dismissToast();
+    app.undo(get().toastId);
+    expect(app.text()).toBe("Another text.");
+    // A text with no answer is no drop, so the next change says nothing.
+    app.setText("A third text.", "typed");
+    await pass();
+    expect(get().toast).toBeNull();
+  });
+
+  // MUTATION: undo keeps the result of now without a word -> observed red
+  it("undo over a new result that is not saved is a drop too", async () => {
+    const { app, get, pass, finish } = await translated(null);
+    app.setText("A second text.", "typed");
+    await pass();
+    const id = get().toastId;
+    await app.translate();
+    await finish();
+    expect(get().toastId).toBe(id);
+    app.undo(id);
+    expect(app.text()).toBe(SHORT);
+    await pass();
+    expect(get()).toMatchObject({ toast: REMOVED, canUndo: true });
+    app.undo(get().toastId);
+    expect(app.text()).toBe("A second text.");
+    expect(get().run?.phase).toBe("done");
+  });
+
+  // MUTATION: saved stays true after a Clear -> observed red
+  it("saved follows the store", async () => {
+    const backend = memoryBackend({ failPut: (e) => e.run?.input.text === "Not kept." });
+    const { app, get, pass, finish } = await translated(backend);
+    expect(get().saved).toBe(true);
+    await app.clearHistory();
+    expect(get().saved).toBe(false);
+    app.setText("Not kept.", "typed");
+    await app.translate();
+    await finish();
+    expect(get().saved).toBe(false);
+    app.setText("Kept.", "typed");
+    await pass();
+    await app.translate();
+    await finish();
+    expect(get().saved).toBe(true);
+  });
+});

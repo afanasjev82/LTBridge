@@ -376,6 +376,52 @@ test("clear deletes all", async ({ page, fake }) => {
   await expect(recentOf(page)).toContainText(NONE);
 });
 
+/** True when the page asks the browser to ask the user before it closes. */
+const asksBeforeLeaving = (page: Page) =>
+  page.evaluate(() => {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+
+// MUTATION: the toast has no button "Undo" -> observed red
+// MUTATION: the page asks before leaving only during a run -> observed red
+test("a result that is not saved asks before leaving, and a change of it can be undone", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await page.addInitScript(() => localStorage.setItem("ltbridge.keep.v1", "0"));
+  await open(page);
+  await translateShort(page, "Please close the gate.");
+  expect(await asksBeforeLeaving(page)).toBe(true);
+  await boxOf(page).fill("Another text.");
+  const toast = page.locator(".toast");
+  await expect(toast).toContainText("The translation was removed.");
+  expect(await asksBeforeLeaving(page)).toBe(false);
+  await toast.getByRole("button", { name: "Undo" }).click();
+  await expect(boxOf(page)).toHaveValue("Please close the gate.");
+  await expect(resultOf(page)).toHaveText("PLEASE CLOSE THE GATE.");
+  await expect(toast).toHaveCount(0);
+  expect(await asksBeforeLeaving(page)).toBe(true);
+});
+
+// MUTATION: a drop of a saved result says nothing -> observed red
+test("a saved result does not ask before leaving, and a change of it says where it is", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  await translateShort(page, "Please close the gate.");
+  await expect.poll(() => keptBy(page)).toBe(1);
+  await expect.poll(() => asksBeforeLeaving(page)).toBe(false);
+  await boxOf(page).fill("Another text.");
+  const toast = page.locator(".toast");
+  await expect(toast).toHaveText("The older translation is in Recent.");
+  await expect(toast.getByRole("button")).toHaveCount(0);
+});
+
 // MUTATION: the page does not read the list at visibilitychange -> observed red
 test("the list is read again when the user comes back to the page", async ({ page, fake }) => {
   await fake("normal");

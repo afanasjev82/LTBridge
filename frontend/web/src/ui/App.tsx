@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
+import { isAnswered } from "../app/controller";
 import { Banner, Kept } from "./Banner";
 import { Bridge } from "./Bridge";
 import { EncodingDialog } from "./EncodingDialog";
@@ -9,7 +10,7 @@ import { Header } from "./Header";
 import { LanguageBar } from "./LanguageBar";
 import { CardWindow, Panel } from "./Panel";
 import { Pieces } from "./Pieces";
-import { go, openFile, type Page, type Place, panelButton, useApp, usePage } from "./page";
+import { go, openFile, type Page, type Place, panelButton, undo, useApp, usePage } from "./page";
 import { Icon } from "./parts/icons";
 import { TopLine } from "./TopLine";
 import { Writing } from "./Writing";
@@ -50,10 +51,12 @@ function onKey(page: Page, event: KeyboardEvent): void {
  * closes it. Each toast is a new element, so a screen reader says the same text again.
  */
 function Toast() {
-  const { controller } = usePage();
+  const page = usePage();
+  const { controller } = page;
   const toast = useApp((state) => state.toast);
   const id = useApp((state) => state.toastId);
   const short = useApp((state) => state.toastShort);
+  const canUndo = useApp((state) => state.canUndo);
   useEffect(() => {
     if (toast === null || !short) return;
     const timer = setTimeout(() => controller.dismissToast(id), TOAST_MS);
@@ -64,6 +67,11 @@ function Toast() {
       {toast !== null && (
         <div className="toast" key={id}>
           <p>{toast}</p>
+          {canUndo && (
+            <button type="button" className="btn" onClick={() => undo(page, id)}>
+              Undo
+            </button>
+          )}
           {!short && (
             <button
               type="button"
@@ -107,15 +115,18 @@ function useDrop(page: Page): void {
   }, [page]);
 }
 
-/** The browser asks before it closes the page: a closed page loses the run. */
+/**
+ * The browser asks before it closes the page: a closed page loses the run, and an answer that the
+ * store does not have.
+ */
 function useAskBeforeLeaving(): void {
-  const running = useApp((state) => state.run?.phase === "running");
+  const loses = useApp(({ run, saved }) => run?.phase === "running" || (!saved && isAnswered(run)));
   useEffect(() => {
-    if (!running) return;
+    if (!loses) return;
     const ask = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener("beforeunload", ask);
     return () => window.removeEventListener("beforeunload", ask);
-  }, [running]);
+  }, [loses]);
 }
 
 /** Another page can change the history, so the list is read again when the user comes back. */
