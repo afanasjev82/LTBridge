@@ -17,7 +17,8 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   use: { browserName: "chromium", baseURL: "http://127.0.0.1:4173" },
   projects: [
-    ...looks.map(({ name, use }) => ({ name, use, testIgnore: PERF })),
+    // e2e/real needs a real server: playwright.real.config.ts runs it.
+    ...looks.map(({ name, use }) => ({ name, use, testIgnore: [PERF, "real/**"] })),
     // A measure of time is true only on a machine that does nothing else, so it runs at the end.
     {
       name: "desktop-light-perf",

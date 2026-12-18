@@ -141,6 +141,17 @@ describe("the scenarios", () => {
     expect(whole.headers).not.toHaveProperty("X-Translate-Tokens-In");
   });
 
+  // MUTATION: noCache sends `X-Translate-Cache: miss` as before -> observed red
+  it("noCache sends statistics without a cache state, as LTBridge with no cache", async () => {
+    const fake = createFake("normal", { noCache: true });
+    const [first] = await planned(fake);
+    for (const q of [first ?? "", "One text."]) {
+      const { headers } = await send(fake, q);
+      expect(headers).toMatchObject({ "X-Translate-Stats": "1", "X-Translate-Calls": "1" });
+      expect(headers).not.toHaveProperty("X-Translate-Cache");
+    }
+  });
+
   it("busy429 refuses the first 3 requests of each path, and again after set", async () => {
     const fake = createFake("busy429");
     const statuses = async (path: string) => {

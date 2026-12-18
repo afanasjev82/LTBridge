@@ -56,6 +56,8 @@ export type FakeOptions = {
   repairs?: number;
   /** The answers have no statistics headers, as an older server. */
   noStats?: boolean;
+  /** The server has no response cache, as LTBridge alone: no `X-Translate-Cache` header. */
+  noCache?: boolean;
   /** The piece at this place of the last plan gets a 400 with an error text. */
   refusePiece?: number;
 };
@@ -224,7 +226,7 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
           "X-Translate-Repairs": String(options.repairs ?? 0),
           "X-Translate-Tokens-In": tokens,
           "X-Translate-Tokens-Out": tokens,
-          "X-Translate-Cache": "miss",
+          ...(!options.noCache && { "X-Translate-Cache": "miss" }),
         };
     return json(
       200,

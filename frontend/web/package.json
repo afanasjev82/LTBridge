@@ -11,7 +11,8 @@
     "build": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json && vite build",
     "test": "vitest run",
     "lint": "biome check . && tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
-    "e2e": "vite build --outDir .e2e-dist && playwright test"
+    "e2e": "vite build --outDir .e2e-dist && playwright test",
+    "e2e:real": "playwright test -c playwright.real.config.ts"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",

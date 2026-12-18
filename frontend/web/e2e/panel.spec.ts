@@ -605,13 +605,16 @@ test("a stopped run has no Retry, Continue is the next step", async ({ page, fak
   await expect(cardOf(page).getByRole("button", { name: "Translate again" })).toHaveCount(1);
 });
 
-for (const [scenario, cache, repairs] of [
-  ["normal", "No", "0"],
-  ["cacheHits", "Yes", "not reported"],
+for (const [name, scenario, noCache, cache, repairs] of [
+  ["normal", "normal", false, "No", "0"],
+  ["cacheHits", "cacheHits", false, "Yes", "not reported"],
+  // LTBridge alone has no response cache, so its answers name no cache state.
+  ["no cache", "normal", true, "not reported", "0"],
 ] as const) {
   // MUTATION: a text that goes whole shows the sentence for a long text -> observed red
-  test(`the panel of a text that goes whole: ${scenario}`, async ({ page, fake }) => {
-    await fake(scenario);
+  // MUTATION: the fake ignores `noCache` -> observed red in the row "no cache"
+  test(`the panel of a text that goes whole: ${name}`, async ({ page, fake }) => {
+    await fake(scenario, { noCache });
     await open(page);
     await openPanel(page);
     await expect(panelOf(page)).toContainText("A long text shows its pieces here.");
