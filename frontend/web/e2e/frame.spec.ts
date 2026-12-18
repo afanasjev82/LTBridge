@@ -753,12 +753,14 @@ test("after an error the user can copy the text and the result", async ({
       throw new Error(message);
     };
   }, TEST_ERROR);
-  // The panel shows numbers. On a wide screen it is open, so the first click closes it.
+  // The panel shows numbers. On a wide screen it is open, so the first click closes it. The error
+  // page can come some time after a click, and then the panel button is gone: click again only
+  // when the error page did not come.
   const heading = page.getByRole("heading", { name: "The page stopped because of an error." });
-  for (let click = 0; click < 2 && (await heading.count()) === 0; click++) {
-    await panelButtonOf(page).click();
-  }
-  await expect(heading).toBeVisible();
+  await expect(async () => {
+    if ((await heading.count()) === 0) await panelButtonOf(page).click({ timeout: 1000 });
+    await expect(heading).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 10_000 });
   const said = page.getByRole("main").getByRole("status");
   await buttonOf(page, "Copy the text").click();
   await expect(said).toHaveText("The text was copied.");
