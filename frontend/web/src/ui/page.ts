@@ -92,11 +92,58 @@ export function showPiece({ controller, draft }: Page, i: number): void {
   if (run === null && planned === null) return;
   controller.select(i);
   flushSync(controller.showPieces);
-  const row = document.querySelector(`[data-row="${i}"]`);
-  row?.scrollIntoView();
-  // The rows around it have their real height only after the next frame, so the place changes.
-  requestAnimationFrame(() => requestAnimationFrame(() => row?.scrollIntoView()));
+  scrollToRow(i);
 }
+
+/** The most frames in which the page looks at the place of the row after a scroll. */
+const SCROLL_FRAMES = 60;
+/** The row stays in its place for this many frames: then the scroll is complete. */
+const STILL_FRAMES = 3;
+
+const rowOf = (i: number) => document.querySelector(`[data-row="${i}"]`);
+
+/**
+ * Scrolls to the row of a piece. A row out of view has a guessed height, and it gets its real
+ * height one or two frames after it comes into view. So the rows above the target can push the
+ * target away after the scroll. The browser also moves the scroll position to keep other rows in
+ * place. The page scrolls again each time that the row moves, until the row stays in its place.
+ * When the user scrolls, types or touches the page, the page stops.
+ */
+function scrollToRow(i: number): void {
+  const first = rowOf(i);
+  if (first === null) return;
+  first.scrollIntoView();
+  let top = first.getBoundingClientRect().top;
+  let still = 0;
+  let user = false;
+  const onUser = () => {
+    user = true;
+  };
+  const listen = (on: boolean) => {
+    for (const name of USER_EVENTS) {
+      if (on) addEventListener(name, onUser, { capture: true, passive: true });
+      else removeEventListener(name, onUser, { capture: true });
+    }
+  };
+  const look = (left: number) => {
+    const row = rowOf(i);
+    if (user || row === null || left === 0) return listen(false);
+    if (row.getBoundingClientRect().top === top) {
+      still += 1;
+      if (still >= STILL_FRAMES) return listen(false);
+    } else {
+      still = 0;
+      row.scrollIntoView();
+      top = row.getBoundingClientRect().top;
+    }
+    requestAnimationFrame(() => look(left - 1));
+  };
+  listen(true);
+  requestAnimationFrame(() => look(SCROLL_FRAMES));
+}
+
+/** The input of the user that stops the scroll to a row. */
+const USER_EVENTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 
 /** The button that opens and closes the panel. It is always on the page. */
 export const panelButton = (): HTMLElement | null =>

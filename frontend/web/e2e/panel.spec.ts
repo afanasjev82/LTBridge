@@ -741,6 +741,7 @@ test.describe("a small screen", () => {
   });
 
   // MUTATION: a tile click on a small screen leaves the panel open -> observed red
+  // MUTATION: one scroll, and one more after two frames (the code before the scroll loop) -> observed red on Linux
   test("a tile click closes the panel, and the card window shows the piece", async ({
     page,
     fake,
