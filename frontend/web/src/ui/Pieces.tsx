@@ -1,11 +1,12 @@
 // A long text piece by piece: the source, the numbered pier and the answer.
-import { type MouseEvent, memo, useEffect, useRef, useState } from "react";
+import { type MouseEvent, memo, useCallback, useEffect, useRef, useState } from "react";
 import { isHalted } from "../app/controller";
 import type { Piece } from "../core/runner";
 import { OpenFile } from "./OpenFile";
 import { editText, type OnPick, type Place, tryPiece, useApp, usePage, usePieces } from "./page";
 import { cn } from "./parts/cn";
 import { TextTools } from "./TextTools";
+import { DOUBLE_CLICK_MS } from "./timing";
 import { labelOfPiece, NO_BETTER, reasonOf } from "./words";
 
 /** Three lines in the place of a text that is not here yet. */
@@ -67,6 +68,32 @@ function placeOf({ detail, clientX, clientY }: MouseEvent, pier: Element | null)
   return { getBoundingClientRect: () => DOMRect.fromRect(point) };
 }
 
+/**
+ * The place of the click in the source text of a piece, in UTF-16 units from the start of the piece.
+ * The paragraph has one text node: the source text.
+ */
+function placeIn(source: Element, { clientX, clientY }: MouseEvent): number {
+  const point = document.caretPositionFromPoint?.(clientX, clientY);
+  let node = point?.offsetNode;
+  let offset = point?.offset ?? 0;
+  if (!node || !source.contains(node)) {
+    // A browser without the method: the click has put a caret there.
+    const selection = getSelection();
+    node = selection?.anchorNode ?? undefined;
+    offset = selection?.anchorOffset ?? 0;
+  }
+  if (!node || !source.contains(node)) return 0;
+  // A place between the children of the paragraph: before or after its text.
+  if (node === source) return offset === 0 ? 0 : (source.textContent?.length ?? 0);
+  return offset;
+}
+
+/**
+ * A click on the source text opens the text box with the caret at that place (`at`, in the text of
+ * the controller). Null = a click that selects a word or a line: then the text box does not open.
+ */
+type OnEdit = (at: number | null) => void;
+
 /** A run changes only the `piece` of a row that changes, so all other rows stay as they are. */
 const Row = memo(function Row(props: {
   piece: Piece;
@@ -74,8 +101,9 @@ const Row = memo(function Row(props: {
   current: boolean;
   halted: boolean;
   onPick: OnPick;
+  onEdit: OnEdit;
 }) {
-  const { piece, target, current, halted, onPick } = props;
+  const { piece, target, current, halted, onPick, onEdit } = props;
   const { controller } = usePage();
   const { i, o, n, status } = piece;
   const source = controller.text().slice(o, o + n);
@@ -86,7 +114,15 @@ const Row = memo(function Row(props: {
     const onPier = part.closest(".pier") !== null;
     // "Retry" has its own action, and a user who marks a text wants to copy it.
     if (part.closest("button") && !onPier) return;
-    if (!onPier && getSelection()?.isCollapsed === false) return;
+    const marked = getSelection()?.isCollapsed === false;
+    const text = part.closest(".src");
+    if (text) {
+      onEdit(marked || event.detail > 1 ? null : o + placeIn(text, event));
+      return;
+    }
+    // A click on another part ends a click on the source text that waits.
+    onEdit(null);
+    if (!onPier && marked) return;
     controller.select(i);
     onPick(placeOf(event, event.currentTarget.querySelector(".pier")));
   }
@@ -94,7 +130,8 @@ const Row = memo(function Row(props: {
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the pier in it is a button, for the keyboard.
     <li className="row" data-row={i} aria-current={current || undefined} onClick={onClick}>
-      <p className="pc src" dir="auto">
+      {/* Not a button: a user can also select a part of the text, for a copy. */}
+      <p className="pc src" dir="auto" title="Click to edit">
         {source}
       </p>
       <button
@@ -123,6 +160,22 @@ export function Pieces({ onPick }: { onPick: OnPick }) {
   const edit = useRef<HTMLButtonElement>(null);
   const [said, setSaid] = useState("");
   const count = pieces?.length ?? 0;
+  const later = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  // The first click of a double click must not open the text box: the user selects a word. So the
+  // text box opens when no second click came. The text must still be the same.
+  const onEdit = useCallback<OnEdit>(
+    (at) => {
+      clearTimeout(later.current);
+      if (at === null) return;
+      const text = page.controller.text();
+      later.current = setTimeout(() => {
+        if (page.controller.text() === text) editText(page, at);
+      }, DOUBLE_CLICK_MS);
+    },
+    [page],
+  );
+  useEffect(() => () => clearTimeout(later.current), []);
 
   // The view came by itself (a paste of a long text, Ctrl+Enter): the text box went away with the
   // focus. The focus goes to "Edit text", and the status says what is on the page now.
@@ -157,6 +210,7 @@ export function Pieces({ onPick }: { onPick: OnPick }) {
               current={piece.i === selected}
               halted={halted}
               onPick={onPick}
+              onEdit={onEdit}
             />
           ))}
         </ol>

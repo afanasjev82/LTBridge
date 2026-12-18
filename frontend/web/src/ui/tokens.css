@@ -566,6 +566,10 @@
   .row .pc {
     cursor: pointer;
   }
+  /* A click on the source text opens the text box at that place. */
+  .row .src {
+    cursor: text;
+  }
   .row .pc:hover {
     background: var(--sel);
   }

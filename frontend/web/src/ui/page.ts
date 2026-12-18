@@ -5,6 +5,7 @@ import type { AppState, createController } from "../app/controller";
 import type { createDraft } from "../app/draft";
 import { useStore } from "../app/store";
 import type { Piece } from "../core/runner";
+import { boxPlace } from "../core/text";
 
 export type Page = {
   controller: ReturnType<typeof createController>;
@@ -32,15 +33,25 @@ export function go({ controller, draft }: Page): void {
   void controller.translate();
 }
 
-/** The button that was clicked goes away, so the focus moves to the text box, at its start. */
-function toTextBox(act: () => void): void {
+/**
+ * The button that was clicked goes away, so the focus moves to the text box, at its start or at
+ * `at` (a place in the text box, see `boxPlace`). The caret is put first: the focus then scrolls
+ * the text box so that the caret is in view.
+ */
+function toTextBox(act: () => void, at = 0): void {
   flushSync(act);
   const box = document.querySelector("textarea");
-  box?.setSelectionRange(0, 0);
+  box?.setSelectionRange(at, at);
   box?.focus();
 }
 
-export const editText = ({ controller }: Page) => toTextBox(controller.editText);
+/**
+ * Shows the text box. `at` is a place in the text of the controller (UTF-16 units): the caret goes
+ * to it, for example at a click on the source text of a piece.
+ */
+export function editText({ controller }: Page, at = 0): void {
+  toTextBox(controller.editText, boxPlace(controller.text(), at));
+}
 
 /** The text box gets the text of a file that opened, and the focus when nothing else has it. */
 /** True = the file is open. */

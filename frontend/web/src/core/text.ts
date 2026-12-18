@@ -57,6 +57,25 @@ export function countChars(s: string): number {
   return count;
 }
 
+const isHigh = (unit: number) => unit >= 0xd800 && unit <= 0xdbff;
+const isLow = (unit: number) => unit >= 0xdc00 && unit <= 0xdfff;
+
+/**
+ * The place in a text box of the place `at` of `text`, both in UTF-16 units. A text box has only
+ * "\n" as a line end, so each "\r\n" before the place is one unit shorter there. A place inside a
+ * line end "\r\n" or inside a surrogate pair goes to the start of it.
+ */
+export function boxPlace(text: string, at: number): number {
+  let place = Math.max(0, Math.min(Math.floor(at), text.length));
+  if (isHigh(text.charCodeAt(place - 1)) && isLow(text.charCodeAt(place))) place -= 1;
+  // A pair that starts before the place counts, also when the place is between its two units.
+  let pairs = 0;
+  for (let i = text.indexOf("\r\n"); i !== -1 && i < place; i = text.indexOf("\r\n", i + 2)) {
+    pairs++;
+  }
+  return place - pairs;
+}
+
 /** True when the text has a letter of any script, so there is something to translate. */
 export function hasLetters(s: string): boolean {
   return LETTER.test(s);
