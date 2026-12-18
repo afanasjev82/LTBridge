@@ -5,3 +5,4 @@
 # not just cosmetic — see .superpowers/sdd/task-9-report.md.
 * text=auto eol=lf
 *.woff2 binary
+*.ico binary
