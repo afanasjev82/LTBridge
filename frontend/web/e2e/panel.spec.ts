@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 import {
   answerOf,
   bannerOf,
+  boxOf,
   expect,
   goOf,
   isPhone,
@@ -434,3 +435,188 @@ test("phone", async ({ page, fake }) => {
   await expect(button).toHaveAttribute("aria-expanded", "false");
   await expect(panelOf(page)).toHaveCount(0);
 });
+
+// MUTATION: the opacity rule of a group is gone -> observed red
+// MUTATION: a running group has no inset outline -> observed red
+test("a running group has its own sign and a full share", async ({ page, fake }) => {
+  const server = await fake("normal", { hold: true });
+  await open(page);
+  await run(page, longText(300));
+  const group = page.locator('[data-seg][data-group][data-st="run"]').first();
+  await expect(group).toBeVisible();
+  const { sign, share } = await group.evaluate((plate) => ({
+    sign: getComputedStyle(plate, "::before").boxShadow,
+    share: getComputedStyle(plate, "::after").opacity,
+  }));
+  expect(sign).toContain("inset");
+  expect(sign).toContain("2px");
+  expect(share).toBe("1");
+  server.release();
+  await expect(goOf(page)).toHaveText("New translation", { timeout: 20_000 });
+});
+
+for (const [name, options, repairs] of [
+  ["the sum of the finished pieces", { repairs: 2 }, "48"],
+  ["not reported without statistics", { noStats: true }, "not reported"],
+] as const) {
+  // MUTATION: the panel counts the repairs with counts() again -> observed red
+  test(`the repairs: ${name}`, async ({ page, fake }) => {
+    await fake("normal", options);
+    await open(page);
+    await openPanel(page);
+    const countOf = (what: string) => panelOf(page).locator(`.kv3 dt:text-is("${what}") + dd`);
+    await paste(page, longText(24));
+    // Before the start nothing is repaired.
+    await expect(countOf("Repairs")).toHaveText("0");
+    await goOf(page).click();
+    await expect(goOf(page)).toHaveText("New translation");
+    await expect(countOf("Repairs")).toHaveText(repairs);
+    await tileOf(page, 3).click();
+    await expect(lineOf(page, "Repairs")).toHaveText(repairs === "48" ? "2" : repairs);
+  });
+}
+
+// MUTATION: the card shows the message as the state -> observed red
+test("the card of a refused piece has the state and the error on its own line", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal", { refusePiece: 4 });
+  await open(page);
+  await run(page);
+  await expect(bannerOf(page)).toBeVisible();
+  await openPanel(page);
+  await tileOf(page, 5).click();
+  await expect(lineOf(page, "State")).toHaveText("Not translated, source text kept");
+  await expect(cardOf(page).getByTestId("card-message")).toHaveText("The fake refuses this piece");
+  // A piece without an answer has no second line with the same words.
+  await expect(answerOf(page, 5)).toContainText("The fake refuses this piece");
+});
+
+// MUTATION: tryPiece does not give the waiting text first -> observed red
+test("a new try after a change of the text sends nothing", async ({ page, fake }) => {
+  test.skip(isPhone(page), "The panel lies over the text box.");
+  const server = await fake("normal");
+  await page.clock.install();
+  await open(page);
+  await openPanel(page);
+  await run(page);
+  await expect(goOf(page)).toHaveText("New translation");
+  await tileOf(page, 3).click();
+  await page.getByRole("button", { name: "Edit text", exact: true }).click();
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(now + 1000);
+  // The text box gives this text after 150 ms, and the clock does not move.
+  await boxOf(page).evaluate((box: HTMLTextAreaElement) => {
+    box.value = "Another text.";
+    box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  const sent = server.log.filter(({ path }) => path === "/translate").length;
+  await cardOf(page).getByRole("button", { name: "Translate again" }).click();
+  await expect(boxOf(page)).toHaveValue("Another text.");
+  await expect(goOf(page)).toHaveText("Translate");
+  expect(server.log.filter(({ path }) => path === "/translate")).toHaveLength(sent);
+  await page.clock.resume();
+});
+
+// MUTATION: tryPiece does not move the focus -> observed red
+test("after a new try in the panel the focus is on the tile of the piece", async ({
+  page,
+  fake,
+}) => {
+  const server = await fake("fallbackMark");
+  await open(page);
+  await run(page);
+  await expect(bannerOf(page)).toBeVisible();
+  await openPanel(page);
+  server.set("normal");
+  await tileOf(page, 7).click();
+  await cardOf(page).getByRole("button", { name: "Retry this piece" }).click();
+  await expect(tileOf(page, 7)).toBeFocused();
+  await tileOf(page, 3).click();
+  await cardOf(page).getByRole("button", { name: "Translate again" }).click();
+  await expect(tileOf(page, 3)).toBeFocused();
+  await expect(platesIn(page, "ok")).toHaveCount(23);
+});
+
+// MUTATION: tryPiece does not move the focus -> observed red
+test("after a new try in the window the focus is on the pier of the piece", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  await run(page);
+  await expect(goOf(page)).toHaveText("New translation");
+  await closePanel(page);
+  await rowOf(page, 10)
+    .locator(".src")
+    .click({ position: { x: 20, y: 20 } });
+  await windowOf(page).getByRole("button", { name: "Translate again" }).click();
+  await expect(windowOf(page)).toHaveCount(0);
+  await expect(pierOf(page, 10)).toBeFocused();
+});
+
+// MUTATION: the tiles do not look for a lost focus -> observed red
+test("when the tile with the focus goes away, the pier of the piece gets the focus", async ({
+  page,
+  fake,
+}) => {
+  const server = await fake("normal", { hold: true });
+  await open(page);
+  await openPanel(page);
+  await run(page, longText(300));
+  await expect(tilesIn(page)).toHaveText(["1", "2", "3", "4", "5"]);
+  await tileOf(page, 1).focus();
+  server.release(1);
+  await expect(tilesIn(page)).toHaveText(["2", "3", "4", "5", "6"]);
+  await expect(pierOf(page, 1)).toBeFocused();
+  server.release();
+});
+
+// MUTATION: a run that is stopped still shows Retry in the row -> observed red
+// MUTATION: a run that is stopped still shows Retry this piece in the card -> observed red
+test("a stopped run has no Retry, Continue is the next step", async ({ page, fake }) => {
+  const server = await fake("fallbackMark", { hold: true });
+  await open(page);
+  await openPanel(page);
+  await run(page);
+  server.release(10);
+  await expect(answerOf(page, 7)).toContainText("Not translated");
+  await page.keyboard.press("Escape");
+  await expect(goOf(page)).toHaveText(/^Continue/);
+  await expect(answerOf(page, 7).getByRole("button", { name: "Retry" })).toHaveCount(0);
+  await tileOf(page, 7).click();
+  await expect(cardOf(page).getByRole("button", { name: "Retry this piece" })).toHaveCount(0);
+  server.release();
+  // The keyboard: a second click on the main button within 500 ms is ignored.
+  await page.keyboard.press("Control+Enter");
+  await expect(goOf(page)).toHaveText("New translation");
+  await expect(answerOf(page, 7).getByRole("button", { name: "Retry" })).toHaveCount(1);
+  await expect(cardOf(page).getByRole("button", { name: "Retry this piece" })).toHaveCount(1);
+});
+
+for (const [scenario, cache, repairs] of [
+  ["normal", "No", "0"],
+  ["cacheHits", "Yes", "not reported"],
+] as const) {
+  // MUTATION: a text that goes whole shows the sentence for a long text -> observed red
+  test(`the panel of a text that goes whole: ${scenario}`, async ({ page, fake }) => {
+    await fake(scenario);
+    await open(page);
+    await openPanel(page);
+    await expect(panelOf(page)).toContainText("A long text shows its pieces here.");
+    await boxOf(page).fill("The keeper walks along the deck and looks at each joint.");
+    await page.keyboard.press("Control+Enter");
+    await expect(page.getByTestId("result")).toBeVisible();
+    const whole = panelOf(page).getByTestId("whole");
+    await expect(whole.locator("dt")).toHaveText([
+      "Language found",
+      "Pieces",
+      "From cache",
+      "Repairs",
+    ]);
+    await expect(whole.locator("dd")).toHaveText(["English, 99 %", "1", cache, repairs]);
+    await expect(panelOf(page)).not.toContainText("A long text shows its pieces here.");
+  });
+}

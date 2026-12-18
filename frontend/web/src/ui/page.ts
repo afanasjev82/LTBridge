@@ -85,6 +85,27 @@ export function showPiece({ controller, draft }: Page, i: number): void {
   requestAnimationFrame(() => requestAnimationFrame(() => row?.scrollIntoView()));
 }
 
+/** The button that opens and closes the panel. It is always on the page. */
+export const panelButton = (): HTMLElement | null =>
+  document.querySelector<HTMLElement>("[data-panel-button]");
+
+/** A part of the piece that can have the focus: its tile, else its pier, else the panel button. */
+export const partOfPiece = (i: number): HTMLElement | null =>
+  document.querySelector<HTMLElement>(`[data-tile="${i}"]`) ??
+  document.querySelector<HTMLElement>(`[data-pier="${i}"]`) ??
+  panelButton();
+
+/**
+ * A new try of one piece. `again` does not use the cache of the server. A text that waits is given
+ * first: when that has ended the run, nothing is sent. The button goes away, so the focus goes to a
+ * part of the piece.
+ */
+export function tryPiece({ controller, draft }: Page, i: number, how: "retry" | "again"): void {
+  draft.flush();
+  flushSync(() => (how === "again" ? controller.again(i) : controller.retry(i)));
+  partOfPiece(i)?.focus();
+}
+
 /** The place of a click. The card of a piece opens there when the panel is closed. */
 export type Place = { getBoundingClientRect(): DOMRect };
 

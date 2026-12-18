@@ -167,6 +167,55 @@ test("a wrong key before Translate opens the window again", async ({ page, fake 
   expect(askedFor(server, "/translate")).toHaveLength(0);
 });
 
+// MUTATION: the box "Remember" is not new when the stored key goes -> observed red
+// MUTATION: the box "Remember" starts unchecked -> observed red
+test("forget key removes the stored key and the key in use", async ({ page, fake }) => {
+  const server = await fake("key403", { key: "k" });
+  await page.addInitScript((name) => {
+    if (sessionStorage.getItem("started") === null) localStorage.setItem(name, "k");
+    sessionStorage.setItem("started", "1");
+  }, KEY);
+  await open(page);
+  await translate(page, SHORT);
+  await expect(resultOf(page)).toHaveText(SHORT.toUpperCase());
+
+  await buttonOf(page, "Active model: fake-model").click();
+  await expect(windowOf(page).getByLabel("Remember on this computer")).toBeChecked();
+  await windowOf(page).getByRole("button", { name: "Forget key" }).click();
+  await expect(windowOf(page).getByRole("button", { name: "Forget key" })).toHaveCount(0);
+  await expect(keyOf(page)).toBeFocused();
+  await expect(windowOf(page).getByLabel("Remember on this computer")).not.toBeChecked();
+  expect(await storedKey(page)).toBe(null);
+  await page.keyboard.press("Escape");
+  await expect(windowOf(page)).toHaveCount(0);
+
+  // The page does not use the key any more.
+  await boxOf(page).fill("Another text.");
+  await page.keyboard.press("Control+Enter");
+  await expect(windowOf(page)).toContainText(NEEDS_KEY);
+  const last = server.log.filter(({ path }) => path === "/translate").at(-1);
+  expect(JSON.parse(last?.body ?? "{}").api_key).toBe(undefined);
+  await page.reload();
+  await buttonOf(page, "Active model: fake-model").click();
+  await expect(windowOf(page).getByLabel("Remember on this computer")).not.toBeChecked();
+});
+
+// MUTATION: the key form is not shown for a stored key -> observed red
+// MUTATION: the key form goes away with the stored key -> observed red
+test("a stored key can be forgotten on a server that does not ask for one", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await page.addInitScript((name) => localStorage.setItem(name, "k"), KEY);
+  await open(page);
+  await buttonOf(page, "Active model: fake-model").click();
+  await windowOf(page).getByRole("button", { name: "Forget key" }).click();
+  expect(await storedKey(page)).toBe(null);
+  // The field stays, so that the focus has a place.
+  await expect(keyOf(page)).toBeFocused();
+});
+
 // MUTATION: the field looks only at `keyRequired` -> observed red
 test("a server without the plan that wants a key", async ({ page, fake }) => {
   const server = await fake(["noPlan", "key403"], { key: "k" });

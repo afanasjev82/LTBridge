@@ -292,10 +292,20 @@
     inset: 0;
     width: var(--p);
     background: var(--c);
+    /* Not the half opacity of a running plate alone: the share is a finished part. */
+    opacity: 1;
     transition: width 0.25s linear;
   }
   [data-seg][data-group]:is([data-st="wait"], [data-st="run"])::after {
     background: var(--acc);
+  }
+  /* A group that runs has the sign of a running tile, above its finished share. */
+  [data-seg][data-group][data-st="run"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    box-shadow: inset 0 0 0 2px var(--acc);
   }
 
   /* The text and the panel */

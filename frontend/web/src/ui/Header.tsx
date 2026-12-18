@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { keyMessageOf } from "../app/controller";
 import { fmtNumber } from "../core/figures";
 import type { Format } from "../core/types";
@@ -42,11 +43,12 @@ function FormatSwitch() {
 }
 
 /** The key is never in the state of the page: the form has it until the controller gets it. */
-function KeyForm({ onDone }: { onDone(): void }) {
+function KeyForm({ onDone, onForgot }: { onDone(): void; onForgot(): void }) {
   const { controller } = usePage();
   const needed = useApp((state) => state.keyNeeded);
   const message = useApp(keyMessageOf);
   const saved = useApp((state) => state.keySaved);
+  const field = useRef<HTMLInputElement>(null);
   return (
     <form
       className="mx-1.5 mt-3 grid gap-2"
@@ -60,15 +62,32 @@ function KeyForm({ onDone }: { onDone(): void }) {
       {needed && <p className="font-semibold text-(--warn)">{message}</p>}
       <label className="grid gap-1">
         API key
-        <input name="key" type="password" autoComplete="off" required />
+        <input ref={field} name="key" type="password" autoComplete="off" required />
       </label>
       <label className="check">
-        <input name="remember" type="checkbox" defaultChecked={saved} />
+        {/* A new box when the stored key goes, so that it shows the new start value. */}
+        <input key={String(saved)} name="remember" type="checkbox" defaultChecked={saved} />
         Remember on this computer
       </label>
       <button type="submit" className="btn pri">
         Use this key
       </button>
+      {saved && (
+        <button
+          type="button"
+          className="btn out"
+          onClick={() => {
+            // The button goes away, so the focus goes to the field.
+            flushSync(() => {
+              onForgot();
+              controller.forgetKey();
+            });
+            field.current?.focus();
+          }}
+        >
+          Forget key
+        </button>
+      )}
     </form>
   );
 }
@@ -94,6 +113,9 @@ function ModelWindow() {
   const { open, setOpen, asked } = useKeyQuestion();
   const caps = useApp((state) => state.caps);
   const parallel = useApp((state) => state.parallel);
+  // A stored key can be forgotten, also on a server that does not want one. Then the field stays.
+  const [forgot, setForgot] = useState(false);
+  const saved = useApp((state) => state.keySaved);
   const model = caps?.info?.model;
   const name = caps === null ? "not known yet" : model?.id || "not reported";
   const context = model?.maxModelLen;
@@ -121,7 +143,9 @@ function ModelWindow() {
         <dd>{parallel === 1 ? "1 piece" : `${parallel} pieces`}</dd>
       </dl>
       <p className="mx-1.5 mt-2 text-sm text-soft">The server sets the model.</p>
-      {(caps?.info?.keyRequired || asked) && <KeyForm onDone={() => setOpen(false)} />}
+      {(caps?.info?.keyRequired || asked || saved || forgot) && (
+        <KeyForm onDone={() => setOpen(false)} onForgot={() => setForgot(true)} />
+      )}
     </Popover>
   );
 }
@@ -189,6 +213,7 @@ export function Header({ panelOpen, onPanel }: { panelOpen: boolean; onPanel(): 
         aria-label="Details and recent translations"
         title="Details and recent translations"
         aria-expanded={panelOpen}
+        data-panel-button
         onClick={onPanel}
       >
         <Icon name="panel" />

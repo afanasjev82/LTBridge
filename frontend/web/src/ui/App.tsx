@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { Banner, Kept } from "./Banner";
 import { Bridge } from "./Bridge";
 import { EncodingDialog } from "./EncodingDialog";
@@ -8,7 +9,7 @@ import { Header } from "./Header";
 import { LanguageBar } from "./LanguageBar";
 import { CardWindow, Panel } from "./Panel";
 import { Pieces } from "./Pieces";
-import { go, openFile, type Page, type Place, useApp, usePage } from "./page";
+import { go, openFile, type Page, type Place, panelButton, useApp, usePage } from "./page";
 import { TopLine } from "./TopLine";
 import { Writing } from "./Writing";
 
@@ -26,9 +27,11 @@ function onKey(page: Page, event: KeyboardEvent): void {
   // The question for the encoding closes itself at Esc. The page under it waits.
   if (event.isComposing || controller.store.get().ask !== null) return;
   const ctrl = event.ctrlKey || event.metaKey;
+  // An armed "Clear" goes back at Esc, and the run goes on.
+  const armed = event.target instanceof Element && event.target.closest("[data-armed]") !== null;
   if (event.key === "Escape") {
     // An open window closes itself. The run goes on.
-    if (document.querySelector('[role="dialog"]') === null) controller.cancel();
+    if (document.querySelector('[role="dialog"]') === null && !armed) controller.cancel();
   } else if (ctrl && event.key === "Enter") {
     event.preventDefault();
     // A key that is held down sends more events.
@@ -102,6 +105,12 @@ export function App() {
     setPanelOpen(open);
     setPickedAt(null);
   };
+  /** On a small screen an entry that opens closes the panel. Its button keeps the focus. */
+  const closeOnPhone = () => {
+    if (isWide()) return;
+    flushSync(() => showPanel(false));
+    panelButton()?.focus();
+  };
 
   useEffect(() => {
     const listen = (event: KeyboardEvent) => onKey(page, event);
@@ -123,7 +132,7 @@ export function App() {
           <Kept />
           {view === "pieces" ? <Pieces onPick={setPickedAt} /> : <Writing />}
         </main>
-        {panelOpen && <Panel onOpened={() => !isWide() && showPanel(false)} />}
+        {panelOpen && <Panel onOpened={closeOnPhone} />}
         <CardWindow at={panelOpen ? null : pickedAt} onClose={() => setPickedAt(null)} />
         <Toast />
       </div>

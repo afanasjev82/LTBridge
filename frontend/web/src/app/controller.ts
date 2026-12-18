@@ -733,6 +733,11 @@ export function createController(deps: Deps): {
     act();
   }
 
+  /** A new try of a piece. A late click on a run that is gone does nothing. */
+  function onPiece(act: () => void): void {
+    if (store.get().run !== null) onThisRun(act);
+  }
+
   /** The finished pieces stay, and the run keeps its entry in the history. */
   function goOn(): void {
     onThisRun(() => {
@@ -893,8 +898,8 @@ export function createController(deps: Deps): {
     translate,
     cancel: () => onThisRun(() => runner.cancel()),
     resume: goOn,
-    retry: (i) => onThisRun(() => runner.retry([i])),
-    again: (i) => onThisRun(() => runner.retry([i], { noCache: true })),
+    retry: (i) => onPiece(() => runner.retry([i])),
+    again: (i) => onPiece(() => runner.retry([i], { noCache: true })),
     retryAll,
 
     select: (selected) => store.set({ selected }),

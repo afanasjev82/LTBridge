@@ -28,6 +28,19 @@ function tokenSum(pieces: Piece[], field: "tokensIn" | "tokensOut"): number | nu
   return reporting.reduce((sum, piece) => sum + (piece.stats?.[field] ?? 0), 0);
 }
 
+/**
+ * The repairs that the finished pieces report. Null = no finished piece reports them, also when no
+ * answer had statistics. Before the start (`started` false) nothing is repaired yet, so it is 0.
+ */
+export function repairsOf(pieces: Piece[], started: boolean): number | null {
+  if (!started) return 0;
+  const reporting = pieces.filter(
+    (piece) => isFinished(piece) && piece.stats?.repairs !== undefined,
+  );
+  if (reporting.length === 0) return null;
+  return reporting.reduce((sum, piece) => sum + (piece.stats?.repairs ?? 0), 0);
+}
+
 /** `copiedChars` is the size of the pieces that the page copies and does not send. */
 export function figures(run: RunState, copiedChars: number, nowMs: number): Figures {
   const { pieces } = run;

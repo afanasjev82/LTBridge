@@ -52,6 +52,12 @@ export type FakeOptions = {
   keptScriptTexts?: number;
   /** The status of each `/translate_plan` answer. */
   planStatus?: number;
+  /** The value of `X-Translate-Repairs` in an answer that is not from the cache. */
+  repairs?: number;
+  /** The answers have no statistics headers, as an older server. */
+  noStats?: boolean;
+  /** The piece at this place of the last plan gets a 400 with an error text. */
+  refusePiece?: number;
 };
 
 const MODEL = "fake-model";
@@ -198,6 +204,9 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
     const { q } = body;
     const place = placeOf(body);
     if (now.has("networkCut") && place === 13) return { cut: true };
+    if (place >= 0 && place === options.refusePiece) {
+      return json(400, { error: "The fake refuses this piece" });
+    }
     const piece = sent[place];
     if (piece) piece.answered = true;
 
@@ -212,7 +221,7 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
           "X-Translate-Model": MODEL,
           "X-Translate-Calls": "1",
           "X-Translate-Units": "0",
-          "X-Translate-Repairs": "0",
+          "X-Translate-Repairs": String(options.repairs ?? 0),
           "X-Translate-Tokens-In": tokens,
           "X-Translate-Tokens-Out": tokens,
           "X-Translate-Cache": "miss",
@@ -225,7 +234,7 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
         translatedText: same ? q : fakeTranslate(q),
         ...(marked && { untranslatedChars: countChars(q) }),
       },
-      { "X-Translate-Stats": "1", ...stats },
+      options.noStats ? {} : { "X-Translate-Stats": "1", ...stats },
     );
   }
 

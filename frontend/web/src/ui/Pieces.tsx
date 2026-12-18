@@ -1,7 +1,8 @@
 // A long text piece by piece: the source, the numbered pier and the answer.
 import { type MouseEvent, memo } from "react";
+import { isHalted } from "../app/controller";
 import type { Piece } from "../core/runner";
-import { editText, type OnPick, type Place, useApp, usePage, usePieces } from "./page";
+import { editText, type OnPick, type Place, tryPiece, useApp, usePage, usePieces } from "./page";
 import { cn } from "./parts/cn";
 import { labelOf, NO_BETTER, reasonOf } from "./words";
 
@@ -16,8 +17,10 @@ export function Skeleton() {
   );
 }
 
-function Answer({ piece, source, target }: { piece: Piece; source: string; target: string }) {
-  const { controller } = usePage();
+/** `halted`: the run did not end. Then "Continue" is the next step, and a row has no "Retry". */
+function Answer(props: { piece: Piece; source: string; target: string; halted: boolean }) {
+  const { piece, source, target, halted } = props;
+  const page = usePage();
   const { i, status, why, out, retryFailed } = piece;
   if (status === "wait" || status === "run") return <Skeleton />;
   if (status === "ok" || status === "cache") {
@@ -39,8 +42,8 @@ function Answer({ piece, source, target }: { piece: Piece; source: string; targe
       )}
       <p className={cn("nt", status)}>
         {reasonOf(piece)}
-        {why !== "too-long" && (
-          <button type="button" onClick={() => controller.retry(i)}>
+        {why !== "too-long" && !halted && (
+          <button type="button" onClick={() => tryPiece(page, i, "retry")}>
             Retry
           </button>
         )}
@@ -67,9 +70,10 @@ const Row = memo(function Row(props: {
   piece: Piece;
   target: string;
   current: boolean;
+  halted: boolean;
   onPick: OnPick;
 }) {
-  const { piece, target, current, onPick } = props;
+  const { piece, target, current, halted, onPick } = props;
   const { controller } = usePage();
   const { i, o, n, status } = piece;
   const source = controller.text().slice(o, o + n);
@@ -102,7 +106,7 @@ const Row = memo(function Row(props: {
         <b>{i + 1}</b>
       </button>
       <div className="pc" data-out={i} data-st={status}>
-        <Answer piece={piece} source={source} target={target} />
+        <Answer piece={piece} source={source} target={target} halted={halted} />
       </div>
     </li>
   );
@@ -113,6 +117,7 @@ export function Pieces({ onPick }: { onPick: OnPick }) {
   const pieces = usePieces();
   const target = useApp((state) => state.target);
   const selected = useApp((state) => state.selected);
+  const halted = useApp((state) => isHalted(state.run));
   return (
     <>
       <div className="tools">
@@ -130,6 +135,7 @@ export function Pieces({ onPick }: { onPick: OnPick }) {
               piece={piece}
               target={target}
               current={piece.i === selected}
+              halted={halted}
               onPick={onPick}
             />
           ))}

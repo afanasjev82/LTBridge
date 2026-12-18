@@ -11,6 +11,7 @@ import {
   groupPlates,
   type Kv,
   percent,
+  repairsOf,
   saveSpeed,
   spokenStep,
 } from "./figures";
@@ -161,6 +162,36 @@ describe("figures", () => {
       { activeMs: 3000, doneThisRun: 3, phase: "stopped" },
     );
     expect(figures(run, 0, 0).leftMs).toBeNull();
+  });
+});
+
+describe("repairsOf", () => {
+  const reports = (repairs?: number) => ({ stats: { timeMs: 1, repairs } });
+
+  // MUTATION: repairsOf does not look for a finished piece -> observed red
+  it("is the sum of the finished pieces that report it", () => {
+    const pieces = [
+      piece(0, "ok", 100, reports(2)),
+      piece(1, "cache", 100, reports()),
+      piece(2, "mark", 100, reports(1)),
+      // A new try keeps the figures of the older answer. That piece is not finished.
+      piece(3, "run", 100, reports(5)),
+      piece(4, "wait"),
+    ];
+    expect(repairsOf(pieces, true)).toBe(3);
+  });
+
+  // MUTATION: a run with no reported repairs gives 0 -> observed red
+  it("is not reported when no finished piece reports it", () => {
+    expect(repairsOf([piece(0, "ok", 100, reports()), piece(1, "fail")], true)).toBeNull();
+    // A run without statistics headers.
+    expect(repairsOf([piece(0, "ok"), piece(1, "ok")], true)).toBeNull();
+    expect(repairsOf([piece(0, "run", 100, reports(1)), piece(1, "wait")], true)).toBeNull();
+  });
+
+  // MUTATION: repairsOf does not look at `started` -> observed red
+  it("is 0 only before the start", () => {
+    expect(repairsOf([piece(0, "wait"), piece(1, "wait")], false)).toBe(0);
   });
 });
 

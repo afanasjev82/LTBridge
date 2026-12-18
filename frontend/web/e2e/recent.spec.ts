@@ -52,7 +52,9 @@ async function translateShort(page: Page, text: string) {
   await expect(resultOf(page)).toHaveText(text.toUpperCase());
 }
 
-test.afterEach("the text is not in the URL", ({ page, baseURL }) => {
+test.afterEach("the text is not in the URL", ({ page, baseURL }, info) => {
+  // A skipped test opens no page.
+  if (info.status === "skipped") return;
   expect(page.url()).toBe(`${baseURL}/`);
 });
 
@@ -361,6 +363,7 @@ test("clear deletes all", async ({ page, fake }) => {
   await translateShort(page, "Two texts.");
   await expect(entriesIn(page)).toHaveCount(2);
   await buttonOf(page, "Clear").click();
+  await buttonOf(page, "Delete 2 translations").click();
   await expect(entriesIn(page)).toHaveCount(0);
   await expect(recentOf(page)).toContainText(NONE);
   // The translation on the page stays.
@@ -368,6 +371,101 @@ test("clear deletes all", async ({ page, fake }) => {
   expect(await keptBy(page)).toBe(0);
   await reload(page);
   await expect(recentOf(page)).toContainText(NONE);
+});
+
+// MUTATION: the first click on "Clear" deletes -> observed red
+// MUTATION: the global Esc handler cancels also for an armed "Clear" -> observed red
+test("clear asks first, and goes back after 5 s, at Esc and when the focus goes", async ({
+  page,
+  fake,
+}) => {
+  const server = await fake("normal", { hold: true });
+  await open(page);
+  await openPanel(page);
+  server.release(2);
+  await translateShort(page, "One text.");
+  await translateShort(page, "Two texts.");
+  const clear = recentOf(page).getByRole("button", { name: /^(Clear|Delete)/ });
+  await clear.click();
+  await expect(clear).toHaveText("Delete 2 translations");
+  await expect(entriesIn(page)).toHaveCount(2);
+  expect(await keptBy(page)).toBe(2);
+  await expect(clear).toHaveText("Clear", { timeout: 7000 });
+
+  // Esc gives "Clear" back, and a run goes on.
+  await boxOf(page).fill("Three texts.");
+  await page.keyboard.press("Control+Enter");
+  await expect(platesIn(page, "run")).toHaveCount(1);
+  await clear.click();
+  await expect(clear).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(clear).toHaveText("Clear");
+  await expect(platesIn(page, "run")).toHaveCount(1);
+
+  await clear.click();
+  await page.keyboard.press("Shift+Tab");
+  await expect(clear).toHaveText("Clear");
+  await expect(entriesIn(page)).toHaveCount(2);
+  server.release();
+  await expect(resultOf(page)).toHaveText("THREE TEXTS.");
+});
+
+// MUTATION: a refused clear empties the list on the page -> observed red
+// MUTATION: a refused clear shows no toast -> observed red
+test("a clear that the browser refuses says so", async ({ page, fake }) => {
+  await fake("normal");
+  await page.addInitScript(() => {
+    IDBObjectStore.prototype.clear = () => {
+      throw new DOMException("The test refuses this", "InvalidStateError");
+    };
+  });
+  await open(page);
+  await openPanel(page);
+  await translateShort(page, "One text.");
+  await buttonOf(page, "Clear").click();
+  await buttonOf(page, "Delete 1 translation").click();
+  await expect(
+    page.getByRole("status").getByText("The recent translations could not be deleted."),
+  ).toBeVisible();
+  await expect(entriesIn(page)).toHaveCount(1);
+  expect(await keptBy(page)).toBe(1);
+});
+
+// MUTATION: no aria-current on the open entry -> observed red
+test("the open entry is marked", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await openPanel(page);
+  await translateShort(page, "One text.");
+  await translateShort(page, "Two texts.");
+  // The newest is first, and it is the one on the page.
+  await expect(entriesIn(page).nth(0).getByRole("button")).toHaveAttribute(
+    "aria-current",
+    "location",
+  );
+  await expect(recentOf(page).locator("[aria-current]")).toHaveCount(1);
+  await openEntry(page, 1);
+  await openPanel(page);
+  await expect(entriesIn(page).nth(1).getByRole("button")).toHaveAttribute(
+    "aria-current",
+    "location",
+  );
+  await expect(recentOf(page).locator("[aria-current]")).toHaveCount(1);
+});
+
+// MUTATION: the panel closes and nothing gets the focus -> observed red
+test("an entry that opens on a phone gives the focus to the panel button", async ({
+  page,
+  fake,
+}) => {
+  test.skip(!isPhone(page), "The panel stays open beside the text.");
+  await fake("normal");
+  await open(page);
+  await openPanel(page);
+  await translateShort(page, "One text.");
+  await translateShort(page, "Two texts.");
+  await openEntry(page, 1);
+  await expect(panelButtonOf(page)).toBeFocused();
 });
 
 // MUTATION: the switch changes only itself -> observed red

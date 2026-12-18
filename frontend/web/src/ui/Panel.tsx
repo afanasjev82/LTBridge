@@ -1,13 +1,26 @@
 // The panel at the side: the pieces as numbered tiles, the counts and the card of one piece, and
 // below them the recent translations.
-import { useId } from "react";
-import { fmtNumber, fmtTime, MAX_PLATES, percent } from "../core/figures";
+import { useEffect, useId, useLayoutEffect, useState } from "react";
+import { isHalted } from "../app/controller";
+import { fmtNumber, fmtTime, MAX_PLATES, percent, repairsOf } from "../core/figures";
 import type { HistoryEntry } from "../core/history";
 import { counts, type Piece, type RunState } from "../core/runner";
-import { onArrows, type Place, showPiece, useApp, usePage, usePieces } from "./page";
+import type { Detected, Language } from "../core/types";
+import {
+  onArrows,
+  type Place,
+  partOfPiece,
+  showPiece,
+  tryPiece,
+  useApp,
+  usePage,
+  usePieces,
+} from "./page";
 import { cn } from "./parts/cn";
 import { Popover } from "./parts/popover";
-import { directionOf, labelOf, NO_BETTER, reasonOf } from "./words";
+import { directionOf, labelOf, languageName, NO_BETTER, stateNameOf } from "./words";
+
+const ARMED_MS = 5000;
 
 const isGood = ({ status }: Piece) => status === "ok" || status === "cache";
 const isBad = ({ status }: Piece) => status === "mark" || status === "fail";
@@ -16,18 +29,28 @@ const isBad = ({ status }: Piece) => status === "mark" || status === "fail";
 const reported = (n: number | null | undefined) => (n == null ? "not reported" : fmtNumber(n));
 const titleOf = (piece: Piece, total: number) => `Piece ${piece.i + 1} of ${total}`;
 
-/** What the page knows about one piece, and the button for a new try. */
-function Card({ piece, total, onDone }: { piece: Piece; total: number; onDone?(): void }) {
-  const { controller } = usePage();
-  const { i, chars, status, why, stats, ms, retryFailed } = piece;
+/**
+ * What the page knows about one piece, and the button for a new try. A run that did not end has no
+ * "Retry this piece": "Continue" is the next step there. The focus goes to a part of the piece.
+ */
+function Card(props: { piece: Piece; total: number; onDone?(): void }) {
+  const { piece, total, onDone } = props;
+  const page = usePage();
+  const halted = useApp((state) => isHalted(state.run));
+  const { i, chars, status, why, message, stats, ms, retryFailed } = piece;
   const tooLong = why === "too-long";
   const hasAnswer = isGood(piece) || (status === "mark" && !tooLong);
+  const name = stateNameOf(piece);
+  const tryAgain = (how: "retry" | "again") => {
+    tryPiece(page, i, how);
+    onDone?.();
+  };
   return (
     <div data-testid="card">
       <h3 className="mx-1.5 mb-2 font-semibold">{titleOf(piece, total)}</h3>
       <dl className="kv">
         <dt>State</dt>
-        <dd>{reasonOf(piece)}</dd>
+        <dd>{name}</dd>
         <dt>Characters</dt>
         <dd>{fmtNumber(chars)}</dd>
         {hasAnswer && (
@@ -41,28 +64,20 @@ function Card({ piece, total, onDone }: { piece: Piece; total: number; onDone?()
           </>
         )}
       </dl>
+      {/* The error of the server on its own line, below the name of the state. */}
+      {message !== null && message !== name && (
+        <p className="mx-1.5 mt-2 text-sm" data-testid="card-message">
+          {message}
+        </p>
+      )}
       {retryFailed && <p className="mx-1.5 mt-2 text-sm text-soft">{NO_BETTER}</p>}
-      {isBad(piece) && !tooLong && (
-        <button
-          type="button"
-          className="btn pri mx-1.5 mt-3"
-          onClick={() => {
-            controller.retry(i);
-            onDone?.();
-          }}
-        >
+      {isBad(piece) && !tooLong && !halted && (
+        <button type="button" className="btn pri mx-1.5 mt-3" onClick={() => tryAgain("retry")}>
           Retry this piece
         </button>
       )}
       {isGood(piece) && (
-        <button
-          type="button"
-          className="btn out mx-1.5 mt-3"
-          onClick={() => {
-            controller.again(i);
-            onDone?.();
-          }}
-        >
+        <button type="button" className="btn out mx-1.5 mt-3" onClick={() => tryAgain("again")}>
           Translate again
         </button>
       )}
@@ -93,6 +108,17 @@ function Tiles({ pieces, selected }: { pieces: Piece[]; selected: number | null 
   const page = usePage();
   const many = pieces.length > MAX_PLATES;
   const shown = many ? pieces.filter((p) => p.status === "run" || isBad(p)) : pieces;
+  // The tile with the focus can go away, when its piece is translated. This is read before the
+  // change of the page, and the focus then goes to another part of that piece.
+  const active = document.activeElement;
+  const focused = active instanceof HTMLElement ? active.dataset.tile : undefined;
+  useLayoutEffect(() => {
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    const i = Number(focused);
+    if (focused !== undefined && lost && !shown.some((piece) => piece.i === i)) {
+      partOfPiece(i)?.focus();
+    }
+  });
   if (shown.length === 0) return null;
   const tabStop = shown.find((piece) => piece.i === selected) ?? shown[0];
   return (
@@ -175,10 +201,8 @@ function Headline({ pieces, run }: { pieces: Piece[]; run: RunState | null }) {
   );
 }
 
-function Counts({ pieces }: { pieces: Piece[] }) {
-  const { cache, repairs, notTranslated } = counts({ pieces });
-  const answers = pieces.filter((piece) => piece.stats !== null);
-  const silent = answers.length > 0 && answers.every((p) => p.stats?.repairs === undefined);
+function Counts({ pieces, run }: { pieces: Piece[]; run: RunState | null }) {
+  const { cache, notTranslated } = counts({ pieces });
   return (
     <dl className="kv3">
       <div>
@@ -187,12 +211,46 @@ function Counts({ pieces }: { pieces: Piece[] }) {
       </div>
       <div>
         <dt>Repairs</dt>
-        <dd>{reported(silent ? null : repairs)}</dd>
+        <dd>{reported(repairsOf(pieces, run !== null))}</dd>
       </div>
       <div>
         <dt>Not translated</dt>
         <dd>{fmtNumber(notTranslated)}</dd>
       </div>
+    </dl>
+  );
+}
+
+/** The language that the server found: `English, 99 %`. An opened entry has no confidence. */
+function foundName(languages: Language[], { language, confidence }: Detected): string {
+  const name = languageName(languages, language);
+  return confidence > 0 ? `${name}, ${fmtNumber(confidence)} %` : name;
+}
+
+/** The figures of a text that goes whole, in one request. */
+function Whole({ run }: { run: RunState }) {
+  const languages = useApp((state) => state.languages);
+  // A text with a plan has the language of the plan. A short text has the one of the answer.
+  const ofPlan = useApp((state) => state.detected);
+  const [piece] = run.pieces;
+  const found = piece?.detected ?? ofPlan;
+  let fromCache = "not reported";
+  if (piece?.status === "cache") fromCache = "Yes";
+  else if (piece?.stats?.cache !== undefined) fromCache = "No";
+  return (
+    <dl className="kv" data-testid="whole">
+      {run.input.source === "auto" && (
+        <>
+          <dt>Language found</dt>
+          <dd>{found ? foundName(languages, found) : "not reported"}</dd>
+        </>
+      )}
+      <dt>Pieces</dt>
+      <dd>{fmtNumber(run.pieces.length)}</dd>
+      <dt>From cache</dt>
+      <dd>{fromCache}</dd>
+      <dt>Repairs</dt>
+      <dd>{reported(repairsOf(run.pieces, true))}</dd>
     </dl>
   );
 }
@@ -205,17 +263,19 @@ function Details() {
   const inPieces = useApp((state) => state.view === "pieces");
   const shown = pieces !== null && (pieces.length > 1 || inPieces) ? pieces : null;
   const piece = selected === null ? undefined : shown?.[selected];
+  let alone = <p className="text-sm text-soft">A long text shows its pieces here.</p>;
+  if (run !== null) alone = <Whole run={run} />;
   return (
     <section>
       <h2 className={cn(shown && "sr-only")}>Details</h2>
       {shown === null ? (
-        <p className="text-sm text-soft">A long text shows its pieces here.</p>
+        alone
       ) : (
         <>
           <Headline pieces={shown} run={run} />
           {shown.length > MAX_PLATES && <GoToPiece total={shown.length} />}
           <Tiles pieces={shown} selected={selected} />
-          <Counts pieces={shown} />
+          <Counts pieces={shown} run={run} />
         </>
       )}
       {shown && piece && (
@@ -301,19 +361,50 @@ function RecentList({ onOpened }: { onOpened(): void }) {
   );
 }
 
-function Recent({ onOpened }: { onOpened(): void }) {
+/**
+ * The first click asks: the button says how many translations a second click deletes. After 5 s, at
+ * Esc or when the focus goes away, it is "Clear" again.
+ */
+function ClearButton() {
   const { controller } = usePage();
+  const count = useApp((state) => state.history.length);
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => setArmed(false), ARMED_MS);
+    return () => clearTimeout(timer);
+  }, [armed]);
+  return (
+    <button
+      type="button"
+      className="clear"
+      data-armed={armed || undefined}
+      onClick={() => {
+        setArmed(!armed);
+        if (armed) void controller.clearHistory();
+      }}
+      onBlur={() => setArmed(false)}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !armed) return;
+        event.preventDefault();
+        setArmed(false);
+      }}
+    >
+      {armed
+        ? `Delete ${fmtNumber(count)} ${count === 1 ? "translation" : "translations"}`
+        : "Clear"}
+    </button>
+  );
+}
+
+function Recent({ onOpened }: { onOpened(): void }) {
   const available = useApp((state) => state.historyAvailable);
   const id = useId();
   return (
     <section aria-labelledby={id}>
       <div className="flex items-baseline justify-between">
         <h2 id={id}>Recent, on this computer</h2>
-        {available && (
-          <button type="button" className="clear" onClick={() => void controller.clearHistory()}>
-            Clear
-          </button>
-        )}
+        {available && <ClearButton />}
       </div>
       {available ? (
         <RecentList onOpened={onOpened} />

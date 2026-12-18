@@ -1136,3 +1136,28 @@ describe("the state", () => {
     expect(second.sent).toHaveLength(23);
   });
 });
+
+describe("the language that the server found", () => {
+  const found = { confidence: 87, language: "et" };
+  const detecting = server((_, body) =>
+    json(200, { translatedText: fakeTranslate(body.q), detectedLanguage: found }),
+  );
+
+  // MUTATION: the runner does not keep the language of the answer -> observed red
+  it("a text that goes whole keeps it", async () => {
+    const { runner, now, pass } = withFetch(detecting);
+    runner.start(inputOf("Paragraph 1 is a text.", null, { source: "auto" }));
+    await pass();
+    expect(now().phase).toBe("done");
+    expect(now().pieces[0]?.detected).toEqual(found);
+  });
+
+  // MUTATION: each answer keeps its language -> observed red
+  it("the pieces of a plan do not keep it", async () => {
+    const { runner, now, pass } = withFetch(detecting);
+    runner.start(planned(3, { source: "auto" }));
+    await pass();
+    expect(now().phase).toBe("done");
+    expect(now().pieces.every((piece) => piece.detected === undefined)).toBe(true);
+  });
+});

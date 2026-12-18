@@ -2,7 +2,15 @@
 import { type Api, backoffMs, type Result, type TranslateAnswer } from "./api";
 import { GONE_STEPS_MS, NO_ANSWER, type Timers } from "./planner";
 import { countChars, endsOpen, hasLetters, outsideTags, withoutReferences } from "./text";
-import type { Format, PieceStatus, PlanPiece, Stats, TranslateRequest, Why } from "./types";
+import type {
+  Detected,
+  Format,
+  PieceStatus,
+  PlanPiece,
+  Stats,
+  TranslateRequest,
+  Why,
+} from "./types";
 
 /**
  * One piece to send. `i` is its place in the list, `o` and `n` are in UTF-16 units. `out` is null
@@ -26,6 +34,8 @@ export type Piece = {
   stats: Stats | null;
   ms: number | null;
   retryFailed: boolean;
+  /** The language that the server found for a text that goes whole. */
+  detected?: Detected;
 };
 
 /** `idle` is for a page without a run. A runner never reports it. */
@@ -62,7 +72,7 @@ export type RunState = {
 
 export type SavedRun = { input: RunInput; pieces: Piece[]; activeMs: number };
 
-type Outcome = Pick<Piece, "status" | "why" | "message" | "out">;
+type Outcome = Pick<Piece, "status" | "why" | "message" | "out" | "detected">;
 
 const ANSWERS_FOR_ONE_MORE = 10;
 const WORDS_OF_A_SENTENCE = 5;
@@ -295,7 +305,10 @@ export function createRunner(deps: {
     if (answer.ok) {
       goodAnswers++;
       const more = goodAnswers % ANSWERS_FOR_ONE_MORE === 0 ? 1 : 0;
-      const outcome = judge(q, answer.value, input);
+      const { detected } = answer.value;
+      // The pieces of a plan have the language of the plan.
+      const found = input.pieces === null && detected !== null ? { detected } : {};
+      const outcome = { ...judge(q, answer.value, input), ...found };
       const parallelNow = Math.min(input.parallel, from.parallelNow + more);
       return finish(outcome, answer.value.stats, parallelNow);
     }

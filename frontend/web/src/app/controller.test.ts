@@ -1612,6 +1612,7 @@ describe("the key", () => {
   });
 
   // MUTATION: change() always sets `keyNeeded` to false -> observed red
+  // MUTATION: retry and again do not look for a run -> observed red
   it("a change keeps the question for the key while the boot needs it", async () => {
     const { app, get } = setup("normal", undefined, {
       wrap: () => async () => new Response("{}", { status: 403 }),
@@ -1623,6 +1624,10 @@ describe("the key", () => {
     app.setTarget("et");
     expect(get().keyNeeded).toBe(true);
     app.newTranslation();
+    expect(get().keyNeeded).toBe(true);
+    // A late click on a button of a piece of a run that is gone does nothing.
+    app.retry(0);
+    app.again(0);
     expect(get().keyNeeded).toBe(true);
   });
 
