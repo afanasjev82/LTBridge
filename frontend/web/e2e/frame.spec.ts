@@ -15,6 +15,7 @@ import {
   openPanel,
   PIECES,
   panelButtonOf,
+  paste,
   platesIn,
   QUIET_MS,
   resultOf,
@@ -884,7 +885,8 @@ test("the buttons of the tools row have one top and one height in both views", a
     await page.setViewportSize({ width, height: 800 });
     await expectOneLine(page, `${width} px, the empty writing view`);
   }
-  await type(page, SIXTY);
+  // A paste: after a resize the text box can be inert for a moment (the panel covers it at 360 px).
+  await paste(page, SIXTY);
   await expect(buttonOf(page, "Clear text")).toBeEnabled();
   for (const width of [360, 1280]) {
     await page.setViewportSize({ width, height: 800 });
