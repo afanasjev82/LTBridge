@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "vite/client"]
+  },
+  "include": ["src/**/*.test.ts", "fake", "e2e", "*.config.ts"],
+  "exclude": []
+}

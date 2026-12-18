@@ -8,9 +8,9 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json && vite build",
     "test": "vitest run",
-    "lint": "biome check . && tsc --noEmit",
+    "lint": "biome check . && tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "e2e": "vite build --outDir .e2e-dist && playwright test"
   },
   "dependencies": {

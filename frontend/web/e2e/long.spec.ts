@@ -341,6 +341,7 @@ test("a marked html answer that ends in a tag shows the source", async ({ page, 
   await expect(answerOf(page, 7).getByRole("button", { name: "Retry" })).toBeVisible();
 });
 
+// MUTATION: a piece without an answer gets the state `mark` -> observed red
 test("no answer", async ({ page, fake }) => {
   test.slow(); // The page tries again after 2 s and after 8 s.
   await fake("networkCut");
@@ -354,6 +355,7 @@ test("no answer", async ({ page, fake }) => {
   );
 });
 
+// MUTATION: a 429 ends the piece as a failure -> observed red
 test("429 is waiting, not a failure", async ({ page, fake }) => {
   const server = await fake("normal");
   const { states } = await record(page);
@@ -365,6 +367,7 @@ test("429 is waiting, not a failure", async ({ page, fake }) => {
   await expect(bannerOf(page)).toHaveCount(0);
 });
 
+// MUTATION: cancel ends the run, so nothing is left to continue -> observed red
 test("cancel and continue", async ({ page, fake }) => {
   const server = await fake("normal", { hold: true });
   await open(page);
@@ -464,6 +467,8 @@ test("a stopped run with problems does not call the rest complete", async ({ pag
   await expect(bannerOf(page)).toHaveText("17 pieces are not translated.");
 });
 
+// MUTATION: the name of the file has no `.incomplete-<n>-of-<total>` -> observed red
+// MUTATION: the toast of copy has no number -> observed red
 test("copy and download repeat the number", async ({ page, context, fake }) => {
   await fake("fallbackMark");
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -572,6 +577,7 @@ test("leaving during a run asks first", async ({ page, fake }) => {
   expect(asked).toHaveLength(1);
 });
 
+// MUTATION: a change keeps the run -> observed red
 test("a change after a run starts a new plan", async ({ page, fake }) => {
   await fake("normal");
   await open(page);
