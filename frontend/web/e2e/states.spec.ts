@@ -12,6 +12,7 @@ import {
   expect,
   type Fake,
   goOf,
+  groupSizeOf,
   isPhone,
   longText,
   open,
@@ -257,7 +258,9 @@ const STATES: [string, Reach][] = [
       await fake("normal");
       await open(page);
       await paste(page, longText(240));
-      await expect(platesIn(page, "wait")).toHaveCount(120);
+      await expect(goOf(page)).toHaveText("Translate 240 pieces");
+      const size = await groupSizeOf(page, 240);
+      await expect(platesIn(page, "wait")).toHaveCount(Math.ceil(240 / size));
       await openPanel(page);
       return "page";
     },

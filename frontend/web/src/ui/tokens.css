@@ -258,9 +258,10 @@
     display: flex;
     gap: 2px;
   }
+  /* The bridge groups more pieces in a plate when 4 px plates would not fit (figures.ts). */
   [data-seg] {
     position: relative;
-    min-width: 0;
+    min-width: 4px;
     height: 100%;
     overflow: hidden;
     background: var(--c);

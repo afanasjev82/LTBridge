@@ -8,6 +8,7 @@ import {
   buttonOf,
   expect,
   goOf,
+  groupSizeOf,
   isPhone,
   keptBy,
   longText,
@@ -98,9 +99,12 @@ test("above 120 pieces a plate names all its pieces", async ({ page, fake }) => 
   await open(page);
   await paste(page, longText(240));
   await expect(goOf(page)).toHaveText("Translate 240 pieces");
-  await expect(platesIn(page, "wait")).toHaveCount(120);
-  await expect(plateOf(page, 4)).toHaveAttribute("title", "Pieces 7 to 8: Waiting");
-  await expect(buttonOf(page, "Pieces 7 to 8: Waiting")).toBeVisible();
+  // Two pieces in a plate at 1380 px. A narrow deck has more.
+  const size = await groupSizeOf(page, 240);
+  await expect(platesIn(page, "wait")).toHaveCount(Math.ceil(240 / size));
+  const name = `Pieces ${3 * size + 1} to ${4 * size}: Waiting`;
+  await expect(plateOf(page, 4)).toHaveAttribute("title", name);
+  await expect(buttonOf(page, name)).toBeVisible();
   await expect(page.locator("[data-row]")).toHaveCount(240);
 });
 

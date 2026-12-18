@@ -1,6 +1,13 @@
 // The bridge is the progress bar: a cable on two towers, and a deck with one plate for each piece.
 import { type CSSProperties, useEffect, useRef, useState } from "react";
-import { groupPlates, type Plate, percent, spokenStep } from "../core/figures";
+import {
+  groupPlates,
+  maxPlatesFor,
+  type Plate,
+  percent,
+  pieceOfPlate,
+  spokenStep,
+} from "../core/figures";
 import { counts } from "../core/runner";
 import { type OnPick, onArrows, showPiece, useApp, usePage, usePieces } from "./page";
 import { labelOf, STATE } from "./words";
@@ -123,7 +130,10 @@ export function Bridge({ onPick }: { onPick: OnPick }) {
   const selected = useApp((state) => state.selected);
   const deck = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
-  const plates = pieces ? groupPlates(pieces) : ONE_PLATE;
+  // A narrow deck has fewer plates, so that each plate stays wide enough to see and to click.
+  const plates = pieces ? groupPlates(pieces, maxPlatesFor(width)) : ONE_PLATE;
+  /** A plate of more than one piece selects the piece with a problem, if it has one. */
+  const pieceOf = (plate: Plate | undefined) => (plate && pieces ? pieceOfPlate(pieces, plate) : 0);
   const current = plates.findIndex(
     ({ from, to }) => selected !== null && from <= selected && selected <= to,
   );
@@ -146,7 +156,7 @@ export function Bridge({ onPick }: { onPick: OnPick }) {
         role="group"
         aria-label="Pieces of the text"
         onKeyDown={onArrows((button) => {
-          showPiece(page, plates[Number(button.dataset.seg)]?.from ?? 0);
+          showPiece(page, pieceOf(plates[Number(button.dataset.seg)]));
           // The card would take the focus from the plates.
           onPick(null);
         })}
@@ -166,7 +176,7 @@ export function Bridge({ onPick }: { onPick: OnPick }) {
               aria-current={i === current || undefined}
               tabIndex={i === Math.max(current, 0) ? 0 : -1}
               onClick={(event) => {
-                showPiece(page, from);
+                showPiece(page, pieceOf(plate));
                 onPick(event.currentTarget);
               }}
             />

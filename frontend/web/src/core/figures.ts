@@ -123,6 +123,24 @@ export function groupPlates(pieces: Piece[], max = MAX_PLATES): Plate[] {
   return plates;
 }
 
+/** The narrowest plate and the gap between two plates, in CSS pixels. tokens.css has the same. */
+export const MIN_PLATE_PX = 4;
+export const PLATE_GAP_PX = 2;
+
+/** The number of plates that fit a deck of this width, at most MAX_PLATES. 0 = not measured yet. */
+export function maxPlatesFor(width: number): number {
+  if (!(width > 0)) return MAX_PLATES;
+  const fit = Math.floor((width + PLATE_GAP_PX) / (MIN_PLATE_PX + PLATE_GAP_PX));
+  return Math.max(1, Math.min(MAX_PLATES, fit));
+}
+
+/** The piece that a plate selects: the first with no answer, else the first marked one, else the first. */
+export function pieceOfPlate(pieces: Piece[], { from, to }: Plate): number {
+  const group = pieces.slice(from, to + 1);
+  const worst = group.find((p) => p.status === "fail") ?? group.find((p) => p.status === "mark");
+  return worst?.i ?? from;
+}
+
 /** The share of the sent characters that are finished, whole, from 0 to 100. */
 export function percent(run: RunState): number {
   const total = sumChars(run.pieces);

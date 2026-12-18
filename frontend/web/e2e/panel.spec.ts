@@ -6,6 +6,7 @@ import {
   boxOf,
   expect,
   goOf,
+  groupSizeOf,
   isPhone,
   longText,
   open,
@@ -240,14 +241,17 @@ test("arrow keys move between plates and between tiles", async ({ page, fake }) 
 });
 
 // MUTATION: the tiles show each piece -> observed red
+// MUTATION: a plate click selects the first piece of the plate -> observed red
 test("above 120 pieces", async ({ page, fake }) => {
   const server = await fake("fallbackMark", { hold: true });
   await open(page);
   await openPanel(page);
   await paste(page, longText(300));
   await expect(goOf(page)).toHaveText("Translate 300 pieces");
-  expect(await page.locator("[data-seg]").count()).toBeLessThanOrEqual(120);
-  await expect(plateOf(page, 1)).toHaveAttribute("title", "Pieces 1 to 3: Waiting");
+  const size = await groupSizeOf(page, 300);
+  expect(size).toBeGreaterThanOrEqual(3);
+  await expect(page.locator("[data-seg]")).toHaveCount(Math.ceil(300 / size));
+  await expect(plateOf(page, 1)).toHaveAttribute("title", `Pieces 1 to ${size}: Waiting`);
   await expect(tilesIn(page)).toHaveCount(0);
 
   const field = panelOf(page).getByLabel("Go to piece");
@@ -273,10 +277,36 @@ test("above 120 pieces", async ({ page, fake }) => {
   await expect(goOf(page)).toHaveText("New translation", { timeout: 20_000 });
   await expect(tilesIn(page)).toHaveText(["7", "18"]);
   await expect(panelOf(page).locator(".big")).toHaveText("298 of 300");
+
+  // The plate of pieces 16 to 18 (or more) selects piece 18, which is not translated.
+  await plateOf(page, Math.floor(17 / size) + 1).click();
+  await expect(cardOf(page)).toContainText("Piece 18 of 300");
+  await expect(rowOf(page, 18)).toHaveAttribute("aria-current", "true");
+});
+
+test.describe("a narrow deck", () => {
+  test.use({ viewport: { width: 360, height: 740 } });
+
+  // MUTATION: groupPlates in Bridge.tsx without maxPlatesFor -> observed red
+  test("a plate stays at least 4 px wide, and the plates fit", async ({ page, fake }) => {
+    await fake("normal");
+    await open(page);
+    await paste(page, longText(120));
+    await expect(goOf(page)).toHaveText("Translate 120 pieces");
+    const widths = await page
+      .locator("[data-seg]")
+      .evaluateAll((all) => all.map((plate) => plate.getBoundingClientRect().width));
+    expect(widths.length).toBeLessThan(120);
+    expect(Math.min(...widths)).toBeGreaterThanOrEqual(4);
+    const deck = page.locator(".deck");
+    const fits = await deck.evaluate((element) => element.scrollWidth <= element.clientWidth);
+    expect(fits).toBe(true);
+  });
 });
 
 // MUTATION: a group with a piece that waits is filled as a whole -> observed red
 test("a group of pieces is filled by its share", async ({ page, fake }) => {
+  test.skip(isPhone(page), "A narrow deck has more pieces in a plate. 1380 px has three.");
   const server = await fake("normal", { hold: true });
   await open(page);
   await run(page, longText(300));

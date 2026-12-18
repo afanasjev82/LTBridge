@@ -2,6 +2,7 @@
 // its content security policy, has no error in the console and talks to no other server.
 import { test as base, expect, type Page, type Request } from "@playwright/test";
 import { createFake, type FakeOptions, type Scenario } from "../fake/fake";
+import { maxPlatesFor } from "../src/core/figures";
 
 export { expect };
 
@@ -254,6 +255,11 @@ export const PIECES = TEXT.split("\n\n");
 
 export const platesIn = (page: Page, state: string) =>
   page.locator(`[data-seg][data-st="${state}"]`);
+/** The number of pieces in one plate for a text of `pieces`: a narrow deck groups more of them. */
+export async function groupSizeOf(page: Page, pieces: number): Promise<number> {
+  const width = await page.locator(".deck").evaluate((deck) => deck.clientWidth);
+  return Math.ceil(pieces / maxPlatesFor(width));
+}
 export const plateOf = (page: Page, number: number) => page.locator(`[data-seg="${number - 1}"]`);
 export const rowOf = (page: Page, number: number) => page.locator(`[data-row="${number - 1}"]`);
 export const answerOf = (page: Page, number: number) => page.locator(`[data-out="${number - 1}"]`);

@@ -11,7 +11,10 @@ import {
   fmtTime,
   groupPlates,
   type Kv,
+  MAX_PLATES,
+  maxPlatesFor,
   percent,
+  pieceOfPlate,
   repairsOf,
   saveSpeed,
   spokenStep,
@@ -285,6 +288,40 @@ describe("plates", () => {
     const pieces = [piece(0, "ok", 100), piece(1, "wait", 200)];
     expect(percent(runOf(pieces))).toBe(33);
     expect(percent(runOf([]))).toBe(0);
+  });
+
+  // MUTATION: maxPlatesFor gives MAX_PLATES for each width -> observed red
+  it("a narrow deck has fewer plates, each at least 4 px wide with a 2 px gap", () => {
+    expect(maxPlatesFor(0)).toBe(MAX_PLATES);
+    expect(maxPlatesFor(1268)).toBe(MAX_PLATES);
+    // 331 px: 55 plates of 4 px and 54 gaps of 2 px are 328 px.
+    expect(maxPlatesFor(331)).toBe(55);
+    expect(maxPlatesFor(3)).toBe(1);
+    for (const width of [10, 100, 331, 500, 719, 720]) {
+      const count = maxPlatesFor(width);
+      expect(count * 4 + (count - 1) * 2).toBeLessThanOrEqual(width);
+    }
+    expect(groupPlates(list(120), maxPlatesFor(331)).length).toBeLessThanOrEqual(55);
+  });
+
+  // MUTATION: pieceOfPlate gives the first piece of the plate -> observed red
+  it("a plate selects its first piece with no answer, else its first marked one", () => {
+    const pieces = [
+      piece(0, "ok"),
+      piece(1, "mark"),
+      piece(2, "fail"),
+      piece(3, "mark"),
+      piece(4, "run"),
+      piece(5, "ok"),
+    ];
+    const [first, second] = groupPlates(pieces, 2);
+    if (!first || !second) throw new Error("two plates");
+    expect(pieceOfPlate(pieces, first)).toBe(2);
+    expect(pieceOfPlate(pieces, second)).toBe(3);
+    const good = [piece(0, "ok"), piece(1, "run"), piece(2, "wait")];
+    const [only] = groupPlates(good, 1);
+    if (!only) throw new Error("one plate");
+    expect(pieceOfPlate(good, only)).toBe(0);
   });
 });
 
