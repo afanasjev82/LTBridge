@@ -29,7 +29,8 @@ function Source() {
   }
 
   return (
-    <section className="pane" aria-label="Source">
+    // The gap: the frame of the text box (its focus outline) ends above the buttons, not on them.
+    <section className="pane gap-2" aria-label="Source">
       <textarea
         ref={box}
         dir="auto"
