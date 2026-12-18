@@ -752,12 +752,18 @@
     color: var(--bg);
     font-size: 15px;
   }
+  /* A line of no height between the text and the footer: the toast stands on it. */
+  .toasts {
+    flex: none;
+    position: relative;
+    z-index: 30;
+    height: 0;
+  }
   .toast {
     position: absolute;
     left: 50%;
     bottom: 16px;
     translate: -50% 0;
-    z-index: 30;
     width: max-content;
     max-width: 90%;
     padding: 10px 18px;
@@ -883,9 +889,11 @@
     .pane textarea {
       min-height: 160px;
     }
-    /* The body is as high as its content now: a toast at its end would be out of view. */
-    .toast {
-      position: fixed;
+    /* The body is as high as its content now. The toast stays at the bottom of the window,
+       but never lower than the top of the footer: it does not cover Translate. */
+    .toasts {
+      position: sticky;
+      bottom: 0;
     }
   }
 }

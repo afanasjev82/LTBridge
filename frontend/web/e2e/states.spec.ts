@@ -446,6 +446,7 @@ test.describe("a low window", () => {
   });
 
   // MUTATION: the toast keeps `position: absolute` in the `max-height` block -> observed red
+  // MUTATION: no sticky `.toasts` in the `max-height` block (fix round 2) -> observed red
   test("a toast is in view also at the top of a long page", async ({ page, fake }) => {
     await fake("normal");
     await open(page);
@@ -471,7 +472,54 @@ test.describe("a low window", () => {
     expect(below).toBeGreaterThan(100);
     await expect(toast).toBeInViewport({ ratio: 1 });
   });
+
+  // MUTATION: the toast is `position: fixed` in the `max-height` block (the fix of round 1) -> observed red
+  test("a toast does not cover Translate at the end of the page", async ({ page, fake }) => {
+    await translateIsFreeUnderToast(page, fake);
+  });
 });
+
+test.describe("a low narrow window", () => {
+  test.use({ viewport: { width: 375, height: 500 } });
+
+  // MUTATION: the toast is `position: fixed` in the `max-height` block (the fix of round 1) -> observed red
+  test("a toast does not cover Translate at the end of the page", async ({ page, fake }) => {
+    await translateIsFreeUnderToast(page, fake);
+  });
+});
+
+/** A failure toast stays until it is closed: at the end of the page, Translate is still free. */
+async function translateIsFreeUnderToast(
+  page: Page,
+  fake: (scenario: Scenario) => Promise<Fake>,
+): Promise<void> {
+  await fake("normal");
+  await open(page);
+  await paste(page, TEXT);
+  await expect(page.locator("[data-row]")).toHaveCount(24);
+  // Two dropped files: the first opens, and a toast that stays says so.
+  await page.evaluate(() => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(["The text of the file."], "first.txt"));
+    dataTransfer.items.add(new File(["Another file."], "second.txt"));
+    for (const type of ["dragover", "drop"]) {
+      const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer });
+      document.querySelector("header")?.dispatchEvent(event);
+    }
+  });
+  const toast = page.locator(".toast");
+  await expect(toast).toHaveCount(1);
+  await expect(toast.getByRole("button", { name: "Close the message" })).toHaveCount(1);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(goOf(page)).toBeInViewport({ ratio: 1 });
+  await expect(toast).toBeInViewport({ ratio: 1 });
+  const hit = await goOf(page).evaluate((button) => {
+    const box = button.getBoundingClientRect();
+    const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return top !== null && button.contains(top);
+  });
+  expect(hit).toBe(true);
+}
 
 // MUTATION: no `dir="auto"` on the text box -> observed red
 test("right to left", async ({ page, fake }) => {

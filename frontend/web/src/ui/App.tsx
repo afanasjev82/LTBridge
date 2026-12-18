@@ -74,7 +74,7 @@ function Toast() {
     return () => clearTimeout(timer);
   }, [toast, id, short, controller]);
   return (
-    <div role="status">
+    <div role="status" className="toasts">
       {toast !== null && (
         <div className="toast" key={id}>
           <p>{toast}</p>
@@ -260,8 +260,8 @@ export function App() {
         </main>
         {panelOpen && <Panel onOpened={closeOnPhone} onPiece={showOnPhone} />}
         <CardWindow at={panelOpen ? null : pickedAt} onClose={() => setPickedAt(null)} />
-        <Toast />
       </div>
+      <Toast />
       <Footer />
       <EncodingDialog />
       {dragging && (
