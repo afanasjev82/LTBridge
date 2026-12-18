@@ -1,12 +1,17 @@
 @import "tailwindcss" source(none);
 @source "./";
 
-/* The theme is on <html>. The script in the head sets it before the first paint. */
+/*
+ * The theme is on <html>. The script in the head sets it before the first paint. Without the
+ * script (a wrong hash in the policy) the light tokens are the default, and a dark system gets
+ * the dark tokens: the block in the media query is a copy of the dark block. Change both.
+ */
 :root {
   --ui: "Golos Text Variable", system-ui, sans-serif;
   --read: "Literata Variable", Georgia, serif;
   --r: 4px;
 }
+:root,
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #fff;
@@ -42,6 +47,26 @@
   --badbg: #463733;
   --sel: #3a2622;
   --side: #2a201d;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --bg: #1f1715;
+    --card: #1f1715;
+    --ink: #f4ebe8;
+    --soft: #b3a39e;
+    --line: #3d302d;
+    --acc: #f06a5c;
+    --on: #1f1715;
+    --cache: #8f4139;
+    --wait: #4a3c38;
+    --warn: #f2c14e;
+    --warnbg: #3d3013;
+    --bad: #fff;
+    --badbg: #463733;
+    --sel: #3a2622;
+    --side: #2a201d;
+  }
 }
 
 @theme inline {

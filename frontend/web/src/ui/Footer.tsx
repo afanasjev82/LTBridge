@@ -53,8 +53,8 @@ function FigureList() {
 
   const all = run && figures(run, copied, now);
   const { charsDone, timeMs, leftMs, tokensIn, tokensOut, speed } = all ?? {};
-  // Before a run there is nothing to report. The page never shows a 0 for that.
-  const absent = run === null ? "not measured" : running ? "measuring" : "not reported";
+  // A figure without data says so, as the design says. The page never shows a 0 for that.
+  const absent = "not reported";
   return (
     <dl className="fig">
       <Figure name="Characters" id="chars">

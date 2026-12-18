@@ -27,6 +27,7 @@ const SIXTY = "The bridge opens at eight, and the first boat waits already.";
 
 const themeOf = (page: Page) => page.locator("html");
 
+// MUTATION: the figures say "not measured" before a run -> observed red
 test("the empty page", async ({ page, fake }) => {
   await fake("normal");
   await openPage(page);
@@ -58,7 +59,7 @@ test("the empty page", async ({ page, fake }) => {
 
   await expect(page.getByTestId("figure-chars")).toHaveText("0");
   for (const name of ["time", "tokens", "speed"]) {
-    await expect(page.getByTestId(`figure-${name}`)).toHaveText("not measured");
+    await expect(page.getByTestId(`figure-${name}`)).toHaveText("not reported");
   }
   await expect(page.getByTestId("go")).toHaveText("Translate");
   await expect(page.getByTestId("go")).toBeDisabled();
@@ -238,6 +239,20 @@ test("a sample is translated from English into another language", async ({ page,
   await buttonOf(page, "Try a long text").click();
   await expect(buttonOf(page, "Source language: English")).toBeVisible();
   await expect(buttonOf(page, "Target language: Estonian")).toBeVisible();
+});
+
+// MUTATION: the figures say "measuring" while a run waits for its first answer -> observed red
+test("a figure without data says not reported also during a run", async ({ page, fake }) => {
+  const server = await fake("normal", { hold: true });
+  await openPage(page);
+  await type(page, SIXTY);
+  await goOf(page).click();
+  await expect(goOf(page)).toHaveText("Cancel");
+  for (const name of ["tokens", "speed"]) {
+    await expect(page.getByTestId(`figure-${name}`)).toHaveText("not reported");
+  }
+  server.release();
+  await expect(resultOf(page)).toBeVisible();
 });
 
 test("figures without data say not reported", async ({ page, fake }) => {
@@ -541,6 +556,31 @@ test("the panel opens and closes", async ({ page, fake }) => {
   await button.click();
   await expect(button).toHaveAttribute("aria-expanded", String(!start));
   await expect(panel).toBeVisible({ visible: !start });
+});
+
+// MUTATION: the light tokens only on :root[data-theme="light"] -> observed red
+test("the colours do not need the theme script", async ({ page, fake }) => {
+  await fake("normal");
+  // A wrong hash in the policy, or a changed file, stops the script in the head.
+  await page.route("/", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(/<script>[^<]*ltbridge\.theme[^<]*<\/script>/, "");
+    await route.fulfill({ response, body });
+  });
+  await openPage(page);
+  await expect(themeOf(page)).not.toHaveAttribute("data-theme", /./);
+  const colours = () =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.body);
+      return { bg: style.backgroundColor, ink: style.color };
+    });
+  for (const [colorScheme, bg, ink] of [
+    ["light", "rgb(255, 255, 255)", "rgb(35, 27, 25)"],
+    ["dark", "rgb(31, 23, 21)", "rgb(244, 235, 232)"],
+  ] as const) {
+    await page.emulateMedia({ colorScheme });
+    await expect.poll(colours).toEqual({ bg, ink });
+  }
 });
 
 test.describe("a dark system", () => {

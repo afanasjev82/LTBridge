@@ -263,6 +263,34 @@ test("a slow start says that the page connects", async ({ page, fake }) => {
   await expect(lineOf(page)).toHaveCount(0);
 });
 
+// MUTATION: the list says "No such language." before the server has answered -> observed red
+test("the language list before the server has answered", async ({ page, fake }) => {
+  await fake("normal");
+  const free = await hold(page, "/languages");
+  await page.goto("/");
+  await buttonOf(page, "Target language: English").click();
+  const list = page.getByRole("dialog");
+  await expect(list).toContainText("Loading languages");
+  await expect(list).not.toContainText("No such language.");
+  free();
+  await expect(list.getByRole("option", { name: "Estonian" })).toBeVisible();
+  await expect(list).not.toContainText("Loading languages");
+});
+
+// MUTATION: the list says "Loading languages" after the start has failed -> observed red
+test("the language list after a failed start", async ({ page, fake }) => {
+  await fake("normal");
+  await page.route("**/languages", (route) =>
+    route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"Broken"}' }),
+  );
+  await page.goto("/");
+  await expect(lineOf(page)).toBeVisible();
+  await buttonOf(page, "Target language: English").click();
+  const list = page.getByRole("dialog");
+  await expect(list).toContainText("The languages are not known yet.");
+  await expect(list).not.toContainText("Loading languages");
+});
+
 // MUTATION: the main button does not show the wait for the plan -> observed red
 test("Translate says Preparing while it waits for its plan", async ({ page, fake }) => {
   await fake("normal");

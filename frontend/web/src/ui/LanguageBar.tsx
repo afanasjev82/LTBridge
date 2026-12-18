@@ -8,9 +8,17 @@ import { languageName } from "./words";
 
 type Option = Pick<Language, "code" | "name">;
 
-/** A search field with the list of the languages that fit. The focus stays in the field. */
-function LanguageList(props: { options: Option[]; chosen: string; onPick(code: string): void }) {
-  const { options, chosen, onPick } = props;
+/**
+ * A search field with the list of the languages that fit. The focus stays in the field.
+ * `unknown` says why the server list is empty: it shows in the place of "No such language.".
+ */
+function LanguageList(props: {
+  options: Option[];
+  chosen: string;
+  unknown: string | null;
+  onPick(code: string): void;
+}) {
+  const { options, chosen, unknown, onPick } = props;
   const [query, setQuery] = useState("");
   const [at, setAt] = useState(() => options.findIndex(({ code }) => code === chosen));
   const id = useId();
@@ -66,7 +74,11 @@ function LanguageList(props: { options: Option[]; chosen: string; onPick(code: s
           </div>
         ))}
       </div>
-      {found.length === 0 && <p className="m-1.5 text-soft">No such language.</p>}
+      {unknown !== null ? (
+        <p className="m-1.5 text-soft">{unknown}</p>
+      ) : (
+        found.length === 0 && <p className="m-1.5 text-soft">No such language.</p>
+      )}
     </>
   );
 }
@@ -75,6 +87,7 @@ function LanguageButton({ side }: { side: "source" | "target" }) {
   const { controller, draft } = usePage();
   const [open, setOpen] = useState(false);
   const languages = useApp((state) => state.languages);
+  const down = useApp((state) => state.boot.kind === "down");
   const chosen = useApp((state) => state[side]);
   const detected = useApp((state) => state.detected);
 
@@ -83,6 +96,10 @@ function LanguageButton({ side }: { side: "source" | "target" }) {
   const label = side === "source" ? "Source language" : "Target language";
   const auto = { code: "auto", name: languageName([], "auto") };
   const options: Option[] = side === "source" ? [auto, ...languages] : languages;
+  // The list of the server is empty only before the server has answered, or after a failed start.
+  let unknown: string | null = null;
+  if (languages.length === 0)
+    unknown = down ? "The languages are not known yet." : "Loading languages";
 
   function pick(code: string): void {
     setOpen(false);
@@ -105,7 +122,7 @@ function LanguageButton({ side }: { side: "source" | "target" }) {
   );
   return (
     <Popover trigger={trigger} label={label} open={open} onOpenChange={setOpen}>
-      <LanguageList options={options} chosen={chosen} onPick={pick} />
+      <LanguageList options={options} chosen={chosen} unknown={unknown} onPick={pick} />
     </Popover>
   );
 }

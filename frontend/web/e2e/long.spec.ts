@@ -153,7 +153,7 @@ test("the estimate needs an earlier run", async ({ page, fake }) => {
   await open(page);
   await paste(page, TEXT);
   await expect(platesIn(page, "wait")).toHaveCount(24);
-  await expect(timeOf(page)).toHaveText("not measured");
+  await expect(timeOf(page)).toHaveText("not reported");
   await goOf(page).click();
   await expect(goOf(page)).toHaveText("New translation");
   await clickGo(page);
