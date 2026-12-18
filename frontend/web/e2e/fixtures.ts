@@ -126,6 +126,13 @@ export const panelButtonOf = (page: Page) => buttonOf(page, "Details and recent 
 export const isPhone = (page: Page) => (page.viewportSize()?.width ?? 0) < 760;
 export const panelOf = (page: Page) => page.getByTestId("panel");
 
+/**
+ * No event says that nothing happened. The page acts on an input within one step: the text box
+ * gives its text 150 ms after the last input (STEP_MS in draft.ts). A check that nothing changed
+ * later waits four times that, so a slow machine does not make it pass by chance.
+ */
+export const QUIET_MS = 600;
+
 /** On a phone the panel starts closed. An open panel stays open. */
 export async function openPanel(page: Page) {
   if (isPhone(page) && (await panelOf(page).count()) === 0) await panelButtonOf(page).click();

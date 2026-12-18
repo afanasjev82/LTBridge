@@ -1,6 +1,7 @@
 // A text of many pieces: the plan, the run, and above all that an incomplete result says so.
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
+import { DOUBLE_CLICK_MS, JUST_ENDED_MS } from "../src/ui/timing";
 import {
   answerOf,
   bannerOf,
@@ -35,7 +36,7 @@ const timeOf = (page: Page) => page.getByTestId("figure-time");
 
 /** The main button ignores a click that comes too soon after another click or the end of a run. */
 async function clickGo(page: Page) {
-  await page.waitForTimeout(1100);
+  await page.waitForTimeout(JUST_ENDED_MS + 100);
   await goOf(page).click();
 }
 
@@ -430,24 +431,33 @@ test("a click on Cancel that comes too late deletes nothing", async ({ page, fak
   await run(page);
   await expect(platesIn(page, "run")).toHaveCount(5);
   await expect(goOf(page)).toHaveText("Cancel");
-  // One click at the moment when the button changes, and one that is no double click with it.
-  const clicks = await goOf(page).evaluateHandle((button: HTMLElement) => {
-    const names: (string | null)[] = [];
+  // One click at the moment when the button changes, and one that is no double click with it:
+  // between DOUBLE_CLICK_MS and JUST_ENDED_MS after it. A timer never fires early, so it is near
+  // the first limit: the most room for a late timer.
+  const later = DOUBLE_CLICK_MS + 100;
+  const clicks = await goOf(page).evaluateHandle((button: HTMLElement, later) => {
+    const done: { name: string | null; at: number }[] = [];
     const click = () => {
-      names.push(button.textContent);
+      done.push({ name: button.textContent, at: performance.now() });
       button.click();
     };
     const observer = new MutationObserver(() => {
       observer.disconnect();
       click();
-      setTimeout(click, 600);
+      setTimeout(click, later);
     });
     observer.observe(button, { childList: true, characterData: true, subtree: true });
-    return names;
-  });
+    return done;
+  }, later);
   server.release();
   await expect(platesIn(page, "ok")).toHaveCount(24);
-  await expect.poll(() => clicks.jsonValue()).toEqual(["New translation", "New translation"]);
+  const names = async () => (await clicks.jsonValue()).map(({ name }) => name);
+  await expect.poll(names).toEqual(["New translation", "New translation"]);
+  // A timer of the page can come late on a busy machine. The second click is then no longer
+  // in the time after the end of the run, and the test would prove nothing.
+  const [first, second] = await clicks.jsonValue();
+  const gap = (second?.at ?? 0) - (first?.at ?? 0);
+  test.skip(gap >= JUST_ENDED_MS, `The second click came ${Math.round(gap)} ms late.`);
   await expect(page.locator("[data-row]")).toHaveCount(24);
   await expect(answerOf(page, 24)).toHaveText(PIECES[23]?.toUpperCase() ?? "none");
   await buttonOf(page, "Edit text").click();
@@ -476,9 +486,17 @@ test("Ctrl+Enter on a finished text retries only what is not translated", async 
   expect(sent()).toBe(26);
 
   await page.keyboard.press("Control+Enter");
-  await page.waitForTimeout(300);
+  // A later request is the proof that the key sent nothing: the page sends in order, so a request
+  // of the key would come before the one of "Translate again".
+  await plateOf(page, 3).click();
+  await page.getByTestId("card").getByRole("button", { name: "Translate again" }).click();
+  await expect.poll(sent).toBe(27);
   await expect(platesIn(page, "ok")).toHaveCount(24);
-  expect(sent()).toBe(26);
+  expect(JSON.parse(server.log.at(-1)?.body ?? "{}")).toMatchObject({
+    q: PIECES[2],
+    no_cache: true,
+  });
+  expect(sent()).toBe(27);
   expect(await keptBy(page)).toBe(1);
 });
 

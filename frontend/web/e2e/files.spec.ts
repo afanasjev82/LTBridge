@@ -16,6 +16,7 @@ import {
   panelOf,
   paste,
   platesIn,
+  QUIET_MS,
   run,
   savesOf,
   TEXT,
@@ -298,13 +299,14 @@ test("a file above planBytes", async ({ page, fake }) => {
   );
   await expect(cardOf(page)).toHaveCount(0);
   await expect(boxOf(page)).toHaveValue("");
-  await page.waitForTimeout(700);
-  expect(plansOf(server)).toHaveLength(0);
 
   // The same file can be chosen again, and another one takes the message away.
-  await choose(page, "log.txt", "One line.");
-  await expect(boxOf(page)).toHaveValue("One line.");
+  await choose(page, "log.txt", TEXT);
+  await expect(page.locator("[data-row]")).toHaveCount(24);
   await expect(lineOf(page)).toHaveCount(0);
+  // The plan of the second file is the proof that the first one asked for none: the page asks in
+  // order, so a plan of the first file would come before it.
+  expect(plansOf(server).map(({ q }) => q)).toEqual([TEXT]);
 });
 
 // MUTATION: a file of an unknown type opens as text -> observed red
@@ -381,7 +383,7 @@ test("a typed text is kept when a file opens", async ({ page, fake }) => {
   await expect(toastOf(page)).toHaveText(KEPT);
   await expect(boxOf(page)).toHaveValue("The text of the file.");
   // The text box does not give its old text later.
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(QUIET_MS);
   await expect(cardOf(page)).toBeVisible();
   await expect(boxOf(page)).toHaveValue("The text of the file.");
 
@@ -400,11 +402,11 @@ async function typeDuringKeep(page: Page, saves: Saves, openIt: () => Promise<vo
   await saves.typeAndRelease(more);
   await expect.poll(() => keptBy(page)).toBe(1);
   // The page uses the end of the write with no timer, so it has done so by now.
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(QUIET_MS);
   await expect(boxOf(page)).toHaveValue(more);
   // The text box does not lose the text later.
   await saves.resume();
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(QUIET_MS);
   await expect(boxOf(page)).toHaveValue(more);
   await expect(cardOf(page)).toHaveCount(0);
   // The page says why the file did not open.

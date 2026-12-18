@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
+import { DOUBLE_CLICK_MS } from "../src/ui/timing";
 import {
   boxOf,
   buttonOf,
@@ -15,6 +16,7 @@ import {
   PIECES,
   panelButtonOf,
   platesIn,
+  QUIET_MS,
   resultOf,
   run,
   TEST_ERROR,
@@ -355,14 +357,14 @@ test("a double click on the main button is one click", async ({ page, fake }) =>
   await button.dblclick();
   // The second click has reached the page when `dblclick` returns.
   await expect(button).toHaveText("Cancel");
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(QUIET_MS);
   await expect(button).toHaveText("Cancel");
   expect(server.log.filter((request) => request.path === "/translate")).toHaveLength(1);
 
   // The other way round: the second click on Cancel does not start the run again.
   await button.dblclick();
   await expect(button).toHaveText("Continue, 1 left");
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(QUIET_MS);
   await expect(button).toHaveText("Continue, 1 left");
 
   await button.click();
@@ -388,7 +390,8 @@ test("a click on Cancel that comes too late does not translate again", async ({ 
   server.release();
   await expect(resultOf(page)).toHaveText(SIXTY.toUpperCase());
   const sent = () => server.log.filter((request) => request.path === "/translate").length;
-  await page.waitForTimeout(600); // The next click is no double click, but the run just ended.
+  // The next click is no double click, but the run just ended.
+  await page.waitForTimeout(DOUBLE_CLICK_MS + 100);
   expect(sent()).toBe(1);
 
   // A new text can start at once.
@@ -446,7 +449,7 @@ test("a key that is held down acts one time", async ({ page, fake }) => {
   await expect(resultOf(page)).toBeVisible();
   // Playwright sends the second `down` of a key with `repeat`.
   await page.keyboard.down("Enter");
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(QUIET_MS);
   await page.keyboard.up("Enter");
   expect(server.log.filter((request) => request.path === "/translate")).toHaveLength(1);
   expect(await boxOf(page).inputValue()).toBe(SIXTY);
@@ -455,7 +458,7 @@ test("a key that is held down acts one time", async ({ page, fake }) => {
   await page.keyboard.down("S");
   await expect(buttonOf(page, "Source language: English")).toBeVisible();
   await page.keyboard.down("S");
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(QUIET_MS);
   await expect(buttonOf(page, "Source language: English")).toBeVisible();
   await page.keyboard.up("S");
   await page.keyboard.up("Shift");

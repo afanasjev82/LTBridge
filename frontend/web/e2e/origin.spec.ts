@@ -1,5 +1,6 @@
 // Each request of the page goes to its own origin, with no query string and no word of the text.
 import type { Page } from "@playwright/test";
+import { JUST_ENDED_MS } from "../src/ui/timing";
 import {
   bannerOf,
   buttonOf,
@@ -45,7 +46,7 @@ test("no request leaves the origin of the page", async ({ page, fake, baseURL })
   await expect(platesIn(page, "ok")).toHaveCount(24);
 
   // The main button ignores a click that comes too soon after the end of a run.
-  await page.waitForTimeout(1100);
+  await page.waitForTimeout(JUST_ENDED_MS + 100);
   await goOf(page).click();
   await choose(page, "harbour.txt", FILE);
   await expect(page.getByTestId("file")).toContainText("harbour.txt");

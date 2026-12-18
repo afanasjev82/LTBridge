@@ -14,12 +14,9 @@ import { sizeRefusal } from "../core/route";
 import { counts, type Phase } from "../core/runner";
 import { copy, download, go, newTranslation, useApp, usePage } from "./page";
 import { Icon } from "./parts/icons";
+import { DOUBLE_CLICK_MS, JUST_ENDED_MS } from "./timing";
 
 const TICK_MS = 250;
-/** Two clicks within this time are a double click. */
-const DOUBLE_CLICK_MS = 500;
-/** A click within this time after the end of a run was meant for "Cancel". */
-const JUST_ENDED_MS = 1000;
 
 /** The time of now, again and again while `running`. */
 function useNow(running: boolean): number {

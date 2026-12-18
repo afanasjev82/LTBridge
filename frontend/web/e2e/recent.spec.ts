@@ -17,6 +17,7 @@ import {
   panelButtonOf,
   panelOf,
   platesIn,
+  QUIET_MS,
   resultOf,
   run,
   savesOf,
@@ -196,7 +197,7 @@ test("an entry opens also when the text box has a new text", async ({ page, fake
     document.querySelector<HTMLElement>("[data-entry]")?.click();
   });
   await expect(platesIn(page, "ok")).toHaveCount(24);
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(QUIET_MS);
   await expect(platesIn(page, "ok")).toHaveCount(24);
   await buttonOf(page, "Edit text").click();
   await expect(boxOf(page)).toHaveValue(TEXT);
@@ -267,11 +268,11 @@ test("a text typed while the old text is kept stays, and the entry does not open
   await saves.typeAndRelease(more);
   await expect.poll(() => keptBy(page)).toBe(3);
   // The page uses the end of the write with no timer, so it has done so by now.
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(QUIET_MS);
   await expect(boxOf(page)).toHaveValue(more);
   // The text box does not lose the text later.
   await saves.resume();
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(QUIET_MS);
   await expect(boxOf(page)).toHaveValue(more);
   await expect(entriesIn(page)).toHaveCount(3);
   await expect(entriesIn(page).first()).toContainText(typed);
@@ -551,6 +552,7 @@ test("an entry that opens on a phone gives the focus to the panel button", async
 });
 
 // MUTATION: the switch changes only itself -> observed red
+// MUTATION: `save` in history.ts does not look at the switch -> observed red
 test("the switch stops new entries", async ({ page, fake }) => {
   await fake("normal");
   await open(page);
@@ -562,20 +564,20 @@ test("the switch stops new entries", async ({ page, fake }) => {
   await switchOf(page).click();
   await expect(switchOf(page)).not.toBeChecked();
   await translateShort(page, "Two texts.");
-  await page.waitForTimeout(300);
   await expect(entriesIn(page)).toHaveCount(1);
 
   await reload(page);
   await expect(switchOf(page)).not.toBeChecked();
   await expect(entriesIn(page)).toHaveCount(1);
   await translateShort(page, "Three texts.");
-  await page.waitForTimeout(300);
-  expect(await keptBy(page)).toBe(1);
 
+  // The page saves one after the other. When the save of "Four texts." is done, a save of
+  // "Three texts." would be done too: so the count after it is the proof, with no fixed wait.
   await switchOf(page).click();
   await translateShort(page, "Four texts.");
   await expect(entriesIn(page)).toHaveCount(2);
   await expect(entriesIn(page).first()).toContainText("Four texts.");
+  expect(await keptBy(page)).toBe(2);
 });
 
 // MUTATION: the history keeps 31 -> observed red
