@@ -49,6 +49,8 @@ export function createHistory(
   /**
    * `spared` gives the id of one more entry that the limit does not remove. It is called after the
    * entry is stored, because the page can choose another entry while the save runs.
+   * `slim` is for an entry above the size limit, or for one that the store refused and that has no
+   * full entry yet. A refused update of a full entry gives `failed` and keeps the older entry.
    */
   save(e: HistoryEntry, spared?: () => string | null): Promise<SaveResult>;
   /** False when the browser refused: the entries are then still there. */
@@ -127,7 +129,14 @@ export function createHistory(
         await prune(e.id, spared);
         return "saved";
       } catch {
-        // Fall through to the slim form.
+        // The slim form must not take the place of a full entry: that is the only copy of an
+        // older state of the run. When the store cannot be read, it can hold one.
+        try {
+          const rows = await backend.all();
+          if (rows.some((row) => row.id === e.id && !row.slim)) return "failed";
+        } catch {
+          return "failed";
+        }
       }
     }
     try {

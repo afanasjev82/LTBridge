@@ -158,6 +158,46 @@ describe("history", () => {
     expect(backend.rows.get("a")?.slim).toBe(true);
   });
 
+  // A full store can refuse an update of a run. The older full entry is the only copy outside the
+  // page, so it stays, and the page says that the update was not kept.
+  // MUTATION: a failed full put always writes the slim form -> observed red
+  it("a failed update keeps the older full entry", async () => {
+    let full = false;
+    const backend = memoryBackend({ failPut: (e) => full && e.run !== null });
+    const h = createHistory(backend, memoryKv());
+    expect(await h.save(entry("a", 1, "first"))).toBe("saved");
+    full = true;
+    expect(await h.save(entry("a", 2, "second"))).toBe("failed");
+    expect(backend.rows.get("a")).toEqual(entry("a", 1, "first"));
+  });
+
+  // MUTATION: the slim form also when the store cannot be read -> observed red
+  it("a failed update fails when the store cannot be read", async () => {
+    const backend = memoryBackend({ failPut: (e) => e.run !== null && e.savedMs > 1 });
+    const h = createHistory({ ...backend, all: refuses }, memoryKv());
+    expect(await h.save(entry("a", 1, "first"))).toBe("saved");
+    expect(await h.save(entry("a", 2, "second"))).toBe("failed");
+    expect(backend.rows.get("a")).toEqual(entry("a", 1, "first"));
+  });
+
+  // MUTATION: each row of the id counts as a full row -> observed red
+  it("a failed update of a slim entry gives a slim entry again", async () => {
+    const backend = memoryBackend({ failPut: (e) => e.run !== null });
+    const h = createHistory(backend, memoryKv());
+    expect(await h.save(entry("a", 1))).toBe("slim");
+    expect(await h.save(entry("a", 2))).toBe("slim");
+    expect(backend.rows.get("a")).toMatchObject({ savedMs: 2, slim: true, run: null });
+  });
+
+  // MUTATION: an entry above the limit also looks for a full row -> observed red
+  it("an entry above the limit is slim, also over a full entry", async () => {
+    const backend = memoryBackend();
+    const h = createHistory(backend, memoryKv(), { maxBytes: 2000 });
+    expect(await h.save(entry("a", 1))).toBe("saved");
+    expect(await h.save(entry("a", 2, "x".repeat(3000)))).toBe("slim");
+    expect(backend.rows.get("a")).toMatchObject({ savedMs: 2, slim: true, run: null });
+  });
+
   it("a store that always throws gives failed and no exception", async () => {
     const backend = memoryBackend({ failPut: () => true });
     const h = createHistory(backend, memoryKv());
