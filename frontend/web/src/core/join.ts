@@ -21,6 +21,8 @@ const placeOf = ({ o, n }: { o: number; n: number }) => `${o} ${n}`;
  * The text with each translated piece in its place. `plan: null` is one answer for the whole text.
  * A part with no answer for exactly this place, or with an empty one, keeps its source text.
  * With `eol: "crlf"` each answer gets the line ends of the file. A source slice is never changed.
+ * The server removes the outer whitespace of the one answer, so with `plan: null` the outer
+ * whitespace of the source goes around it.
  */
 export function joinResult(
   text: string,
@@ -30,8 +32,15 @@ export function joinResult(
 ): string {
   const withEol = (out: string) => (eol === "crlf" ? withCrlf(out) : out);
   const outOf = new Map(pieces.map((piece) => [placeOf(piece), piece.out]));
+  if (plan === null) {
+    const out = outOf.get(placeOf({ o: 0, n: text.length }))?.trim();
+    if (!out) return text;
+    const lead = text.length - text.trimStart().length;
+    const tail = text.trimEnd().length;
+    return text.slice(0, lead) + withEol(out) + text.slice(Math.max(lead, tail));
+  }
   let result = "";
-  for (const each of plan ?? [{ o: 0, n: text.length, t: true }]) {
+  for (const each of plan) {
     const out = each.t ? outOf.get(placeOf(each)) : null;
     if (out?.trim()) result += withEol(out);
     else result += text.slice(each.o, each.o + each.n);

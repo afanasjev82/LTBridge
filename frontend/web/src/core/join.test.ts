@@ -110,6 +110,21 @@ describe("joinResult", () => {
     expect(joinResult("a\nbc", null, answer, "mixed")).toBe("A\nB\r\nC");
   });
 
+  // The real server removes the outer whitespace of the answer to a whole text.
+  // MUTATION: with no plan the result is only the answer -> observed red
+  it("no plan: the outer whitespace of the source stays around the answer", () => {
+    expect(joinResult("  Hello world\r\n", null, [piece(0, 0, 15, "HALLO WELT")], "crlf")).toBe(
+      "  HALLO WELT\r\n",
+    );
+    const q = "\r\n\r\n\tOne\r\ntwo.\r\n \r\n";
+    const one = [piece(0, 0, q.length, "EINS\nZWEI.")];
+    expect(joinResult(q, null, one, "crlf")).toBe("\r\n\r\n\tEINS\r\nZWEI.\r\n \r\n");
+    // An answer that still has outer whitespace does not get it two times.
+    const spaced = [piece(0, 0, q.length, "\n EINS\nZWEI.\n")];
+    expect(joinResult(q, null, spaced, "crlf")).toBe("\r\n\r\n\tEINS\r\nZWEI.\r\n \r\n");
+    expect(joinResult("\nabc\n", null, [piece(0, 0, 5, "ABC")], "lf")).toBe("\nABC\n");
+  });
+
   it("no plan: the source stays as it is", () => {
     const q = "A\nB\r\nC";
     expect(joinResult(q, null, [piece(0, 0, q.length, null)], "crlf")).toBe(q);
