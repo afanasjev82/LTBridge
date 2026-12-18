@@ -125,6 +125,8 @@ export type AppState = {
   history: HistoryEntry[];
   /** "Undo clear" can put back the text of the last clear, see `clearText`. */
   canUndoClear: boolean;
+  /** The last offer of "Undo clear" ended because its time was over, not by an action. */
+  undoClearTimedOut: boolean;
   /** The browser refused to read the list. */
   historyFailed: boolean;
   historyAvailable: boolean;
@@ -134,9 +136,13 @@ export type AppState = {
 /** What the button "Undo" puts back: the text and the state of a result that a change dropped. */
 type Dropped = { text: string; state: Partial<AppState> & { run: RunState } };
 
-/** What "Undo clear" puts back. `stop` ends the timer of the offer. */
-type Cleared = Pick<AppState, "source" | "target" | "format" | "file"> & {
+/**
+ * What "Undo clear" puts back. `result` is the result that the clear dropped, with the text and the
+ * rest of its state. `stop` ends the timer of the offer.
+ */
+type Cleared = Pick<AppState, "source" | "target" | "format" | "file" | "view"> & {
   text: string;
+  result: Dropped | null;
   stop: AbortController;
 };
 
@@ -395,8 +401,9 @@ export function createController(deps: Deps): {
   summary(): string | null;
   /**
    * Empties the text as a new text does: a file closes, and a result is dropped as by each change.
-   * Not while a run is active. For `UNDO_CLEAR_MS`, until the text changes, `undoClear` can put
-   * back the text, the languages, the format and the file.
+   * Not while a run is active. For `UNDO_CLEAR_MS`, until the next change of the text, a language
+   * or the format, `undoClear` can put back the text, the languages, the format, the file and the
+   * result that the clear dropped: the page then looks as before the clear.
    */
   clearText(): void;
   undoClear(): void;
@@ -437,6 +444,7 @@ export function createController(deps: Deps): {
     keySaved: key !== null,
     history: [],
     canUndoClear: false,
+    undoClearTimedOut: false,
     historyFailed: false,
     historyAvailable: history.available,
     keep: history.keep(),
@@ -504,12 +512,15 @@ export function createController(deps: Deps): {
 
   const say = (text: string, tone?: Tone) => store.set(toastOf(text, tone));
 
-  /** Each other text ends the offer of "Undo clear": then it would delete a text. */
-  function endUndoClear(): void {
+  /**
+   * Each other text ends the offer of "Undo clear": then it would delete a text. So does each other
+   * change of a language or the format: then it would undo the choice of the user.
+   */
+  function endUndoClear(timedOut = false): void {
     if (cleared === null) return;
     cleared.stop.abort();
     cleared = null;
-    store.set({ canUndoClear: false });
+    store.set({ canUndoClear: false, undoClearTimedOut: timedOut });
   }
 
   /** The page asks for the key. With a key the server has refused that key. */
@@ -769,16 +780,16 @@ export function createController(deps: Deps): {
 
   /**
    * The old result is not valid any more, and a new plan starts. `tell` = false for an open, which
-   * has kept the old text first.
+   * has kept the old text first. Gives the result that the change dropped, when it told the user.
    */
   function change(
     patch: Partial<AppState>,
     when: "now" | "later" = "now",
     newText = text,
     tell = true,
-  ): void {
+  ): Dropped | null {
     leave();
-    if (newText !== text) endUndoClear();
+    endUndoClear();
     const dropped = tell ? droppedNow() : null;
     const old = store.get();
     // Without the key the page cannot start, so the question stays.
@@ -794,6 +805,7 @@ export function createController(deps: Deps): {
     store.set(next);
     if (dropped) tellDrop(dropped);
     askPlan(when);
+    return dropped;
   }
 
   /** Gives the new value of `ask`. */
@@ -1020,6 +1032,34 @@ export function createController(deps: Deps): {
     return booting;
   }
 
+  /**
+   * Puts back a result that a change dropped, with its text and state. The toast of that drop, and
+   * its "Undo", go away.
+   */
+  function putBack(back: Dropped): void {
+    undoable = null;
+    // The toast of the drop is not there yet.
+    if (lastDrop === back) lastDrop = null;
+    leave();
+    const dropped = droppedNow();
+    lastFile = null;
+    endUndoClear();
+    text = back.text;
+    const { run, ...state } = back.state;
+    memory.write(LANGS, JSON.stringify({ source: state.source, target: state.target }));
+    planner.clear();
+    opensPieces = false;
+    const { caps } = store.get();
+    const notice = caps && sizeRefusal(back.state.bytes ?? 0, caps);
+    const patch = { ...NO_RESULT, ...state, notice, ask: forgetAsked(), toast: null };
+    arriving = { patch: { ...patch, canUndo: false }, opened: true };
+    // A run that was stopped by the change comes back as stopped.
+    runner.load({ input: run.input, pieces: run.pieces, activeMs: run.activeMs });
+    if (dropped) tellDrop(dropped);
+    // The store can have the result: then the page can close with no loss.
+    void readRows();
+  }
+
   function result(): string {
     const { run, file } = store.get();
     return run ? joinResult(run.input.text, run.input.pieces, run.pieces, file?.eol) : "";
@@ -1199,7 +1239,8 @@ export function createController(deps: Deps): {
       if (!pieces.some(wasSent)) {
         // Nothing is translated yet, so this is the same as a paste of the text.
         opensPieces = true;
-        return change({ ...patch, view: "writing" }, "now", input.text, false);
+        change({ ...patch, view: "writing" }, "now", input.text, false);
+        return;
       }
 
       leave();
@@ -1304,36 +1345,20 @@ export function createController(deps: Deps): {
       const back = undoable;
       const { canUndo, toastId } = store.get();
       if (back === null || !canUndo || toastId !== id) return;
-      undoable = null;
-      leave();
-      const dropped = droppedNow();
-      lastFile = null;
-      endUndoClear();
-      text = back.text;
-      const { run, ...state } = back.state;
-      memory.write(LANGS, JSON.stringify({ source: state.source, target: state.target }));
-      planner.clear();
-      opensPieces = false;
-      const { caps } = store.get();
-      const notice = caps && sizeRefusal(back.state.bytes ?? 0, caps);
-      const patch = { ...NO_RESULT, ...state, notice, ask: forgetAsked(), toast: null };
-      arriving = { patch: { ...patch, canUndo: false }, opened: true };
-      // A run that was stopped by the change comes back as stopped.
-      runner.load({ input: run.input, pieces: run.pieces, activeMs: run.activeMs });
-      if (dropped) tellDrop(dropped);
+      putBack(back);
     },
 
     clearText() {
-      const { run, source, target, format, file } = store.get();
+      const { run, source, target, format, file, view } = store.get();
       if (run?.phase === "running" || text === "") return;
-      const kept = { text, source, target, format, file };
+      const kept = { text, source, target, format, file, view };
       lastFile = null; // A file that is read now is older than this click.
-      change({ file: null, view: "writing", ask: forgetAsked() }, "now", "");
-      const mine = { ...kept, stop: new AbortController() };
+      const result = change({ file: null, view: "writing", ask: forgetAsked() }, "now", "");
+      const mine = { ...kept, result, stop: new AbortController() };
       cleared = mine;
-      store.set({ canUndoClear: true });
+      store.set({ canUndoClear: true, undoClearTimedOut: false });
       void timers.sleep(UNDO_CLEAR_MS, mine.stop.signal).then(() => {
-        if (cleared === mine) endUndoClear();
+        if (cleared === mine) endUndoClear(true);
       });
     },
 
@@ -1341,10 +1366,13 @@ export function createController(deps: Deps): {
       const back = cleared;
       if (back === null) return;
       endUndoClear();
-      const { source, target, format, file } = back;
+      // The page looks as before the clear: with the result, else with the pieces of the plan.
+      if (back.result) return putBack(back.result);
+      const { source, target, format, file, view } = back;
       memory.write(LANGS, JSON.stringify({ source, target }));
       lastFile = null;
-      opensPieces = false;
+      // As after a paste: the plan opens the pieces again.
+      opensPieces = view === "pieces";
       change(
         { source, target, format, file, view: "writing", ask: forgetAsked() },
         "now",
