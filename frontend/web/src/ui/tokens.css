@@ -184,6 +184,12 @@
     height: 1cap;
     aspect-ratio: 21.8 / 12.8;
   }
+  /* An older browser without the unit: about the capital height of Literata. */
+  @supports not (height: 1cap) {
+    .brand .ic {
+      height: 0.7em;
+    }
+  }
   .switch {
     display: inline-flex;
     border: 1px solid var(--line);
