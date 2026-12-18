@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { isAnswered } from "../app/controller";
 import { Banner, Kept } from "./Banner";
@@ -17,14 +17,24 @@ import { Writing } from "./Writing";
 
 const TOAST_MS = 5000;
 
-/** The panel has its own place beside the text. */
-const isWide = () => matchMedia("(min-width: 901px)").matches;
+/** The panel has its own place beside the text. Else it lies over the text. */
+const WIDE = "(min-width: 901px)";
+const isWide = () => matchMedia(WIDE).matches;
+
+function useWide(): boolean {
+  return useSyncExternalStore((changed) => {
+    const query = matchMedia(WIDE);
+    query.addEventListener("change", changed);
+    return () => query.removeEventListener("change", changed);
+  }, isWide);
+}
 
 /** The S key, also on a keyboard with letters that are not Latin. */
 const isS = ({ key, code }: KeyboardEvent) =>
   key.toLowerCase() === "s" || (code === "KeyS" && !/^[a-z]$/i.test(key));
 
-function onKey(page: Page, event: KeyboardEvent): void {
+/** `closeCovering` closes the panel that lies over the text. False = there is no such panel. */
+function onKey(page: Page, event: KeyboardEvent, closeCovering: () => boolean): void {
   const { controller } = page;
   // The question for the encoding closes itself at Esc. The page under it waits.
   if (event.isComposing || controller.store.get().ask !== null) return;
@@ -32,8 +42,9 @@ function onKey(page: Page, event: KeyboardEvent): void {
   // An armed "Clear" goes back at Esc, and the run goes on. It can have no focus.
   const armed = document.querySelector("[data-armed]") !== null;
   if (event.key === "Escape") {
-    // An open window closes itself. The run goes on.
-    if (document.querySelector('[role="dialog"]') === null && !armed) controller.cancel();
+    // An open window closes itself. The run goes on. So does the panel over the text.
+    if (document.querySelector('[role="dialog"]') !== null || armed) return;
+    if (!closeCovering()) controller.cancel();
   } else if (ctrl && event.key === "Enter") {
     event.preventDefault();
     // A key that is held down sends more events.
@@ -185,9 +196,26 @@ export function App() {
     flushSync(() => showPanel(false));
     panelButton()?.focus();
   };
+  /** On a small screen a tile closes the panel, and the card window shows the piece at its row. */
+  const showOnPhone = (i: number) => {
+    if (isWide()) return;
+    flushSync(() => showPanel(false));
+    const pier = document.querySelector<HTMLElement>(`[data-pier="${i}"]`);
+    pier?.focus({ preventScroll: true });
+    setPickedAt(pier);
+  };
+  const wide = useWide();
+  const covering = useRef(false);
+  covering.current = panelOpen && !wide;
 
   useEffect(() => {
-    const listen = (event: KeyboardEvent) => onKey(page, event);
+    const closeCovering = () => {
+      if (!covering.current) return false;
+      flushSync(() => setPanelOpen(false));
+      panelButton()?.focus();
+      return true;
+    };
+    const listen = (event: KeyboardEvent) => onKey(page, event, closeCovering);
     // Before the windows, which close at Esc: after that nobody knows that one was open.
     window.addEventListener("keydown", listen, { capture: true });
     return () => window.removeEventListener("keydown", listen, { capture: true });
@@ -200,13 +228,14 @@ export function App() {
       <LanguageBar />
       <Bridge onPick={setPickedAt} />
       <div className="body">
-        <main className="main">
+        {/* On a small screen the open panel lies over the text: the text cannot be reached. */}
+        <main className="main" inert={panelOpen && !wide}>
           <FileCard />
           <Banner />
           <Kept />
           {view === "pieces" ? <Pieces onPick={setPickedAt} /> : <Writing />}
         </main>
-        {panelOpen && <Panel onOpened={closeOnPhone} />}
+        {panelOpen && <Panel onOpened={closeOnPhone} onPiece={showOnPhone} />}
         <CardWindow at={panelOpen ? null : pickedAt} onClose={() => setPickedAt(null)} />
         <Toast />
       </div>

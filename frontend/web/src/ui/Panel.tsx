@@ -106,7 +106,11 @@ export function CardWindow({ at, onClose }: { at: Place | null; onClose(): void 
 }
 
 /** With very many pieces the tiles are only those that run or are not translated. */
-function Tiles({ pieces, selected }: { pieces: Piece[]; selected: number | null }) {
+/** Tells the page that the user chose a piece in the panel. */
+type OnPiece = (i: number) => void;
+
+function Tiles(props: { pieces: Piece[]; selected: number | null; onPiece: OnPiece }) {
+  const { pieces, selected, onPiece } = props;
   const page = usePage();
   const many = pieces.length > MAX_PLATES;
   const shown = many ? pieces.filter((p) => p.status === "run" || isBad(p)) : pieces;
@@ -144,7 +148,10 @@ function Tiles({ pieces, selected }: { pieces: Piece[]; selected: number | null 
             aria-label={label}
             aria-current={i === selected || undefined}
             tabIndex={piece === tabStop ? 0 : -1}
-            onClick={() => showPiece(page, i)}
+            onClick={() => {
+              showPiece(page, i);
+              onPiece(i);
+            }}
           >
             {i + 1}
           </button>
@@ -154,7 +161,7 @@ function Tiles({ pieces, selected }: { pieces: Piece[]; selected: number | null 
   );
 }
 
-function GoToPiece({ total }: { total: number }) {
+function GoToPiece({ total, onPiece }: { total: number; onPiece: OnPiece }) {
   const page = usePage();
   return (
     <form
@@ -162,6 +169,7 @@ function GoToPiece({ total }: { total: number }) {
         event.preventDefault();
         const number = Number(new FormData(event.currentTarget).get("piece"));
         showPiece(page, number - 1);
+        onPiece(number - 1);
       }}
     >
       <label className="flex items-center justify-between gap-3 text-sm">
@@ -260,7 +268,7 @@ function Whole({ run }: { run: RunState }) {
   );
 }
 
-function Details() {
+function Details({ onPiece }: { onPiece: OnPiece }) {
   const run = useApp((state) => state.run);
   const pieces = usePieces();
   const selected = useApp((state) => state.selected);
@@ -278,8 +286,8 @@ function Details() {
       ) : (
         <>
           <Headline pieces={shown} run={run} />
-          {shown.length > MAX_PLATES && <GoToPiece total={shown.length} />}
-          <Tiles pieces={shown} selected={selected} />
+          {shown.length > MAX_PLATES && <GoToPiece total={shown.length} onPiece={onPiece} />}
+          <Tiles pieces={shown} selected={selected} onPiece={onPiece} />
           <Counts pieces={shown} run={run} />
         </>
       )}
@@ -432,10 +440,11 @@ function Recent({ onOpened }: { onOpened(): void }) {
 }
 
 /** `onOpened` is called when the text has changed to that of an entry. */
-export function Panel({ onOpened }: { onOpened(): void }) {
+/** `onPiece`: a tile or "Go to piece" chose a piece. `onOpened`: an entry opened. */
+export function Panel({ onOpened, onPiece }: { onOpened(): void; onPiece: OnPiece }) {
   return (
     <aside className="side" data-testid="panel" aria-label="Details and recent translations">
-      <Details />
+      <Details onPiece={onPiece} />
       <Recent onOpened={onOpened} />
     </aside>
   );

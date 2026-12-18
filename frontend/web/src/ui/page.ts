@@ -102,10 +102,13 @@ export function showPiece({ controller, draft }: Page, i: number): void {
 export const panelButton = (): HTMLElement | null =>
   document.querySelector<HTMLElement>("[data-panel-button]");
 
+/** The element, when it can have the focus: on a small screen the open panel makes the text inert. */
+const reachable = (element: HTMLElement | null) => (element?.closest("[inert]") ? null : element);
+
 /** A part of the piece that can have the focus: its tile, else its pier, else the panel button. */
 export const partOfPiece = (i: number): HTMLElement | null =>
   document.querySelector<HTMLElement>(`[data-tile="${i}"]`) ??
-  document.querySelector<HTMLElement>(`[data-pier="${i}"]`) ??
+  reachable(document.querySelector<HTMLElement>(`[data-pier="${i}"]`)) ??
   panelButton();
 
 /**

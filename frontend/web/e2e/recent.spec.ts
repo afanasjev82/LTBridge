@@ -8,6 +8,7 @@ import {
   expect,
   type Fake,
   goOf,
+  inText,
   isPhone,
   keptBy,
   open,
@@ -48,9 +49,11 @@ async function openEntry(page: Page, i = 0) {
 
 /** Translates one short text in the text box. The key has no time in which it is ignored. */
 async function translateShort(page: Page, text: string) {
-  await boxOf(page).fill(text);
-  await page.keyboard.press("Control+Enter");
-  await expect(resultOf(page)).toHaveText(text.toUpperCase());
+  await inText(page, async () => {
+    await boxOf(page).fill(text);
+    await page.keyboard.press("Control+Enter");
+    await expect(resultOf(page)).toHaveText(text.toUpperCase());
+  });
 }
 
 test.afterEach("the text is not in the URL", ({ page, baseURL }, info) => {
@@ -311,14 +314,14 @@ test("with the switch off, an entry does not take the place of a typed text", as
   await translateShort(page, "Please close the gate.");
   await expect(entriesIn(page)).toHaveCount(1);
   await switchOf(page).click();
-  await boxOf(page).fill("The second text, not translated yet.");
+  await inText(page, () => boxOf(page).fill("The second text, not translated yet."));
   await entriesIn(page).getByRole("button").click();
   await expect(page.locator(".toast")).toContainText("Nothing was opened");
   await expect(boxOf(page)).toHaveValue("The second text, not translated yet.");
   await expect(panelOf(page)).toBeVisible();
   expect(await keptBy(page)).toBe(1);
 
-  await boxOf(page).fill("");
+  await inText(page, () => boxOf(page).fill(""));
   await openEntry(page);
   await expect(answerOf(page, 1)).toHaveText("PLEASE CLOSE THE GATE.");
 });
@@ -470,8 +473,10 @@ test("clear asks first, and goes back after 5 s, at Esc and when the focus goes"
   await expect(clear).toHaveText("Clear", { timeout: 7000 });
 
   // Esc gives "Clear" back, and a run goes on.
-  await boxOf(page).fill("Three texts.");
-  await page.keyboard.press("Control+Enter");
+  await inText(page, async () => {
+    await boxOf(page).fill("Three texts.");
+    await page.keyboard.press("Control+Enter");
+  });
   await expect(platesIn(page, "run")).toHaveCount(1);
   await clear.click();
   await expect(clear).toBeFocused();
@@ -720,8 +725,10 @@ test("clear needs entries, goes back when the number changes, and at Esc with no
   await expect(clear).toHaveText("Clear");
 
   // Some browsers give a button no focus at a click. Esc then also gives "Clear" back.
-  await boxOf(page).fill("Three texts.");
-  await page.keyboard.press("Control+Enter");
+  await inText(page, async () => {
+    await boxOf(page).fill("Three texts.");
+    await page.keyboard.press("Control+Enter");
+  });
   await expect(platesIn(page, "run")).toHaveCount(1);
   await clear.evaluate((button: HTMLElement) => button.click());
   await expect(clear).toHaveText("Delete 2 translations");

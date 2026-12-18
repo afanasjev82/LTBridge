@@ -126,16 +126,33 @@ export const panelButtonOf = (page: Page) => buttonOf(page, "Details and recent 
 export const isPhone = (page: Page) => (page.viewportSize()?.width ?? 0) < 760;
 export const panelOf = (page: Page) => page.getByTestId("panel");
 
-/** On a phone the panel starts closed. */
+/** On a phone the panel starts closed. An open panel stays open. */
 export async function openPanel(page: Page) {
-  if (isPhone(page)) await panelButtonOf(page).click();
+  if (isPhone(page) && (await panelOf(page).count()) === 0) await panelButtonOf(page).click();
   await expect(panelOf(page)).toBeVisible();
+}
+
+/**
+ * On a phone the open panel lies over the text, and the text cannot be reached (it is inert). The
+ * user closes the panel, works on the text, and opens the panel again.
+ */
+export async function inText<T>(page: Page, work: () => Promise<T>): Promise<T> {
+  const covered = isPhone(page) && (await panelOf(page).count()) > 0;
+  if (covered) {
+    await panelButtonOf(page).click();
+    await expect(panelOf(page)).toHaveCount(0);
+  }
+  const result = await work();
+  if (covered) await openPanel(page);
+  return result;
 }
 
 /** Puts the text into the box as one input of the keyboard. */
 export async function type(page: Page, text: string) {
-  await boxOf(page).focus();
-  await page.keyboard.insertText(text);
+  await inText(page, async () => {
+    await boxOf(page).focus();
+    await page.keyboard.insertText(text);
+  });
 }
 
 /** Puts the text into the box as a paste does. A real one needs the clipboard of the system. */
@@ -147,8 +164,10 @@ export async function paste(page: Page, text: string) {
 }
 
 export async function translate(page: Page, text: string) {
-  await type(page, text);
-  await page.keyboard.press("Control+Enter");
+  await inText(page, async () => {
+    await type(page, text);
+    await page.keyboard.press("Control+Enter");
+  });
 }
 
 /** The number of the recent translations that this browser keeps. */
