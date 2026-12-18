@@ -29,11 +29,17 @@ function useNow(running: boolean): number {
   return browserTimers.now();
 }
 
-function Figure({ name, id, children }: { name: string; id: string; children: ReactNode }) {
+const SPEED_HELP = "Output tokens per second, over the whole run";
+
+/** `help` says what the figure is: a title for the pointer, a description for a screen reader. */
+function Figure(props: { name: string; id: string; help?: string; children: ReactNode }) {
+  const { name, id, help, children } = props;
   return (
-    <div>
+    <div title={help}>
       <dt>{name}</dt>
-      <dd data-testid={`figure-${id}`}>{children}</dd>
+      <dd data-testid={`figure-${id}`} aria-description={help}>
+        {children}
+      </dd>
     </div>
   );
 }
@@ -76,10 +82,10 @@ function FigureList() {
           absent
         )}
       </Figure>
-      <Figure name="Speed" id="speed">
+      <Figure name="Speed" id="speed" help={SPEED_HELP}>
         {speed != null ? (
           <>
-            {fmtSpeed(speed)} <span>per second</span>
+            {fmtSpeed(speed)} <span>tok/s</span>
           </>
         ) : (
           absent

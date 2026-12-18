@@ -173,7 +173,12 @@ function readSpeeds(kv: Kv): Record<string, number> {
   }
 }
 
-/** Keeps the speed of a model in characters per second. A store that fails is ignored. */
+/**
+ * Keeps the speed of a model for the time estimate of a text: the characters (code points) of the
+ * source text of its translated pieces per second of active run time (see `keepSpeed` in the
+ * controller). It is not the Speed of the footer, which is output tokens per second. A store that
+ * fails is ignored.
+ */
 export function saveSpeed(kv: Kv | null, model: string, charsPerSecond: number): void {
   if (kv === null || !Number.isFinite(charsPerSecond) || charsPerSecond <= 0) return;
   try {
