@@ -81,3 +81,46 @@ def test_the_command_names_the_form_of_a_section() -> None:
     section = _section("5. ")
     assert "`## X.Y.Z - YYYY-MM-DD`" in section
     assert "at least one line of text" in section
+
+
+WEB = ROOT / "frontend" / "web"
+E2E = WEB / "e2e"
+# Each kind of skip in the browser tests, and the words of section 2 that name it.
+# A new kind of skip must get a line in the command, or the command calls it a fault.
+SKIP_KINDS = {
+    "isPhone(page)": "phone size or the desktop size only",
+    "!isPhone(page)": "phone size or the desktop size only",
+    "gap >= JUST_ENDED_MS": "A skip in `long.spec.ts`",
+    # Only in CI: `/release` runs it on the development machine, where it does not skip.
+    "!!process.env.CI": None,
+}
+
+
+def test_pnpm_e2e_does_not_run_e2e_real() -> None:
+    config = (WEB / "playwright.config.ts").read_text(encoding="utf-8")
+    assert 'testIgnore: [PERF, "real/**"]' in config
+    assert "testMatch: PERF," in config
+    package = (WEB / "package.json").read_text(encoding="utf-8")
+    assert '"e2e": "playwright test"' in package
+    assert '"e2e:real": "playwright test -c playwright.real.config.ts"' in package
+    section = _section("2. ")
+    assert "`pnpm e2e` does not run `e2e/real`" in section
+    # `pnpm e2e` shows no test of e2e/real, so no skip of it either.
+    assert "real.spec.ts" not in section
+
+
+def test_each_kind_of_e2e_skip_is_named_in_the_command() -> None:
+    section = _section("2. ")
+    found: list[str] = []
+    for spec in sorted(E2E.glob("*.ts")):
+        text = spec.read_text(encoding="utf-8")
+        assert "fixme" not in text, spec.name
+        assert ".skip(" not in text.replace("test.skip(", ""), spec.name
+        for part in text.split("test.skip(")[1:]:
+            condition = part.split(",", 1)[0].strip()
+            assert condition in SKIP_KINDS, f"{spec.name}: {condition}"
+            found.append(condition)
+    assert found, "no skip found: the search is wrong"
+    for words in SKIP_KINDS.values():
+        if words is not None:
+            assert words in section, words

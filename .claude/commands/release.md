@@ -26,7 +26,10 @@ Never approve the GitHub job yourself. The owner does that in the browser.
 - `pnpm --dir frontend/web install --frozen-lockfile --ignore-scripts`, then `pnpm --dir frontend/web lint`,
   then `pnpm --dir frontend/web test`.
 - `pnpm --dir frontend/web exec playwright install chromium`, then `pnpm --dir frontend/web e2e`.
-  The skipped tests of `e2e/real/real.spec.ts` are no fault: they need a real server.
+  `pnpm e2e` does not run `e2e/real`, because it needs a real server (`pnpm e2e:real`, never in CI).
+  The skips that it shows are normal: some tests are for the phone size or the desktop size only.
+  A skip in `long.spec.ts` ("The second click came ... ms late.") means that the machine was too busy,
+  so run it again.
 
 ## 3. The page
 
