@@ -157,6 +157,7 @@ test("a short text", async ({ page }) => {
 });
 
 // MUTATION: `piece: true` left out of the body of a piece in the built page -> observed red
+// MUTATION: the count "From cache" of the pieces is fmtNumber(counts().cache) again -> observed red
 test("a long text in pieces", async ({ page }) => {
   expect(LONG).toHaveLength(40_000);
   await stub(page, "ok", 0.1);
@@ -175,6 +176,9 @@ test("a long text in pieces", async ({ page }) => {
   for (const body of sent.bodies) expect(body).toMatchObject({ piece: true });
   expect(sent.peak()).toBeGreaterThan(1);
   expect(sent.peak()).toBeLessThanOrEqual(5);
+  // LTBridge alone names no cache state, so the count of the pieces is not 0 but not reported.
+  const fromCache = page.getByTestId("panel").locator('.kv3 dt:text-is("From cache") + dd');
+  await expect(fromCache).toHaveText("not reported");
 
   const { bytes } = await save(page);
   expect(bytes.toString("utf8")).toBe(stubbed(LONG));
@@ -193,9 +197,16 @@ const FILES = {
   ].join("\n"),
 };
 
+/** The reason of a piece that came back unchanged (runner.ts). */
+const UNCHANGED = "The server returned the text unchanged. It is possibly not translated";
+
 // The echo engine sends each text back, so the page marks the pieces as possibly not translated
 // and the name of the file says "incomplete". Only the bytes of the content count here.
+// A piece with no answer, or with a server mark, also keeps its source text in the result. So each
+// piece must have an answer: ok, or a mark only because the answer is the same as the source.
 // MUTATION: the chat answer of the stub in the mode echo is a translation -> observed red
+// MUTATION: the stub closes the connection in the mode echo for each unit with "Entry 1" (entries
+// 1 and 10 to 19) -> observed red
 for (const [name, content] of Object.entries(FILES)) {
   test(`round trip with the echo engine: ${name}`, async ({ page }) => {
     await stub(page, "echo");
@@ -203,9 +214,20 @@ for (const [name, content] of Object.entries(FILES)) {
     await choose(page, name, content);
     await expect(page.getByTestId("file")).toContainText(name);
     await expect(goOf(page)).toHaveText(/^Translate \d+ pieces$/, { timeout: 30_000 });
+    const pieces = Number((await goOf(page).textContent())?.match(/\d+/)?.[0]);
     await goOf(page).click();
     await expect(goOf(page)).toHaveText("New translation", { timeout: 60_000 });
     expect(await allPlates(page).count()).toBeGreaterThan(1);
+
+    const answers = page.locator("[data-out]");
+    await expect(answers).toHaveCount(pieces);
+    await expect(page.locator('[data-out]:not([data-st="ok"]):not([data-st="mark"])')).toHaveCount(
+      0,
+    );
+    const marked = page.locator('[data-out][data-st="mark"]');
+    expect(await marked.count()).toBeGreaterThan(0);
+    await expect(marked.locator(".nt").filter({ hasNotText: UNCHANGED })).toHaveCount(0);
+
     const { bytes } = await save(page);
     expect(bytes.equals(Buffer.from(content))).toBe(true);
   });
