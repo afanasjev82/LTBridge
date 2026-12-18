@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { countChars, endsOpen, hasLetters, outsideTags, utf8Bytes, wellFormed } from "./text";
+import {
+  boxPlace,
+  countChars,
+  endsOpen,
+  hasLetters,
+  outsideTags,
+  utf8Bytes,
+  wellFormed,
+} from "./text";
 
 describe("wellFormed", () => {
   it("keeps a good text", () => {
@@ -44,6 +52,56 @@ describe("countChars", () => {
 
   it("counts a lone surrogate as one", () => {
     expect(countChars("\uD83Da\uDE00")).toBe(3);
+  });
+});
+
+describe("boxPlace", () => {
+  /** What a text box does with the value that it gets. */
+  const inBox = (text: string) => text.replace(/\r\n?/g, "\n");
+
+  // MUTATION: boxPlace gives `at` unchanged -> observed red
+  it("a CRLF before the place is one unit shorter in the text box", () => {
+    const text = "One.\r\nTwo.\r\n\r\nThree.";
+    expect(boxPlace(text, 0)).toBe(0);
+    expect(boxPlace(text, 4)).toBe(4);
+    expect(boxPlace(text, text.indexOf("Two"))).toBe(inBox(text).indexOf("Two"));
+    expect(boxPlace(text, text.indexOf("hree"))).toBe(inBox(text).indexOf("hree"));
+    // Each place between two characters gives the same character in the text box.
+    for (let at = 0; at <= text.length; at++) {
+      if (text[at - 1] === "\r" && text[at] === "\n") continue;
+      expect(boxPlace(text, at)).toBe(inBox(text.slice(0, at)).length);
+    }
+  });
+
+  it("a lone CR and an LF stay one unit", () => {
+    expect(boxPlace("a\rb\nc", 4)).toBe(4);
+    expect(boxPlace("a\n\nb", 3)).toBe(3);
+  });
+
+  // MUTATION: a CRLF counts only when it ends before the place -> observed red
+  it("a place inside a CRLF goes to the end of its line", () => {
+    expect(boxPlace("ab\r\ncd", 3)).toBe(2);
+  });
+
+  // MUTATION: a place inside a surrogate pair stays where it is -> observed red
+  it("a place inside a surrogate pair goes to the start of the pair", () => {
+    const text = "a\u{1F600}b\r\n\u{1F600}";
+    expect(boxPlace(text, 2)).toBe(1);
+    expect(boxPlace(text, 3)).toBe(3);
+    // After the CRLF: the pair starts at 6 in the text and at 5 in the text box.
+    expect(boxPlace(text, 7)).toBe(5);
+    expect(boxPlace(text, 8)).toBe(7);
+  });
+
+  // MUTATION: the place is not limited to the length of the text -> observed red
+  it("the end of a piece, the end of the text and a place out of the text", () => {
+    const pieces = "First piece.\r\n\r\nSecond piece.";
+    const end = pieces.indexOf("\r\n");
+    expect(boxPlace(pieces, end)).toBe(end);
+    expect(boxPlace(pieces, pieces.length)).toBe(inBox(pieces).length);
+    expect(boxPlace(pieces, pieces.length + 5)).toBe(inBox(pieces).length);
+    expect(boxPlace(pieces, -3)).toBe(0);
+    expect(boxPlace("", 0)).toBe(0);
   });
 });
 

@@ -3006,10 +3006,6 @@ describe("clear and undo clear", () => {
     app.clearText();
     expect(app.text()).toBe("");
     expect(get()).toMatchObject({ file: null, view: "writing", chars: 0, canUndoClear: true });
-    // A change of the languages and the format does not end the offer.
-    app.setTarget("ru");
-    app.setFormat("text");
-    expect(get().canUndoClear).toBe(true);
     app.undoClear();
     await pass();
     expect(app.text()).toBe(CRLF);
@@ -3035,10 +3031,15 @@ describe("clear and undo clear", () => {
     await timers.advance(UNDO_CLEAR_MS - 1);
     expect(get().canUndoClear).toBe(true);
     await timers.advance(1);
-    expect(get().canUndoClear).toBe(false);
+    // MUTATION: the end of the time is not told apart from the other ends -> observed red
+    expect(get()).toMatchObject({ canUndoClear: false, undoClearTimedOut: true });
     app.undoClear();
     expect(app.text()).toBe("");
     expect(UNDO_CLEAR_MS).toBe(30_000);
+    // The next clear is a new offer.
+    app.setText(SHORT, "typed");
+    app.clearText();
+    expect(get()).toMatchObject({ canUndoClear: true, undoClearTimedOut: false });
   });
 
   // MUTATION: `typing` does not end the offer -> observed red
@@ -3053,7 +3054,7 @@ describe("clear and undo clear", () => {
     app.setText(SHORT, "typed");
     app.clearText();
     await act(app);
-    expect(get().canUndoClear).toBe(false);
+    expect(get()).toMatchObject({ canUndoClear: false, undoClearTimedOut: false });
     const now = app.text();
     app.undoClear();
     expect(app.text()).toBe(now);
@@ -3063,6 +3064,126 @@ describe("clear and undo clear", () => {
     app.clearText();
     await timers.advance(UNDO_CLEAR_MS / 2 + 1);
     expect(get().canUndoClear).toBe(true);
+  });
+
+  // MUTATION: a change with the same text does not end the offer -> observed red
+  it.each<[string, (app: App) => unknown]>([
+    ["the source language", (app) => app.setSource("et")],
+    ["the target language", (app) => app.setTarget("et")],
+    ["a swap", (app) => app.swap()],
+    ["the format", (app) => app.setFormat("html")],
+  ])("a change of %s ends the offer, and the choice stays", async (_, act) => {
+    const { app, get, pass } = await ready();
+    app.setSource("en");
+    app.setText(SHORT, "typed");
+    app.clearText();
+    act(app);
+    const { source, target, format } = get();
+    expect(get().canUndoClear).toBe(false);
+    app.undoClear();
+    await pass();
+    expect(app.text()).toBe("");
+    expect(get()).toMatchObject({ source, target, format });
+  });
+
+  // MUTATION: openEntry of a sent run does not end the offer (no endUndoClear) -> observed red
+  it("an entry that opens from Recent ends the offer", async () => {
+    const { app, get, finish } = await ready();
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    expect(get().history.map((entry) => entry.id)).toEqual(["id-1"]);
+    app.clearText();
+    expect(get().canUndoClear).toBe(true);
+    await app.openEntry("id-1");
+    expect(app.text()).toBe(SHORT);
+    expect(get().canUndoClear).toBe(false);
+    app.undoClear();
+    expect(get().entryId).toBe("id-1");
+  });
+
+  // MUTATION: the Undo of the toast does not end the offer (no endUndoClear in putBack) -> observed red
+  it("the Undo of a dropped result ends the offer", async () => {
+    const { app, get, finish, pass } = await ready("normal", undefined, { backend: null });
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    app.clearText();
+    await pass();
+    expect(get()).toMatchObject({ canUndo: true, canUndoClear: true });
+    app.undo(get().toastId);
+    expect(app.text()).toBe(SHORT);
+    expect(get().canUndoClear).toBe(false);
+  });
+
+  // MUTATION: undoClear does not put back the result (no putBack) -> observed red
+  // MUTATION: putBack does not read the list again (`saved` stays false) -> observed red
+  it.each([
+    ["saved in Recent", memoryBackend()],
+    ["not saved", null],
+  ])("undo clear puts back a result %s, and the page looks as before", async (_, backend) => {
+    const { app, get, finish, pass } = await ready("normal", undefined, { backend });
+    app.setText(LONG, "pasted");
+    await pass();
+    await app.translate();
+    await finish();
+    app.select(3);
+    const before = get();
+    expect(before).toMatchObject({ view: "pieces", saved: backend !== null });
+    app.clearText();
+    await pass();
+    expect(get()).toMatchObject({ run: null, view: "writing", canUndoClear: true });
+    app.undoClear();
+    await pass();
+    expect(app.text()).toBe(LONG);
+    const after = get();
+    for (const key of [
+      "source",
+      "target",
+      "format",
+      "view",
+      "way",
+      "selected",
+      "entryId",
+    ] as const) {
+      expect(after[key]).toEqual(before[key]);
+    }
+    expect(after.run?.phase).toBe("done");
+    expect(after.run?.pieces).toEqual(before.run?.pieces);
+    expect(after.run?.activeMs).toBe(before.run?.activeMs);
+    // The toast of the drop and its Undo are gone. A result that the store has is saved again.
+    expect(after).toMatchObject({ toast: null, canUndo: false, saved: backend !== null });
+    expect(after.history).toHaveLength(backend === null ? 0 : 1);
+  });
+
+  // MUTATION: putBack does not end the toast of a drop that waits for the list -> observed red
+  it("an undo clear before the toast of its drop: that toast does not come", async () => {
+    const { app, get, finish, pass } = await ready("normal", undefined, { backend: null });
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    app.dismissToast();
+    app.clearText();
+    app.undoClear();
+    await pass();
+    expect(get().run?.phase).toBe("done");
+    expect(get()).toMatchObject({ toast: null, canUndo: false });
+  });
+
+  // MUTATION: undoClear does not open the pieces of the plan again -> observed red
+  it("undo clear in the piece view of a plan opens the pieces again", async () => {
+    const { app, get, pass } = await ready();
+    app.setText(LONG, "pasted");
+    await pass();
+    expect(get()).toMatchObject({ view: "pieces", run: null });
+    const planned = get().planned?.length;
+    app.clearText();
+    await pass();
+    expect(get().view).toBe("writing");
+    app.undoClear();
+    await pass();
+    expect(get()).toMatchObject({ view: "pieces", run: null });
+    expect(get().planned?.length).toBe(planned);
   });
 
   // MUTATION: clearText does not look at the run -> observed red
