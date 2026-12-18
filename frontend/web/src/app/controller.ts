@@ -103,7 +103,13 @@ export type AppState = {
   way: Way | null;
   selected: number | null;
   notice: string | null;
+  /** The text of the toast. Each new toast has a new `toastId`, also with the same text. */
   toast: string | null;
+  toastId: number;
+  /** A short confirmation closes by itself. Each other toast stays until the user closes it. */
+  toastShort: boolean;
+  /** The toast has the button "Undo". */
+  canUndo: boolean;
   /** Something that the user asked for waits for the key. A plan while the user types does not. */
   keyNeeded: boolean;
   /** The last 403 came with a key, so the server did not accept that key. */
@@ -115,6 +121,9 @@ export type AppState = {
   historyAvailable: boolean;
   keep: boolean;
 };
+
+/** A short confirmation, or a message that stays until the user closes it. */
+export type Tone = "short" | "lasting";
 
 export type Deps = {
   fetchFn: FetchLike;
@@ -338,7 +347,10 @@ export function createController(deps: Deps): {
   resultName(): string;
   /** Says how many pieces are not translated. Null only for a complete translation or no run. */
   summary(): string | null;
-  dismissToast(): void;
+  /** Shows a toast. See `Tone`. */
+  say(text: string, tone?: Tone): void;
+  /** Closes the toast. With an id only that toast, so the timer of an older one closes nothing. */
+  dismissToast(id?: number): void;
 } {
   const { timers, kv } = deps;
   const memory = memoryOf(kv);
@@ -364,6 +376,9 @@ export function createController(deps: Deps): {
     plan: { kind: "none" },
     notice: null,
     toast: null,
+    toastId: 0,
+    toastShort: false,
+    canUndo: false,
     keySaved: key !== null,
     history: [],
     historyAvailable: history.available,
@@ -401,6 +416,17 @@ export function createController(deps: Deps): {
     jobs = jobs.then(job, job);
     return jobs;
   }
+
+  let toasts = 0;
+
+  /** A new toast. A short confirmation never takes the place of another toast that shows. */
+  function toastOf(text: string, tone: Tone = "lasting", undo = false): Partial<AppState> {
+    const { toast, toastShort } = store.get();
+    if (tone === "short" && toast !== null && !toastShort) return {};
+    return { toast: text, toastId: ++toasts, toastShort: tone === "short", canUndo: undo };
+  }
+
+  const say = (text: string, tone?: Tone) => store.set(toastOf(text, tone));
 
   /** The page asks for the key. With a key the server has refused that key. */
   const askKey = () => ({ keyNeeded: true, keyRefused: key !== null });
@@ -444,10 +470,10 @@ export function createController(deps: Deps): {
       const result = await history.save(entry, spared);
       if (result === "saved" && unkept.get(entry.id) === mine) unkept.delete(entry.id);
       const patch: Partial<AppState> = { history: await history.list() };
-      if (result === "slim") patch.toast = TOO_LARGE_TO_KEEP;
+      if (result === "slim") Object.assign(patch, toastOf(TOO_LARGE_TO_KEEP));
       if (result === "failed" && history.available && !refused.has(entry.id)) {
         refused.add(entry.id);
-        patch.toast = NOT_KEPT;
+        Object.assign(patch, toastOf(NOT_KEPT));
       }
       store.set(patch);
     });
@@ -517,10 +543,10 @@ export function createController(deps: Deps): {
     flush();
     if (opening !== mine) return null;
     if (!kept) {
-      store.set({ toast: NOT_OPENED });
+      say(NOT_OPENED);
       return null;
     }
-    return isSaved() ? { toast: TEXT_KEPT } : {};
+    return isSaved() ? toastOf(TEXT_KEPT, "short") : {};
   }
 
   // The plan
@@ -639,7 +665,7 @@ export function createController(deps: Deps): {
 
   /** After an edit the line ends of the text are those of the text box. */
   const withoutFile = (): Partial<AppState> =>
-    store.get().file ? { file: null, toast: FILE_DROPPED } : {};
+    store.get().file ? { file: null, ...toastOf(FILE_DROPPED) } : {};
 
   // The run
 
@@ -927,7 +953,7 @@ export function createController(deps: Deps): {
       if (runNow !== null && entryId === id) {
         return store.set({ view: "pieces", ask: forgetAsked(), keyNeeded: false });
       }
-      if (entry.run === null) return store.set({ toast: ONLY_FIGURES });
+      if (entry.run === null) return say(ONLY_FIGURES);
 
       const toast = isKept() ? {} : await makeRoom(id, flush);
       if (toast === null) return;
@@ -989,7 +1015,7 @@ export function createController(deps: Deps): {
       enqueue(async () => {
         const cleared = await history.clear();
         const list = await history.list();
-        store.set({ history: list, ...(!cleared && { toast: NOT_DELETED }) });
+        store.set({ history: list, ...(!cleared && toastOf(NOT_DELETED)) });
       }),
 
     setKeep(on) {
@@ -1039,6 +1065,11 @@ export function createController(deps: Deps): {
       return left === 1 ? "1 piece is not translated." : `${left} pieces are not translated.`;
     },
 
-    dismissToast: () => store.set({ toast: null }),
+    say,
+
+    dismissToast(id) {
+      if (id === undefined || id === store.get().toastId)
+        store.set({ toast: null, canUndo: false });
+    },
   };
 }

@@ -10,6 +10,7 @@ import { LanguageBar } from "./LanguageBar";
 import { CardWindow, Panel } from "./Panel";
 import { Pieces } from "./Pieces";
 import { go, openFile, type Page, type Place, panelButton, useApp, usePage } from "./page";
+import { Icon } from "./parts/icons";
 import { TopLine } from "./TopLine";
 import { Writing } from "./Writing";
 
@@ -44,15 +45,39 @@ function onKey(page: Page, event: KeyboardEvent): void {
   }
 }
 
+/**
+ * A short confirmation closes after 5 s. A message about a loss or a refusal stays until the user
+ * closes it. Each toast is a new element, so a screen reader says the same text again.
+ */
 function Toast() {
   const { controller } = usePage();
   const toast = useApp((state) => state.toast);
+  const id = useApp((state) => state.toastId);
+  const short = useApp((state) => state.toastShort);
   useEffect(() => {
-    if (toast === null) return;
-    const timer = setTimeout(controller.dismissToast, TOAST_MS);
+    if (toast === null || !short) return;
+    const timer = setTimeout(() => controller.dismissToast(id), TOAST_MS);
     return () => clearTimeout(timer);
-  }, [toast, controller]);
-  return <div role="status">{toast !== null && <p className="toast">{toast}</p>}</div>;
+  }, [toast, id, short, controller]);
+  return (
+    <div role="status">
+      {toast !== null && (
+        <div className="toast" key={id}>
+          <p>{toast}</p>
+          {!short && (
+            <button
+              type="button"
+              className="btn sq"
+              aria-label="Close the message"
+              onClick={() => controller.dismissToast(id)}
+            >
+              <Icon name="close" />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** A drag that has a file in it. A text that the user drags goes to the text box as before. */

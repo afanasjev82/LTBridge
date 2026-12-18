@@ -129,6 +129,7 @@ test("copy without navigator.clipboard keeps the line breaks", async ({ page, fa
 });
 
 // MUTATION: no `draft.flush()` in `hasResult` -> observed red
+// MUTATION: `hasResult` says nothing when the change has ended the run -> observed red
 test("copy after a change gives no old result", async ({ page, context, fake }) => {
   await fake("normal");
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -146,7 +147,40 @@ test("copy after a change gives no old result", async ({ page, context, fake }) 
   });
   await expect(resultOf(page)).toHaveCount(0);
   await expect(page.getByText("Copied", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".toast")).toContainText(
+    "There is no translation of the changed text.",
+  );
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("from before");
+});
+
+// MUTATION: download says "Saved" -> observed red
+test("a download after a change gives no old result, a download says that it started", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await openPage(page);
+  await translate(page, SIXTY);
+  await expect(resultOf(page)).toBeVisible();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByTestId("download").click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("translation.en.txt");
+  await expect(page.locator(".toast")).toHaveText("The download started");
+
+  let downloads = 0;
+  page.on("download", () => downloads++);
+  await page.evaluate(() => {
+    const box = document.querySelector("textarea");
+    if (box) box.value = "Another text";
+    box?.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    document.querySelector<HTMLElement>('[data-testid="download"]')?.click();
+  });
+  await expect(page.locator(".toast")).toContainText(
+    "There is no translation of the changed text.",
+  );
+  expect(downloads).toBe(0);
 });
 
 // MUTATION: no `draft.flush()` in `go` -> observed red

@@ -448,6 +448,38 @@ test("Edit text drops the file only after a real change", async ({ page, fake })
   await expect(goOf(page)).toHaveText("Translate 24 pieces");
 });
 
+// MUTATION: each toast closes after 5 s -> observed red
+// MUTATION: the toast has no close button -> observed red
+test("a message about a loss stays until it is closed, a confirmation goes", async ({
+  page,
+  context,
+  fake,
+}) => {
+  await fake("normal");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.clock.install();
+  await open(page);
+  await choose(page, "log.txt", "One line.\r\nTwo lines.");
+  await expect(boxOf(page)).toBeFocused();
+  await page.keyboard.type("A");
+  const lost = "The line ends of the file are not kept after an edit.";
+  await expect(toastOf(page)).toHaveText(lost);
+  await page.keyboard.press("Control+Enter");
+  await expect(page.getByTestId("result")).toBeVisible();
+  // A confirmation does not take the place of the message.
+  await page.getByTestId("copy").click();
+  await page.clock.fastForward(10_000);
+  await expect(toastOf(page)).toHaveText(lost);
+  await toastOf(page).getByRole("button", { name: "Close the message" }).click();
+  await expect(toastOf(page)).toHaveCount(0);
+
+  await page.getByTestId("copy").click();
+  await expect(toastOf(page)).toHaveText("Copied");
+  await expect(toastOf(page).getByRole("button")).toHaveCount(0);
+  await page.clock.fastForward(6000);
+  await expect(toastOf(page)).toHaveCount(0);
+});
+
 // MUTATION: the focus stays where it was -> observed red
 test("the focus goes to the text of the file", async ({ page, fake }) => {
   await fake("normal");

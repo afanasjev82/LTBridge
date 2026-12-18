@@ -489,7 +489,7 @@ test("copy and download repeat the number", async ({ page, context, fake }) => {
     page.getByTestId("download").click(),
   ]);
   expect(download.suggestedFilename()).toBe("translation.ru.incomplete-22-of-24.txt");
-  await expect(page.getByText("Saved. 2 pieces are not translated.")).toBeVisible();
+  await expect(page.getByText("The download started. 2 pieces are not translated.")).toBeVisible();
   expect(await readFile(await download.path(), "utf8")).toBe(result);
 });
 

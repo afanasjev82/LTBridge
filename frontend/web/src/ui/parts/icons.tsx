@@ -1,6 +1,7 @@
 const PATHS = {
   brand: "M2 17h20M6 17V6m12 11V6M2 14c2 0 4-4 4-8 1 5 3 7 6 7s5-2 6-7c0 4 2 8 4 8",
   chip: "M7 7h10v10H7zM10 4v3m4-3v3M10 17v3m4-3v3M4 10h3m-3 4h3m10-4h3m-3 4h3",
+  close: "M6 6l12 12M18 6 6 18",
   copy: "M10 8h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2zM16 5V4H4v12h1",
   download: "M12 4v11m-5-4 5 5 5-5M5 20h14",
   file: "M6 3h8l4 4v14H6zM14 3v4h4",

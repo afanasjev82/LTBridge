@@ -130,13 +130,17 @@ export const onArrows =
 /** "Copied", and how many pieces are not translated. */
 function report({ controller }: Page, word: string): void {
   const left = controller.summary();
-  controller.store.set({ toast: left === null ? word : `${word}. ${left}` });
+  controller.say(left === null ? word : `${word}. ${left}`, "short");
 }
+
+const NO_RESULT = "There is no translation of the changed text.";
 
 /** False when the change that waited has ended the run: then there is no result any more. */
 function hasResult({ controller, draft }: Page): boolean {
   draft.flush();
-  return controller.store.get().run !== null;
+  if (controller.store.get().run !== null) return true;
+  controller.say(NO_RESULT);
+  return false;
 }
 
 async function toClipboard(text: string): Promise<boolean> {
@@ -161,7 +165,7 @@ async function toClipboard(text: string): Promise<boolean> {
 export async function copy(page: Page): Promise<void> {
   if (!hasResult(page)) return;
   if (await toClipboard(page.controller.result())) report(page, "Copied");
-  else page.controller.store.set({ toast: "The browser did not permit the copy." });
+  else page.controller.say("The browser did not permit the copy.");
 }
 
 export function download(page: Page): void {
@@ -175,5 +179,6 @@ export function download(page: Page): void {
   link.click();
   // The browser reads the URL after the click.
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  report(page, "Saved");
+  // The browser can still ask, block or stop the download.
+  report(page, "The download started");
 }

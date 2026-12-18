@@ -2194,3 +2194,54 @@ describe("the rest of the page", () => {
     expect(sampleTarget("en", [])).toBe("en");
   });
 });
+
+describe("the toast", () => {
+  // MUTATION: a short toast takes the place of a lasting one -> observed red
+  it("a confirmation never takes the place of a failure, and each toast has its own id", async () => {
+    const { app, get } = await ready();
+    app.say("Copied", "short");
+    expect(get()).toMatchObject({ toast: "Copied", toastShort: true, canUndo: false });
+    const first = get().toastId;
+    // The same text again is a new toast, so the page shows and says it again.
+    app.say("Copied", "short");
+    expect(get().toastId).toBeGreaterThan(first);
+    const refused = "The browser did not permit the copy.";
+    app.say(refused);
+    expect(get()).toMatchObject({ toast: refused, toastShort: false });
+    app.say("Copied", "short");
+    expect(get().toast).toBe(refused);
+    // The timer of an older toast closes nothing.
+    app.dismissToast(first);
+    expect(get().toast).toBe(refused);
+    app.dismissToast(get().toastId);
+    expect(get().toast).toBe(null);
+    app.say("Copied", "short");
+    expect(get().toast).toBe("Copied");
+  });
+
+  // MUTATION: each toast of the controller is short -> observed red
+  it("a message about a loss stays, a keep that went well is short", async () => {
+    const full = memoryBackend({ failPut: () => true });
+    const { app, get, finish } = await ready("normal", undefined, { backend: full });
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    expect(get()).toMatchObject({
+      toast: "This translation could not be kept.",
+      toastShort: false,
+    });
+
+    const other = await ready();
+    other.app.setText(SHORT, "typed");
+    await openFile(other.app, "a.txt", utf8("One line.\r\nTwo lines."));
+    expect(other.get()).toMatchObject({
+      toast: "The text that was on the page is now in Recent.",
+      toastShort: true,
+    });
+    other.app.setText("One line.\nTwo lines!", "typed");
+    expect(other.get()).toMatchObject({
+      toast: "The line ends of the file are not kept after an edit.",
+      toastShort: false,
+    });
+  });
+});

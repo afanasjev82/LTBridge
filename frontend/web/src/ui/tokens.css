@@ -717,6 +717,27 @@
     color: var(--bg);
     font-size: 15px;
   }
+  /* A toast with buttons: "Undo", and "Close" for a message that stays. */
+  .toast:has(button) {
+    display: flex;
+    align-items: center;
+    gap: 4px 12px;
+    padding-right: 6px;
+  }
+  .toast .btn {
+    min-height: 32px;
+    padding: 0 8px;
+    color: inherit;
+    font-weight: 600;
+  }
+  .toast .btn.sq {
+    width: 32px;
+    padding: 0;
+  }
+  .toast .btn:hover {
+    background: none;
+    text-decoration: underline;
+  }
 
   @media (max-width: 900px) {
     .side {
