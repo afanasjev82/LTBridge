@@ -776,8 +776,8 @@ describe("cancel, continue and retry", () => {
     await pass();
     fake.set("normal");
     runner.retry([6, 17]);
-    const cleared = { status: "run", why: null, message: null, out: null, stats: null, ms: null };
-    expect(piece(6)).toMatchObject(cleared);
+    // The marked text stays until the new try gives a text.
+    expect(piece(6)).toMatchObject({ status: "run", why: "fallback", out: slices[6] });
     expect(now().phase).toBe("running");
     await pass();
     expect(sent.slice(24).map((each) => each.req.q)).toEqual([slices[6], slices[17]]);
@@ -842,7 +842,6 @@ describe("cancel, continue and retry", () => {
         "done",
       ],
       ["no answer", async () => error("gone"), "done"],
-      ["403", async () => error("key"), "need-key"],
     ])("keeps its old result after %s", async (_name, call, phase) => {
       const { runner, now, pass, result, answerWith } = await finished();
       const before = now().pieces;
@@ -886,6 +885,51 @@ describe("cancel, continue and retry", () => {
       // Nothing waits, so there is nothing to continue.
       expect(now().phase).toBe("done");
       expect(result()).toBe(text);
+    });
+
+    // A 403 is no result of the new try: the run waits for the key and then sends it again.
+    // MUTATION: `halt` gives the older translation back also for need-key -> observed red
+    it("is sent again after a 403, when the key comes", async () => {
+      const { runner, now, pass, piece, result, sent, answerWith } = await finished();
+      const before = now().pieces;
+      const text = result();
+      answerWith(async () => error("key"));
+      runner.retry([0], { noCache: true });
+      await pass();
+      expect(now().phase).toBe("need-key");
+      expect(now().pieces).toEqual([
+        { ...before[0], status: "wait", retryFailed: false },
+        before[1],
+        before[2],
+      ]);
+      expect(result()).toBe(text);
+
+      const count = sent.length;
+      answerWith(async () => value("Better"));
+      runner.resume();
+      await pass();
+      expect(sent.slice(count).map((each) => [each.i, each.req.no_cache])).toEqual([[0, true]]);
+      expect(piece(0)).toMatchObject({ status: "ok", out: "Better", retryFailed: false });
+      expect(now().phase).toBe("done");
+    });
+
+    // MUTATION: `halt` gives no older translation back -> observed red
+    it("keeps its old result after a 403 and a cancel of the next try", async () => {
+      const { runner, now, pass, answerWith } = await finished();
+      const before = now().pieces;
+      answerWith(async () => error("key"));
+      runner.retry([0, 1]);
+      await pass();
+      expect(now().phase).toBe("need-key");
+      answerWith(never);
+      runner.resume();
+      runner.cancel();
+      expect(now().pieces).toEqual([
+        { ...before[0], retryFailed: true },
+        { ...before[1], retryFailed: true },
+        before[2],
+      ]);
+      expect(now().phase).toBe("done");
     });
 
     it("takes a new good translation, and the sign goes away at the next try", async () => {
@@ -955,9 +999,82 @@ describe("cancel, continue and retry", () => {
     runner.start(planned(1));
     await pass();
     runner.retry([0]);
-    expect(piece(0)).toMatchObject({ status: "run", out: null, retryFailed: false });
+    // The text of the marked answer stays until the new try gives a text.
+    expect(piece(0)).toMatchObject({ status: "run", out: "Half 1", retryFailed: false });
     await pass();
     expect(piece(0)).toMatchObject({ status: "mark", out: "Half 2", retryFailed: false });
+  });
+
+  describe("a marked answer with a text that is translated again", () => {
+    const HALF = "HALF translated half";
+    const marked: Result<TranslateAnswer> = {
+      ok: true,
+      value: { text: HALF, fallback: "incomplete", detected: null, stats: { tokensOut: 4 } },
+    };
+    /** A run of 2 pieces. Both have a mark and a part of a translation. */
+    const halfDone = async () => {
+      let next: Call = async () => marked;
+      const run = setup((req, signal) => next(req, signal));
+      const input = planned(2);
+      run.runner.start(input);
+      await run.pass();
+      expect(run.now().pieces.map((each) => [each.status, each.out])).toEqual([
+        ["mark", HALF],
+        ["mark", HALF],
+      ]);
+      const result = () => joinResult(input.text, input.pieces, run.now().pieces);
+      const answerWith = (call: Call) => {
+        next = call;
+      };
+      return { ...run, result, answerWith };
+    };
+
+    // MUTATION: `olderOf` gives back only a good translation -> observed red
+    it.each<[string, Call, number]>([
+      ["no answer", async () => ({ ok: false, error: { kind: "gone", status: 503 } }), 10_000],
+      ["an empty answer", async () => ({ ...marked, value: { ...marked.value, text: "" } }), 0],
+      [
+        "a refused request",
+        async () => ({ ok: false, error: { kind: "refused", status: 400, message: "x" } }),
+        0,
+      ],
+    ])("keeps its text after %s", async (_name, call, ms) => {
+      const { runner, now, pass, piece, result, answerWith } = await halfDone();
+      const before = now().pieces;
+      const text = result();
+      answerWith(call);
+      runner.retry([0]);
+      expect(piece(0)).toMatchObject({ status: "run", out: HALF, why: "fallback" });
+      expect(result()).toBe(text);
+      await pass(ms);
+      expect(now().phase).toBe("done");
+      expect(now().pieces).toEqual([{ ...before[0], retryFailed: true }, before[1]]);
+      expect(result()).toBe(text);
+    });
+
+    // MUTATION: `olderOf` gives back only a good translation -> observed red
+    it("keeps its text after a cancel", async () => {
+      const { runner, now, answerWith } = await halfDone();
+      const before = now().pieces;
+      answerWith(() => new Promise(() => {}));
+      runner.retry([0, 1]);
+      runner.cancel();
+      expect(now().pieces).toEqual(before.map((each) => ({ ...each, retryFailed: true })));
+      expect(now().phase).toBe("done");
+    });
+
+    // MUTATION: the older marked text also stays after a new text -> observed red
+    it("takes the text of a new answer, also of a new marked one", async () => {
+      const { runner, pass, piece, answerWith } = await halfDone();
+      answerWith(async () => ({ ...marked, value: { ...marked.value, text: "Other half" } }));
+      runner.retry([0]);
+      await pass();
+      expect(piece(0)).toMatchObject({ status: "mark", out: "Other half", retryFailed: false });
+      answerWith(async () => ({ ...marked, value: { ...marked.value, fallback: null } }));
+      runner.retry([1]);
+      await pass();
+      expect(piece(1)).toMatchObject({ status: "ok", why: null, out: HALF, retryFailed: false });
+    });
   });
 
   it("a failed piece gets all its tries again", async () => {
@@ -1161,9 +1278,10 @@ describe("the state", () => {
 
     const { runner, now, pass, piece } = withFetch(server((_, body) => good(body)));
     runner.load({ input, pieces: open, activeMs });
-    expect(piece(6).status).toBe("wait");
-    expect(now().phase).toBe("stopped");
-    runner.resume();
+    // The new try did not end: the marked answer comes back, as a mark.
+    expect(piece(6)).toEqual({ ...pieces[6], retryFailed: true });
+    expect(now().phase).toBe("done");
+    runner.retry([6]);
     await pass();
     expect(piece(6)).toMatchObject({ status: "ok", out: fakeTranslate(first.slices[6] ?? "") });
   });
@@ -1203,6 +1321,29 @@ describe("the language that the server found", () => {
     await pass();
     expect(now().phase).toBe("done");
     expect(now().pieces[0]?.detected).toEqual(found);
+  });
+
+  // MUTATION: a new answer keeps the language of the older one -> observed red
+  it("a new answer without a language does not keep the older one", async () => {
+    let withLanguage = true;
+    const { runner, now, pass } = withFetch(
+      server((_, body) =>
+        json(200, {
+          translatedText: fakeTranslate(body.q),
+          ...(withLanguage && { detectedLanguage: found }),
+        }),
+      ),
+    );
+    runner.start(inputOf("Paragraph 1 is a text.", null, { source: "auto" }));
+    await pass();
+    expect(now().pieces[0]?.detected).toEqual(found);
+    withLanguage = false;
+    runner.retry([0]);
+    // During the new try the older translation and its language stay.
+    expect(now().pieces[0]?.detected).toEqual(found);
+    await pass();
+    expect(now().pieces[0]?.status).toBe("ok");
+    expect(now().pieces[0]?.detected).toBeUndefined();
   });
 
   // MUTATION: each answer keeps its language -> observed red

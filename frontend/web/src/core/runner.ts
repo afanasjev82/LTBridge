@@ -17,9 +17,10 @@ import type {
  * when there is no text to use: then the source text stays in the result. `againAtMs` is the time
  * before which a waiting piece is not sent. `ms` is the time of the last request.
  *
- * A good translation that is sent again keeps `out`, `stats` and `ms` until a better one comes. So
- * a piece with the status `wait` or `run` and an `out` has an older good translation.
- * `retryFailed`: the last new try gave no better result, and the older translation is still here.
+ * A good translation that is sent again keeps `out`, `stats` and `ms` until a better one comes, and
+ * a marked answer with a text keeps them with its `why` until a new text comes. So a piece with the
+ * status `wait` or `run` and an `out` has an older result: a marked one when `why` is set.
+ * `retryFailed`: the last new try gave no better result, and the older result is still here.
  */
 export type Piece = {
   i: number;
@@ -93,11 +94,22 @@ const isOpen = (piece: Piece) => piece.status === "wait" || piece.status === "ru
 const isGood = ({ status }: Pick<Piece, "status">) => status === "ok" || status === "cache";
 const goodStatus = (stats: Stats | null) => (stats?.cache === "hit" ? "cache" : "ok");
 
-/** The older good translation of an open piece, or null. With a reason, `out` is no good one. */
+/**
+ * The older result of an open piece with a text, or null: a good translation, or with a reason a
+ * marked answer.
+ */
 function olderOf(piece: Piece): Piece | null {
   if (!isOpen(piece) || piece.out === null) return null;
-  if (piece.why !== null || piece.message !== null) return null;
-  return { ...piece, status: goodStatus(piece.stats), againAtMs: null, retryFailed: true };
+  const marked = piece.why !== null;
+  if (!marked && piece.message !== null) return null;
+  const status = marked ? "mark" : goodStatus(piece.stats);
+  return { ...piece, status, againAtMs: null, retryFailed: true };
+}
+
+/** A good translation stays until a new good one comes, a marked text until a new text comes. */
+function keepsOlder(older: Piece | null, outcome: Outcome): older is Piece {
+  if (older === null || isGood(outcome)) return false;
+  return older.status !== "mark" || outcome.out === null;
 }
 
 /** The input with a number of requests that can work: whole and at least 1. */
@@ -231,11 +243,14 @@ export function createRunner(deps: {
     noCache.delete(i);
   }
 
-  /** The end of the phase `running`. */
+  /**
+   * The end of the phase `running`. A new try gets its older result back, but not in `need-key`:
+   * then the piece stays open, so that `resume` sends it again with the key.
+   */
   function halt(from: RunState, phase: Phase): RunState {
     stopAll();
     const pieces = from.pieces.map((piece): Piece => {
-      const older = olderOf(piece);
+      const older = phase === "need-key" ? null : olderOf(piece);
       if (older) forget(piece.i);
       return older ?? (piece.status === "run" ? { ...piece, status: "wait" } : piece);
     });
@@ -303,8 +318,10 @@ export function createRunner(deps: {
       from.pieces.map((piece) => (piece.i === i ? { ...piece, ...patch } : piece));
     const finish = (outcome: Outcome, stats: Stats | null, parallelNow = from.parallelNow) => {
       forget(i);
-      const older = isGood(outcome) ? null : olderOf(sent);
-      const pieces = change(older ?? { ...outcome, stats, ms: now - sentAtMs });
+      const older = olderOf(sent);
+      // A new answer has its own language or none, never the one of an older answer.
+      const fresh = { detected: undefined, ...outcome, stats, ms: now - sentAtMs };
+      const pieces = change(keepsOlder(older, outcome) ? older : fresh);
       run({ ...from, pieces, parallelNow, doneThisRun: from.doneThisRun + 1 });
     };
 
@@ -385,8 +402,10 @@ export function createRunner(deps: {
         ...state,
         pieces: pieces.map((piece): Piece => {
           if (!named.has(piece.i)) return piece;
-          const good = isGood(piece) || olderOf(piece) !== null;
-          return good ? { ...piece, status: "wait", retryFailed: false } : { ...piece, ...CLEAN };
+          // A good translation and a marked text stay until the new try gives a result.
+          const kept = isGood(piece) || (piece.status === "mark" && piece.out !== null);
+          const older = kept || olderOf(piece) !== null;
+          return older ? { ...piece, status: "wait", retryFailed: false } : { ...piece, ...CLEAN };
         }),
       });
     },

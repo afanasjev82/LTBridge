@@ -744,11 +744,18 @@ describe("one run at a time", () => {
     expect(done.length).toBeGreaterThan(0);
     expect(having("mark")).toEqual([6, 17]);
 
+    const goodOut = get().run?.pieces[0]?.out;
+    expect(goodOut).toBeTruthy();
+    /** "Translate again" of the good piece 0: the new try waits for the key with the old text. */
+    const again = new Set<number>();
     const actions = [
       () => app.translate(),
       () => app.resume(),
       () => app.retry(6),
-      () => app.again(0),
+      () => {
+        again.add(0);
+        app.again(0);
+      },
       () => app.retryAll(),
     ];
     for (const action of actions) {
@@ -758,8 +765,9 @@ describe("one run at a time", () => {
       // The page opens its key window each time that `keyNeeded` becomes true.
       expect(states[0]?.keyNeeded).toBe(false);
       expect(get()).toMatchObject({ run: { phase: "need-key" }, keyNeeded: true });
-      expect(having("ok")).toEqual(done);
+      expect(having("ok")).toEqual(done.filter((i) => !again.has(i)));
     }
+    expect(get().run?.pieces[0]).toMatchObject({ status: "wait", out: goodOut });
     app.openEntry("id-1");
     expect(get()).toMatchObject({ run: { phase: "need-key" }, keyNeeded: false });
 
@@ -767,7 +775,8 @@ describe("one run at a time", () => {
     app.setKey("k", false);
     await finish();
     expect(having("ok")).toHaveLength(24);
-    expect(sentTo(fake)).toHaveLength(24 - done.length);
+    // The new try of piece 0 goes too.
+    expect(sentTo(fake)).toHaveLength(24 - done.length + 1);
     expect([...backend.rows.values()]).toMatchObject([{ id: "id-1", translated: 24 }]);
   });
 });
