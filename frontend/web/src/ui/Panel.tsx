@@ -2,7 +2,7 @@
 // below them the recent translations.
 import { useEffect, useId, useLayoutEffect, useState } from "react";
 import { isHalted } from "../app/controller";
-import { fmtNumber, fmtTime, MAX_PLATES, percent, repairsOf } from "../core/figures";
+import { cacheOf, fmtNumber, fmtTime, MAX_PLATES, percent, repairsOf } from "../core/figures";
 import type { HistoryEntry } from "../core/history";
 import { counts, type Piece, type RunState } from "../core/runner";
 import type { Detected, Language } from "../core/types";
@@ -204,12 +204,12 @@ function Headline({ pieces, run }: { pieces: Piece[]; run: RunState | null }) {
 }
 
 function Counts({ pieces, run }: { pieces: Piece[]; run: RunState | null }) {
-  const { cache, notTranslated } = counts({ pieces });
+  const { notTranslated } = counts({ pieces });
   return (
     <dl className="kv3">
       <div>
         <dt>From cache</dt>
-        <dd>{fmtNumber(cache)}</dd>
+        <dd>{reported(cacheOf(pieces, run !== null))}</dd>
       </div>
       <div>
         <dt>Repairs</dt>

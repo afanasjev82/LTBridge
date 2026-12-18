@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  cacheOf,
   estimateMs,
   figures,
   fmtAbout,
@@ -192,6 +193,42 @@ describe("repairsOf", () => {
   // MUTATION: repairsOf does not look at `started` -> observed red
   it("is 0 only before the start", () => {
     expect(repairsOf([piece(0, "wait"), piece(1, "wait")], false)).toBe(0);
+  });
+});
+
+describe("cacheOf", () => {
+  const named = (cache: "hit" | "miss") => ({ stats: { timeMs: 1, cache } });
+
+  // MUTATION: cacheOf counts only the answers with `X-Translate-Cache: hit` -> observed red
+  it("counts the finished pieces from the cache when an answer names a cache state", () => {
+    const pieces = [
+      piece(0, "cache", 100, named("hit")),
+      piece(1, "ok", 100, named("miss")),
+      piece(2, "cache", 100, named("hit")),
+      // A new try keeps the figures of the older answer. That piece is not finished.
+      piece(3, "run", 100, named("hit")),
+      piece(4, "wait"),
+    ];
+    expect(cacheOf(pieces, true)).toBe(2);
+    expect(cacheOf([piece(0, "ok", 100, named("miss")), piece(1, "fail")], true)).toBe(0);
+    // An opened entry of an older page can have the state with no statistics.
+    expect(cacheOf([piece(0, "cache"), piece(1, "ok")], true)).toBe(1);
+  });
+
+  // MUTATION: a run with no cache state gives 0 -> observed red
+  it("is not reported when no finished piece names a cache state", () => {
+    // LTBridge alone: statistics without `X-Translate-Cache`.
+    expect(cacheOf([piece(0, "ok", 100, { stats: { timeMs: 1 } }), piece(1, "mark")], true)).toBe(
+      null,
+    );
+    // A run without statistics headers.
+    expect(cacheOf([piece(0, "ok"), piece(1, "ok")], true)).toBeNull();
+    expect(cacheOf([piece(0, "run", 100, named("miss")), piece(1, "wait")], true)).toBeNull();
+  });
+
+  // MUTATION: cacheOf does not look at `started` -> observed red
+  it("is 0 only before the start", () => {
+    expect(cacheOf([piece(0, "wait"), piece(1, "wait")], false)).toBe(0);
   });
 });
 

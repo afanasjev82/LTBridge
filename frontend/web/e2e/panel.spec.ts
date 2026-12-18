@@ -476,6 +476,27 @@ for (const [name, options, repairs] of [
   });
 }
 
+for (const [name, options, cache] of [
+  ["a cache state in the answers", {}, "0"],
+  // LTBridge alone has no response cache, so its answers name no cache state.
+  ["no cache state", { noCache: true }, "not reported"],
+  ["no statistics", { noStats: true }, "not reported"],
+] as const) {
+  // MUTATION: the count "From cache" is fmtNumber(counts().cache) again -> observed red
+  test(`the count from cache: ${name}`, async ({ page, fake }) => {
+    await fake("normal", options);
+    await open(page);
+    await openPanel(page);
+    const countOf = (what: string) => panelOf(page).locator(`.kv3 dt:text-is("${what}") + dd`);
+    await paste(page, longText(24));
+    // Before the start nothing is from the cache.
+    await expect(countOf("From cache")).toHaveText("0");
+    await goOf(page).click();
+    await expect(goOf(page)).toHaveText("New translation");
+    await expect(countOf("From cache")).toHaveText(cache);
+  });
+}
+
 // MUTATION: the card shows the message as the state -> observed red
 test("the card of a refused piece has the state and the error on its own line", async ({
   page,

@@ -41,6 +41,19 @@ export function repairsOf(pieces: Piece[], started: boolean): number | null {
   return reporting.reduce((sum, piece) => sum + (piece.stats?.repairs ?? 0), 0);
 }
 
+/**
+ * The finished pieces from the cache. Null = no finished piece names a cache state: LTBridge alone
+ * has no response cache, so its answers have no `X-Translate-Cache`. Before the start it is 0.
+ */
+export function cacheOf(pieces: Piece[], started: boolean): number | null {
+  if (!started) return 0;
+  const reporting = pieces.filter(
+    (piece) => isFinished(piece) && (piece.status === "cache" || piece.stats?.cache !== undefined),
+  );
+  if (reporting.length === 0) return null;
+  return reporting.filter((piece) => piece.status === "cache").length;
+}
+
 /** `copiedChars` is the size of the pieces that the page copies and does not send. */
 export function figures(run: RunState, copiedChars: number, nowMs: number): Figures {
   const { pieces } = run;
