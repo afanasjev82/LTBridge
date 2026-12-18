@@ -20,6 +20,7 @@ import {
 
 const SHORT = "The bridge opens at eight, and the first boat waits already.";
 const NEEDS_KEY = "The server needs a key";
+const NOT_ACCEPTED = "The server did not accept this key";
 const KEY = "ltbridge.key.v1";
 
 const lineOf = (page: Page) => page.getByTestId("topline");
@@ -95,12 +96,13 @@ for (const [name, text, pieces] of [
     await expect(keyOf(page)).toBeFocused();
     await expect(keyOf(page)).toHaveAttribute("type", "password");
 
-    // A wrong key is a new question.
+    // A wrong key is a new question, and the text stays.
     await useKey(page, "wrong");
     const tried = () => server.log.filter(({ body }) => body.includes('"api_key":"wrong"')).length;
     await expect.poll(tried).toBe(1);
-    await expect(windowOf(page)).toContainText(NEEDS_KEY);
+    await expect(windowOf(page)).toContainText(NOT_ACCEPTED);
     await expect(keyOf(page)).toHaveValue("");
+    await expect(boxOf(page)).toHaveValue(text);
 
     // No second click on Translate.
     await useKey(page, "k");
@@ -144,6 +146,24 @@ test("the question for the key does not take the focus from the text box", async
   await useKey(page, "k");
   await expect(goOf(page)).toHaveText("Translate 24 pieces");
   await expect(lineOf(page)).toHaveCount(0);
+  expect(askedFor(server, "/translate")).toHaveLength(0);
+});
+
+// MUTATION: setKey does not ask for the key again when its plan gets a 403 -> observed red
+test("a wrong key before Translate opens the window again", async ({ page, fake }) => {
+  const server = await fake("key403", { key: "k" });
+  await open(page);
+  await type(page, TEXT);
+  await expect(lineOf(page)).toHaveText(NEEDS_KEY);
+  await buttonOf(page, "Active model: fake-model").click();
+  await useKey(page, "wrong");
+  await expect(windowOf(page)).toContainText(NOT_ACCEPTED);
+  await expect(keyOf(page)).toBeFocused();
+  await expect(lineOf(page)).toHaveText(NOT_ACCEPTED);
+  await expect(boxOf(page)).toHaveValue(TEXT);
+  await useKey(page, "k");
+  await expect(goOf(page)).toHaveText("Translate 24 pieces");
+  await expect(windowOf(page)).toHaveCount(0);
   expect(askedFor(server, "/translate")).toHaveLength(0);
 });
 

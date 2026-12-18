@@ -21,12 +21,15 @@ const MARKUP = new RegExp(
 );
 const TAG_NAME = /^<\/?([a-z][^ \t\n\f\r/>]*)/i;
 
-/** The tags that end a word. The blocks are the ones of the server (`BLOCK_TAGS`). */
+/**
+ * The tags that end a word. The blocks are the ones of the server (`BLOCK_TAGS`). The parts of a
+ * form and the title also end a word for a reader.
+ */
 const BREAKS = new Set(
   (
     "p div ul ol table h1 h2 h3 h4 h5 h6 blockquote section article pre tr td th li dt dd thead " +
     "tbody tfoot dl caption figure figcaption header footer nav aside main address details " +
-    "summary br hr"
+    "summary br hr option optgroup select button label legend fieldset form title textarea"
   ).split(" "),
 );
 

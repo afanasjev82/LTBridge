@@ -78,7 +78,7 @@ export function showPiece({ controller, draft }: Page, i: number): void {
   // The change that waited has ended the plan.
   if (run === null && planned === null) return;
   controller.select(i);
-  flushSync(() => controller.store.set({ view: "pieces" }));
+  flushSync(controller.showPieces);
   const row = document.querySelector(`[data-row="${i}"]`);
   row?.scrollIntoView();
   // The rows around it have their real height only after the next frame, so the place changes.

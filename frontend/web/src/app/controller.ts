@@ -106,6 +106,8 @@ export type AppState = {
   toast: string | null;
   /** Something that the user asked for waits for the key. A plan while the user types does not. */
   keyNeeded: boolean;
+  /** The last 403 came with a key, so the server did not accept that key. */
+  keyRefused: boolean;
   keySaved: boolean;
   estimateMs: number | null;
   entryId: string | null;
@@ -151,6 +153,7 @@ const FILE_DROPPED = "The line ends of the file are not kept after an edit.";
  */
 const NO_RESULT = {
   keyNeeded: false,
+  keyRefused: false,
   run: null,
   way: null,
   planPieces: null,
@@ -168,7 +171,10 @@ const isFinished = ({ status }: Piece) => status !== "wait" && status !== "run";
 /** The server had its chance. A piece that is too long is finished from the start. */
 const wasSent = (piece: Piece) => isFinished(piece) && piece.why !== "too-long";
 /** The run did not end and can go on. */
-const isHalted = (run: RunState | null) => run?.phase === "stopped" || run?.phase === "need-key";
+export const isHalted = (run: RunState | null): boolean =>
+  run?.phase === "stopped" || run?.phase === "need-key";
+/** The page did not start, because the server wants a key. */
+const isBootKeyless = ({ boot }: AppState) => boot.kind === "down" && boot.cause === NEEDS_KEY;
 
 /**
  * The finished run of a long text, or of an entry that is shown in pieces. The main button then
@@ -177,9 +183,17 @@ const isHalted = (run: RunState | null) => run?.phase === "stopped" || run?.phas
 export const isFinishedInPieces = ({ run, view }: Pick<AppState, "run" | "view">): boolean =>
   run?.phase === "done" && (run.pieces.length > 1 || view === "pieces");
 
+export const NOT_ACCEPTED = "The server did not accept this key";
+
+/** What the page says about the key: it is missing, or the server refused the one that it got. */
+export const keyMessageOf = ({ keyRefused }: Pick<AppState, "keyRefused">): string =>
+  keyRefused ? NOT_ACCEPTED : NEEDS_KEY;
+
 /** Why the page cannot go on. The question for the key stays, so a notice comes before it. */
-export const messageOf = (state: Pick<AppState, "notice" | "keyNeeded" | "plan">): string | null =>
-  state.notice ?? (state.keyNeeded || isKeyError(state.plan) ? NEEDS_KEY : null);
+export const messageOf = (
+  state: Pick<AppState, "notice" | "keyNeeded" | "keyRefused" | "plan">,
+): string | null =>
+  state.notice ?? (state.keyNeeded || isKeyError(state.plan) ? keyMessageOf(state) : null);
 
 /** A text box has only "\n" as a line end. */
 const inBox = (text: string) => text.replace(/\r\n?/g, "\n");
@@ -303,6 +317,8 @@ export function createController(deps: Deps): {
   retry(i: number): void;
   again(i: number): void;
   select(i: number | null): void;
+  /** Shows the pieces of the run or of the plan. Without pieces nothing changes. */
+  showPieces(): void;
   /** Shows the text box. A file stays until its text really changes. */
   editText(): void;
   newTranslation(): void;
@@ -315,6 +331,8 @@ export function createController(deps: Deps): {
   clearHistory(): Promise<void>;
   setKeep(on: boolean): void;
   setKey(key: string, remember: boolean): void;
+  /** Removes the stored key and the key in use. */
+  forgetKey(): void;
   result(): string;
   resultBytes(): Uint8Array;
   resultName(): string;
@@ -383,6 +401,9 @@ export function createController(deps: Deps): {
     jobs = jobs.then(job, job);
     return jobs;
   }
+
+  /** The page asks for the key. With a key the server has refused that key. */
+  const askKey = () => ({ keyNeeded: true, keyRefused: key !== null });
 
   // The history
 
@@ -507,7 +528,7 @@ export function createController(deps: Deps): {
   function onPlan(plan: PlannerState): void {
     const { run, caps, chars } = store.get();
     const patch: Partial<AppState> = { plan };
-    if (isKeyError(plan)) patch.keyNeeded = wish !== null;
+    if (isKeyError(plan)) Object.assign(patch, askKey(), { keyNeeded: wish !== null });
     else if (plan.kind === "error") patch.notice = plan.message;
     // There are no pieces to show, and the text box has the text.
     if (plan.kind === "error" && run === null) patch.view = "writing";
@@ -565,7 +586,10 @@ export function createController(deps: Deps): {
   /** The old result is not valid any more, and a new plan starts. */
   function change(patch: Partial<AppState>, when: "now" | "later" = "now", newText = text): void {
     leave();
-    const next = { ...store.get(), ...NO_RESULT, ...patch };
+    const old = store.get();
+    // Without the key the page cannot start, so the question stays.
+    const { keyNeeded, keyRefused } = isBootKeyless(old) ? old : NO_RESULT;
+    const next = { ...old, ...NO_RESULT, keyNeeded, keyRefused, ...patch };
     if (newText !== text) {
       text = newText;
       next.ask = forgetAsked();
@@ -623,7 +647,7 @@ export function createController(deps: Deps): {
     const next = { ...store.get(), ...arriving?.patch, run };
     const opened = arriving?.opened ?? false;
     arriving = null;
-    if (run.phase === "need-key") next.keyNeeded = true;
+    if (run.phase === "need-key") Object.assign(next, askKey());
     if (run.phase === "running" || opened) {
       store.set(next);
       return;
@@ -712,8 +736,10 @@ export function createController(deps: Deps): {
   /** The finished pieces stay, and the run keeps its entry in the history. */
   function goOn(): void {
     onThisRun(() => {
-      if (!isHalted(store.get().run)) return;
-      store.set({ notice: null });
+      const { run, way } = store.get();
+      if (!isHalted(run)) return;
+      // As at the start, a run in pieces shows them.
+      store.set({ notice: null, ...(way === "pieces" && { view: "pieces" }) });
       runner.resume();
     });
   }
@@ -734,7 +760,7 @@ export function createController(deps: Deps): {
       const { error } = answer;
       if (error.kind !== "busy") {
         store.set({ boot: { kind: "down", cause: causeOf(error) } });
-        if (error.kind === "key") store.set({ keyNeeded: true });
+        if (error.kind === "key") store.set(askKey());
         return null;
       }
       store.set({ boot: { kind: "busy" } });
@@ -744,7 +770,7 @@ export function createController(deps: Deps): {
 
   async function load(): Promise<void> {
     void enqueue(async () => store.set({ history: await history.list() }));
-    store.set({ boot: { kind: "loading" }, keyNeeded: false });
+    store.set({ boot: { kind: "loading" }, keyNeeded: false, keyRefused: false });
     const info = await patient(() => api.info());
     if (!info) return;
     let caps = capsFrom(info.value, null);
@@ -855,7 +881,9 @@ export function createController(deps: Deps): {
     swap() {
       const { source, target, detected } = store.get();
       const from = source === "auto" ? detected?.language : source;
-      if (from !== undefined) setLangs(target, from);
+      // A detected language that is the target gives the same language on both sides.
+      if (from === undefined || (source === "auto" && from === target)) return;
+      setLangs(target, from);
     },
 
     setFormat(format) {
@@ -870,6 +898,11 @@ export function createController(deps: Deps): {
     retryAll,
 
     select: (selected) => store.set({ selected }),
+
+    showPieces() {
+      const { run, planned } = store.get();
+      if (run !== null || planned !== null) store.set({ view: "pieces" });
+    },
 
     editText() {
       opensPieces = false;
@@ -906,6 +939,13 @@ export function createController(deps: Deps): {
         entryId: id,
         ...toast,
       };
+      // A clean-up of the history can remove the entry at the same moment. Then it is saved again.
+      void enqueue(async () => {
+        const state = store.get();
+        if (state.entryId === id && !hasRow(state)) {
+          save(entryOf(state, state.run ?? unsent(state), id));
+        }
+      });
       if (!pieces.some(wasSent)) {
         // Nothing is translated yet, so this is the same as a paste of the text.
         opensPieces = true;
@@ -925,6 +965,12 @@ export function createController(deps: Deps): {
         notice: null,
         view: "pieces",
         way: input.pieces ? "pieces" : oneRequest,
+        // The pieces of "Detect language" went with the language that the plan found. The entry
+        // does not have its confidence.
+        detected:
+          source === "auto" && input.source !== "auto"
+            ? { language: input.source, confidence: 0 }
+            : null,
         planPieces: input.pieces,
         copiedChars: copiedCharsOf(text, input.pieces),
       };
@@ -950,13 +996,24 @@ export function createController(deps: Deps): {
       key = next || null;
       const keySaved = remember && key !== null && memory.write(KEY, key);
       if (!keySaved) memory.remove(KEY);
-      store.set({ keySaved, keyNeeded: false });
+      store.set({ keySaved, keyNeeded: false, keyRefused: false });
 
-      const { boot: booted, plan, run } = store.get();
-      if (booted.kind === "down" && booted.cause === NEEDS_KEY) void boot();
+      const state = store.get();
+      if (isBootKeyless(state)) void boot();
       else if (wish?.waitsFor === "key") void translate();
-      else if (run?.phase === "need-key") runner.resume();
-      else if (isKeyError(plan)) void planner.now(planRequest());
+      else if (state.run?.phase === "need-key") runner.resume();
+      else if (isKeyError(state.plan)) {
+        // The user gave this key, so a 403 asks again, as for a translate.
+        void planner.now(planRequest()).then((plan) => {
+          if (isKeyError(plan) && planner.state() === plan) store.set(askKey());
+        });
+      }
+    },
+
+    forgetKey() {
+      key = null;
+      memory.remove(KEY);
+      store.set({ keySaved: false });
     },
 
     result,

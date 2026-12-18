@@ -13,6 +13,7 @@ import { LONG_SAMPLE, SHORT_SAMPLE, sampleTarget } from "./samples";
 const UNCHANGED = "The server returned the text unchanged. It is possibly not translated";
 const NO_FIT = "The server sent a plan that does not fit the text";
 const NO_ANSWER = "No answer from the server";
+const NOT_ACCEPTED = "The server did not accept this key";
 const KEY = "ltbridge.key.v1";
 const LANGS = "ltbridge.langs.v1";
 
@@ -632,6 +633,48 @@ describe("one run at a time", () => {
     expect([...backend.rows.values()]).toMatchObject([{ id: "id-1", translated: 24 }]);
   });
 
+  // MUTATION: goOn does not set the view -> observed red
+  it("continue opens the piece view of a run in pieces", async () => {
+    const { app, fake, get, pass } = await ready("normal", { hold: true });
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await pass();
+    fake.release(5);
+    await pass();
+    app.cancel();
+    for (const action of [() => app.translate(), () => app.resume()]) {
+      app.editText();
+      expect(get().view).toBe("writing");
+      await action();
+      expect(get()).toMatchObject({ view: "pieces", run: { phase: "running" } });
+      app.cancel();
+    }
+
+    // A text that goes whole stays in the text box.
+    const whole = await ready("normal", { hold: true, pieceChars: 100_000 });
+    whole.app.setText(LONG, "pasted");
+    await whole.pass();
+    await whole.app.translate();
+    whole.app.cancel();
+    expect(whole.get()).toMatchObject({ way: "whole", view: "writing" });
+    whole.app.resume();
+    expect(whole.get()).toMatchObject({ view: "writing", run: { phase: "running" } });
+  });
+
+  // MUTATION: showPieces does not look for pieces -> observed red
+  it("showPieces opens the piece view only when there are pieces", async () => {
+    const { app, get, pass } = await ready();
+    app.setText(SHORT, "typed");
+    app.showPieces();
+    expect(get().view).toBe("writing");
+    app.setText(LONG, "pasted");
+    await pass();
+    app.editText();
+    expect(get().view).toBe("writing");
+    app.showPieces();
+    expect(get().view).toBe("pieces");
+  });
+
   // MUTATION: translate has no branch for a finished run in pieces -> observed red
   it("translate on a finished long text sends only what is not translated", async () => {
     const { app, fake, backend, get, finish, having } = await ready("fallbackMark");
@@ -794,6 +837,73 @@ describe("the recent translations", () => {
     expect(having("ok")).toHaveLength(24);
     expect([...backend.rows.values()]).toMatchObject([{ id: "id-1", translated: 24 }]);
     expect(app.result()).toBe(LONG.toUpperCase());
+  });
+
+  // MUTATION: openEntry does not set `detected` -> observed red
+  it("an opened entry of Detect language shows the language of its run", async () => {
+    const first = await ready();
+    first.app.setText(LONG, "pasted");
+    await first.app.translate();
+    await first.finish();
+    first.app.newTranslation();
+    first.app.setSource("et");
+    first.app.setText(paragraphs(24, "Other"), "pasted");
+    await first.app.translate();
+    await first.finish();
+
+    const { backend } = first;
+    const { app, get } = await ready("normal", undefined, { backend });
+    expect(get().detected).toBe(null);
+    await app.openEntry("id-1");
+    expect(get()).toMatchObject({
+      source: "auto",
+      detected: { language: "en" },
+      run: { input: { source: "en" } },
+    });
+    // The language was chosen, so nothing was detected.
+    await app.openEntry("id-2");
+    expect(get()).toMatchObject({ source: "et", detected: null });
+  });
+
+  // MUTATION: openEntry does not save the entry again -> observed red
+  it("an entry that a clean-up removes while it opens is saved again", async () => {
+    const first = await ready();
+    first.app.setText(LONG, "pasted");
+    await first.app.translate();
+    await first.finish();
+    const [made] = first.backend.rows.values();
+    if (!made) throw new Error("no entry");
+
+    // 30 entries, and the one that opens is the oldest.
+    const backend = memoryBackend();
+    for (let i = 0; i < 30; i++) {
+      backend.rows.set(`old-${i}`, { ...structuredClone(made), id: `old-${i}`, savedMs: i });
+    }
+    let free = () => {};
+    const gate = new Promise<void>((go) => {
+      free = go;
+    });
+    const remove = backend.remove;
+    backend.remove = async (id) => {
+      await gate;
+      await remove(id);
+    };
+    const { app, get, pass, finish } = await ready("normal", undefined, { backend });
+    expect(get().history).toHaveLength(30);
+    // The save of this run removes the oldest entry, and that waits for the gate.
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    const opened = app.openEntry("old-0");
+    await pass();
+    expect(get().entryId).toBe("old-0");
+    free();
+    await opened;
+    await pass();
+    expect(backend.rows.has("old-0")).toBe(true);
+    expect(get().history.map((each) => each.id)).toContain("old-0");
+    expect(get().history).toHaveLength(30);
+    expect(app.text()).toBe(LONG);
   });
 
   // MUTATION: an opened entry has the line ends LF -> observed red
@@ -1447,6 +1557,90 @@ describe("the key", () => {
     }
   });
 
+  // MUTATION: askKey sets `keyRefused` to false -> observed red
+  it("a 403 after a key of the user says that the server did not accept it", async () => {
+    const { app, get, pass } = await ready("key403", { key: "k" });
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await pass();
+    expect(get()).toMatchObject({ run: { phase: "need-key" }, keyNeeded: true, keyRefused: false });
+    expect(messageOf(get())).toBe("The server needs a key");
+    app.setKey("wrong", false);
+    expect(get()).toMatchObject({ keyNeeded: false, keyRefused: false });
+    await pass();
+    expect(get()).toMatchObject({ run: { phase: "need-key" }, keyNeeded: true, keyRefused: true });
+    expect(messageOf(get())).toBe(NOT_ACCEPTED);
+    expect(app.text()).toBe(SHORT);
+  });
+
+  // MUTATION: setKey does not ask for the key again when its plan gets a 403 -> observed red
+  it("the plan that setKey asks for opens the key window again at a 403", async () => {
+    const { app, fake, states, get, pass } = await ready("key403", { key: "k" });
+    app.setText(LONG, "pasted");
+    await pass();
+    // A plan while the user types does not open the window.
+    expect(get()).toMatchObject({ plan: { kind: "error" }, keyNeeded: false });
+    states.length = 0;
+    app.setKey("wrong", false);
+    await pass();
+    expect(states[0]?.keyNeeded).toBe(false);
+    expect(get()).toMatchObject({ plan: { kind: "error" }, keyNeeded: true, keyRefused: true });
+    expect(messageOf(get())).toBe(NOT_ACCEPTED);
+    expect(app.text()).toBe(LONG);
+    app.setKey("k", false);
+    await pass();
+    expect(get()).toMatchObject({ plan: { kind: "ready" }, keyNeeded: false, run: null });
+    expect(sentTo(fake)).toHaveLength(0);
+  });
+
+  // MUTATION: a 403 at boot sets only `keyNeeded` -> observed red
+  it("a wrong key at boot says that the server did not accept it", async () => {
+    let refuse = true;
+    const { app, get, pass } = setup("normal", undefined, {
+      wrap: (inner) => async (input, init) =>
+        refuse ? new Response("{}", { status: 403 }) : inner(input, init),
+    });
+    await app.boot();
+    expect(get()).toMatchObject({ keyNeeded: true, keyRefused: false });
+    app.setKey("wrong", false);
+    await pass();
+    expect(get()).toMatchObject({ boot: { kind: "down" }, keyNeeded: true, keyRefused: true });
+    refuse = false;
+    app.setKey("k", false);
+    await pass();
+    expect(get()).toMatchObject({ boot: { kind: "ready" }, keyNeeded: false, keyRefused: false });
+  });
+
+  // MUTATION: change() always sets `keyNeeded` to false -> observed red
+  it("a change keeps the question for the key while the boot needs it", async () => {
+    const { app, get } = setup("normal", undefined, {
+      wrap: () => async () => new Response("{}", { status: 403 }),
+    });
+    await app.boot();
+    expect(get()).toMatchObject({ boot: { kind: "down" }, keyNeeded: true });
+    app.setText(SHORT, "typed");
+    expect(get().keyNeeded).toBe(true);
+    app.setTarget("et");
+    expect(get().keyNeeded).toBe(true);
+    app.newTranslation();
+    expect(get().keyNeeded).toBe(true);
+  });
+
+  // MUTATION: forgetKey keeps the key in use -> observed red
+  it("forget key removes the stored key and the key in use", async () => {
+    const { app, fake, kv, get, pass } = await ready("key403", { key: "k" });
+    app.setKey("k", true);
+    expect(get().keySaved).toBe(true);
+    app.forgetKey();
+    expect(get().keySaved).toBe(false);
+    expect(kv.rows.get(KEY) ?? "").toBe("");
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await pass();
+    expect(sentTo(fake).map((each) => each.api_key)).toEqual([undefined]);
+    expect(get()).toMatchObject({ run: { phase: "need-key" }, keyNeeded: true, keyRefused: false });
+  });
+
   it("a remembered key is used by the next page", async () => {
     const { app, kv } = setup();
     app.setKey("k", true);
@@ -1857,11 +2051,14 @@ describe("the rest of the page", () => {
     app.setText(LONG, "pasted");
     await pass();
     expect(get()).toMatchObject({ source: "auto", detected: { language: "en" } });
-    app.swap();
-    expect(get()).toMatchObject({ source: "en", target: "en", detected: null });
+    // MUTATION: swap does not compare the detected language with the target -> observed red
     const before = get();
     app.swap();
     expect(get()).toBe(before);
+    app.setTarget("ru");
+    await pass();
+    app.swap();
+    expect(get()).toMatchObject({ source: "ru", target: "en" });
   });
 
   // MUTATION: MIN_OK_FOR_SPEED is 2 -> observed red

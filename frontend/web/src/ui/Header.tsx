@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
+import { keyMessageOf } from "../app/controller";
 import { fmtNumber } from "../core/figures";
-import { NEEDS_KEY } from "../core/planner";
 import type { Format } from "../core/types";
 import { useApp, usePage } from "./page";
 import { Icon } from "./parts/icons";
@@ -45,6 +45,7 @@ function FormatSwitch() {
 function KeyForm({ onDone }: { onDone(): void }) {
   const { controller } = usePage();
   const needed = useApp((state) => state.keyNeeded);
+  const message = useApp(keyMessageOf);
   const saved = useApp((state) => state.keySaved);
   return (
     <form
@@ -56,7 +57,7 @@ function KeyForm({ onDone }: { onDone(): void }) {
         controller.setKey(String(form.get("key")).trim(), form.has("remember"));
       }}
     >
-      {needed && <p className="font-semibold text-(--warn)">{NEEDS_KEY}</p>}
+      {needed && <p className="font-semibold text-(--warn)">{message}</p>}
       <label className="grid gap-1">
         API key
         <input name="key" type="password" autoComplete="off" required />

@@ -135,4 +135,20 @@ describe("outsideTags", () => {
   ])("gives what a reader sees: %j", (html, seen) => {
     expect([...outsideTags(html)].join("")).toBe(seen);
   });
+
+  // MUTATION: BREAKS without "label" -> observed red
+  it.each([
+    "option",
+    "optgroup",
+    "select",
+    "button",
+    "label",
+    "legend",
+    "fieldset",
+    "form",
+    "title",
+    "textarea",
+  ])("<%s> ends a word", (tag) => {
+    expect([...outsideTags(`One<${tag}>two</${tag}>three`)].join("")).toBe("One two three");
+  });
 });

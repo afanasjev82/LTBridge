@@ -112,7 +112,11 @@ function LanguageButton({ side }: { side: "source" | "target" }) {
 
 export function LanguageBar() {
   const { controller, draft } = usePage();
-  const canSwap = useApp((state) => state.source !== "auto" || state.detected !== null);
+  // A detected language that is the target would give the same language on both sides.
+  const canSwap = useApp(
+    ({ source, target, detected }) =>
+      source !== "auto" || (detected !== null && detected.language !== target),
+  );
   return (
     <div className="cross">
       <LanguageButton side="source" />

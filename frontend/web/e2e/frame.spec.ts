@@ -446,6 +446,26 @@ test("languages", async ({ page, fake }) => {
   await expect(buttonOf(page, "Target language: Estonian")).toBeVisible();
 });
 
+// MUTATION: the swap button looks only for a detected language -> observed red
+test("no swap while the detected language is the target", async ({ page, fake }) => {
+  await fake("normal");
+  await openPage(page);
+  await boxOf(page).focus();
+  await page.keyboard.insertText(longText(24));
+  await expect(buttonOf(page, "Source language: English detected")).toBeVisible();
+  await expect(buttonOf(page, "Target language: English")).toBeVisible();
+  await expect(buttonOf(page, "Swap languages")).toBeDisabled();
+  await page.keyboard.press("Control+Shift+S");
+  await expect(buttonOf(page, "Source language: English detected")).toBeVisible();
+
+  await buttonOf(page, "Target language: English").click();
+  await page.getByRole("option", { name: "Russian" }).click();
+  await expect(buttonOf(page, "Source language: English detected")).toBeVisible();
+  await buttonOf(page, "Swap languages").click();
+  await expect(buttonOf(page, "Source language: Russian")).toBeVisible();
+  await expect(buttonOf(page, "Target language: English")).toBeVisible();
+});
+
 test("the model window", async ({ page, fake }) => {
   await fake("normal");
   await openPage(page);
