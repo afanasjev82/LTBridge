@@ -2,6 +2,23 @@
 
 Each release has one section. For versions before 0.4.1, read the messages of the git tags.
 
+## 0.5.1 - 2026-12-19
+
+### Added
+
+- **page:** a click on the source text of a piece opens the text box with the caret at that place. The row looks pressed at once, the text box opens after 250 ms (a double click still selects a word), another click or key cancels it, and the caret line has one more line below it.
+- **page:** Copy text, Clear text and Undo clear for the source text. Undo clear also puts back the result that the clear dropped. A language or format change ends the Undo offer.
+- **page:** the Speed figure shows its unit, tok/s (output tokens per second over the whole run).
+
+### Fixed
+
+- **page:** on a phone the text box keeps 160 px of height when the buttons under it wrap to a second row.
+- **page:** the focus frame of the text box no longer covers the buttons under it.
+- **page:** the brand drawing is as high as the capital letters of "LTBridge" and stands on the same baseline. A browser without the `cap` unit uses 0.7em.
+- **page:** the header stays one row at 360 px with the larger brand drawing.
+- **page:** the buttons of the tools row ("Open a file" and the others) have one top and one height.
+- **page:** the source column no longer has the hover background, because a click there edits and does not select.
+
 ## 0.5.0 - 2026-12-18
 
 ### Added
