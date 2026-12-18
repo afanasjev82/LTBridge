@@ -7,7 +7,14 @@ import type { Kv } from "../core/figures";
 import type { HistoryBackend, HistoryEntry } from "../core/history";
 import { counts } from "../core/runner";
 import type { PieceStatus, Plan, TranslateRequest } from "../core/types";
-import { type AppState, canRetryPlan, createController, type Deps, messageOf } from "./controller";
+import {
+  type AppState,
+  canRetryPlan,
+  createController,
+  type Deps,
+  messageOf,
+  UNDO_CLEAR_MS,
+} from "./controller";
 import { LONG_SAMPLE, SHORT_SAMPLE, sampleTarget } from "./samples";
 
 const UNCHANGED = "The server returned the text unchanged. It is possibly not translated";
@@ -2518,6 +2525,8 @@ describe("a result that a change drops", () => {
     ["swap", (app) => app.swap()],
     ["the format", (app) => app.setFormat("html")],
     ["New translation", (app) => app.newTranslation()],
+    // MUTATION: clearText drops a result without a word (tell = false) -> observed red
+    ["Clear text", (app) => app.clearText()],
   ];
 
   /** The short text in Estonian from English, translated to its end. */
@@ -2972,5 +2981,106 @@ describe("what the page shows while it waits", () => {
     plans.free();
     await pass();
     expect(get()).toMatchObject({ plan: { kind: "ready" }, view: "writing" });
+  });
+});
+
+describe("clear and undo clear", () => {
+  const CRLF = "One line.\r\nTwo lines.";
+
+  /** A file with CRLF, in HTML, with English to Estonian. */
+  async function withFile() {
+    const parts = await ready();
+    parts.app.setSource("en");
+    parts.app.setTarget("et");
+    await openFile(parts.app, "log.txt", utf8(CRLF));
+    parts.app.setFormat("html");
+    await parts.pass();
+    expect(parts.get()).toMatchObject({ file: { name: "log.txt", eol: "crlf" }, format: "html" });
+    return parts;
+  }
+
+  // MUTATION: undoClear puts back only the text -> observed red
+  // MUTATION: clearText keeps the file -> observed red
+  it("a clear empties the text and closes the file; undo puts back all of it", async () => {
+    const { app, get, kv, pass } = await withFile();
+    app.clearText();
+    expect(app.text()).toBe("");
+    expect(get()).toMatchObject({ file: null, view: "writing", chars: 0, canUndoClear: true });
+    // A change of the languages and the format does not end the offer.
+    app.setTarget("ru");
+    app.setFormat("text");
+    expect(get().canUndoClear).toBe(true);
+    app.undoClear();
+    await pass();
+    expect(app.text()).toBe(CRLF);
+    expect(get()).toMatchObject({
+      source: "en",
+      target: "et",
+      format: "html",
+      file: { name: "log.txt", eol: "crlf" },
+      view: "writing",
+      canUndoClear: false,
+    });
+    expect(JSON.parse(kv.rows.get(LANGS) ?? "")).toEqual({ source: "en", target: "et" });
+    // One level only.
+    app.undoClear();
+    expect(app.text()).toBe(CRLF);
+  });
+
+  // MUTATION: no timer for the offer -> observed red
+  it("the offer ends after 30 s", async () => {
+    const { app, get, timers } = await ready();
+    app.setText(SHORT, "typed");
+    app.clearText();
+    await timers.advance(UNDO_CLEAR_MS - 1);
+    expect(get().canUndoClear).toBe(true);
+    await timers.advance(1);
+    expect(get().canUndoClear).toBe(false);
+    app.undoClear();
+    expect(app.text()).toBe("");
+    expect(UNDO_CLEAR_MS).toBe(30_000);
+  });
+
+  // MUTATION: `typing` does not end the offer -> observed red
+  // MUTATION: a new text does not end the offer -> observed red
+  it.each<[string, (app: App) => unknown]>([
+    ["typing", (app) => app.typing()],
+    ["a typed text", (app) => app.setText("New", "typed")],
+    ["a paste", (app) => app.setText("New", "pasted")],
+    ["a file", (app) => openFile(app, "b.txt", utf8("New"))],
+  ])("%s ends the offer", async (_, act) => {
+    const { app, get, timers } = await ready();
+    app.setText(SHORT, "typed");
+    app.clearText();
+    await act(app);
+    expect(get().canUndoClear).toBe(false);
+    const now = app.text();
+    app.undoClear();
+    expect(app.text()).toBe(now);
+    // The timer of the ended offer ends no later one.
+    app.setText(SHORT, "typed");
+    await timers.advance(UNDO_CLEAR_MS / 2);
+    app.clearText();
+    await timers.advance(UNDO_CLEAR_MS / 2 + 1);
+    expect(get().canUndoClear).toBe(true);
+  });
+
+  // MUTATION: clearText does not look at the run -> observed red
+  it("there is no clear while a run is active, and none of an empty text", async () => {
+    const { app, get, pass } = await ready("normal", { hold: true });
+    app.clearText();
+    expect(get().canUndoClear).toBe(false);
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await pass();
+    expect(get().run?.phase).toBe("running");
+    app.clearText();
+    expect(app.text()).toBe(LONG);
+    expect(get()).toMatchObject({ canUndoClear: false, view: "pieces" });
+    app.cancel();
+    await pass();
+    app.clearText();
+    expect(app.text()).toBe("");
+    expect(get().canUndoClear).toBe(true);
   });
 });

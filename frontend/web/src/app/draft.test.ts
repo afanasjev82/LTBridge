@@ -121,3 +121,18 @@ test("each typed event tells the controller at once that the user types", () => 
   draft.pasted();
   expect(typing).toHaveBeenCalledTimes(1);
 });
+
+// MUTATION: `text` gives the value of the box -> observed red
+// MUTATION: `text` does not give a waiting text first -> observed red
+test("text gives a waiting text first, else the text of the controller", () => {
+  const { box, controller, draft, given, type } = setup();
+  draft.attach(box);
+  controller.setText("One line.\r\nTwo lines.", "pasted");
+  // The box has only LF: the text of the controller keeps the line ends of a file.
+  box.value = "One line.\nTwo lines.";
+  expect(draft.text()).toBe("One line.\r\nTwo lines.");
+  type("Another text");
+  expect(draft.text()).toBe("Another text");
+  expect(given.at(-1)).toEqual(["Another text", "typed"]);
+  expect(draft.store.get().waiting).toBeNull();
+});
