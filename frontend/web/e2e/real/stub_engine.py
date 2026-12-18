@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import threading
 import time
@@ -80,11 +81,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         """No log: a line per request is only noise in a test run."""
 
-    def _body(self) -> dict[str, Any]:
+    def _body(self) -> dict[str, Any] | None:
+        """The JSON object of the body; None for a body that is no JSON object."""
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
-        data = json.loads(raw or b"{}")
-        return data if isinstance(data, dict) else {}
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:  # Also a body that is not UTF-8.
+            return None
+        return data if isinstance(data, dict) else None
 
     def _send(self, status: int, body: dict[str, Any]) -> None:
         raw = json.dumps(body).encode()
@@ -111,10 +116,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         payload = self._body()
+        if payload is None:
+            self._send(400, {"error": "the body is not a JSON object"})
+            return
         if self.path == "/__stub__":
             mode = payload.get("mode")
             delay = payload.get("delay", 0)
-            if mode not in MODES or not isinstance(delay, int | float) or delay < 0:
+            is_number = isinstance(delay, int | float) and not isinstance(delay, bool)
+            if mode not in MODES or not is_number or not math.isfinite(delay) or delay < 0:
                 self._send(400, {"error": "mode is ok, echo or down; delay is 0 or more"})
                 return
             STATE.set(str(mode), float(delay))
