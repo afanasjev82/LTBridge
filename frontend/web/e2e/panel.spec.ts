@@ -18,9 +18,11 @@ import {
   paste,
   plateOf,
   platesIn,
+  resultOf,
   rowOf,
   run,
   test,
+  translate,
 } from "./fixtures";
 
 const tilesIn = (page: Page) => page.locator("[data-tile]");
@@ -757,3 +759,73 @@ test.describe("a small screen", () => {
     await expect(goOf(page)).toHaveText("New translation");
   });
 });
+
+/** Paragraphs of about 330 characters: each one is one piece, and 13 of them are not short. */
+const paragraphs = (count: number) =>
+  Array.from(
+    { length: count },
+    (_, i) =>
+      `Entry ${i + 1} of the log. The keeper walks along the deck and looks at each joint. ` +
+      "A dry drain does not prove that the wall behind it is dry. Two lamps on the east side " +
+      "were replaced before the evening. The wind was calm, so the crew could finish the paint " +
+      "work. The keeper writes each repair in the log before the night.",
+  ).join("\n\n");
+
+/** The vertical places of the parts of the headline of the panel, from the top. */
+const stackOf = (page: Page) =>
+  panelOf(page).evaluate((panel) => {
+    const boxOf = (selector: string) => {
+      const part = panel.querySelector(selector);
+      if (!part) throw new Error(`no ${selector}`);
+      return part.getBoundingClientRect();
+    };
+    const labels = [...panel.querySelectorAll(".kv3 dt")].map((dt) => dt.getBoundingClientRect());
+    return {
+      number: boxOf(".big").bottom,
+      captionTop: boxOf(".big + p").top,
+      caption: boxOf(".big + p").bottom,
+      tilesTop: boxOf(".tiles").top,
+      tiles: boxOf(".tiles").bottom,
+      labelsTop: Math.min(...labels.map((label) => label.top)),
+      labels: labels.length,
+    };
+  });
+
+// The screenshot of a user (1430 px, dark, 13 pieces) seemed to show the tiles over the caption
+// and the labels. That was a frame that the user drew. This test keeps the order.
+// MUTATION: `.tiles { margin-block: -16px }` -> observed red
+for (const count of [1, 13, 30]) {
+  test(`the caption, the tiles and the labels do not overlap: ${count} pieces`, async ({
+    page,
+    fake,
+  }) => {
+    await fake("normal");
+    await open(page);
+    if (count === 1) {
+      // One piece shows its tile in the piece view: an entry from the recent translations.
+      await translate(page, "Please close the gate before the night.");
+      await expect(resultOf(page)).toBeVisible();
+      await openPanel(page);
+      await page.locator("[data-entry]").first().click();
+      await expect(rowOf(page, 1)).toBeVisible();
+    } else {
+      await run(page, count === 13 ? paragraphs(13) : longText(30));
+    }
+    await openPanel(page);
+    await expect(panelOf(page).locator(".big")).toHaveText(`${count} of ${count}`);
+    await expect(tilesIn(page)).toHaveCount(count);
+    const widths = isPhone(page) ? [400] : [1280, 1440];
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 900 });
+        const where = `${colorScheme}, ${width} px, ${count} pieces`;
+        const at = await stackOf(page);
+        expect(at.labels, where).toBe(3);
+        expect(at.number, where).toBeLessThanOrEqual(at.captionTop);
+        expect(at.caption, where).toBeLessThanOrEqual(at.tilesTop);
+        expect(at.tiles, where).toBeLessThanOrEqual(at.labelsTop);
+      }
+    }
+  });
+}
