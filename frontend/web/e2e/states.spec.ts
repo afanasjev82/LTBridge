@@ -386,6 +386,26 @@ test.describe("from 360 px", () => {
   });
 });
 
+test.describe("a low window", () => {
+  // A phone on its side, or a desktop window at a zoom of 200 %.
+  test.use({ viewport: { width: 740, height: 360 } });
+
+  // MUTATION: no `max-height` block for `.page` in tokens.css -> observed red
+  test("the whole page scrolls, and Translate is reached", async ({ page, fake }) => {
+    await fake("normal");
+    await open(page);
+    const box = await boxOf(page).boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(160);
+    await type(page, SHORT);
+    await goOf(page).scrollIntoViewIfNeeded();
+    await expect(goOf(page)).toBeInViewport({ ratio: 1 });
+    await goOf(page).click();
+    await expect(resultOf(page)).toHaveText(SHORT.toUpperCase());
+    const width = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(width).toBeLessThanOrEqual(740);
+  });
+});
+
 // MUTATION: no `dir="auto"` on the text box -> observed red
 test("right to left", async ({ page, fake }) => {
   await fake("normal");

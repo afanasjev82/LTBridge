@@ -825,6 +825,20 @@
       flex: 1;
     }
   }
+  /* A low window: the fixed parts would leave no room for the text, so the whole page scrolls. */
+  @media (max-height: 559.98px) {
+    .page {
+      height: auto;
+      min-height: 100%;
+      overflow: visible;
+    }
+    .main {
+      overflow: visible;
+    }
+    .pane textarea {
+      min-height: 160px;
+    }
+  }
 }
 
 @keyframes breathe {
