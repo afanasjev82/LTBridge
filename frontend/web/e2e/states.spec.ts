@@ -42,9 +42,16 @@ async function choose(page: Page, name: string, content: string | Buffer) {
   await (await chooser).setFiles({ name, mimeType: "application/octet-stream", buffer });
 }
 
-/** The automatic check for WCAG 2.2 AA. */
+// MUTATION: a gradient behind the h1 in tokens.css (axe cannot measure it) -> observed red
+/**
+ * The automatic check for WCAG 2.2 AA. Axe puts a contrast that it cannot measure in
+ * `incomplete`, and that is no proof. The one accepted case: text of the page that an open window
+ * or its backdrop covers ("bgOverlap", and the top element at the centre of the text is in the
+ * window or lies fixed over the whole page). The user cannot read that text then, and the window itself is
+ * measured. Each other case fails the test.
+ */
 async function expectNoViolation(page: Page, where: string) {
-  const { violations } = await new AxeBuilder({ page })
+  const { violations, incomplete } = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
     .analyze();
   const found = violations.map(({ id, nodes }) => ({
@@ -53,6 +60,34 @@ async function expectNoViolation(page: Page, where: string) {
     nodes: nodes.map(({ target, failureSummary }) => `${target.join(" ")}: ${failureSummary}`),
   }));
   expect(found).toEqual([]);
+
+  const unsure: string[] = [];
+  for (const { id, nodes } of incomplete) {
+    if (id !== "color-contrast") continue;
+    for (const { target, any } of nodes) {
+      const selector = target.join(" ");
+      const overlap = any.every(
+        ({ data }) => (data as { messageKey?: string })?.messageKey === "bgOverlap",
+      );
+      const underWindow = await page.evaluate((selector) => {
+        const element = document.querySelector(selector);
+        const window = document.querySelector('[role="dialog"], [role="alertdialog"]');
+        if (element === null || window === null || window.contains(element)) return false;
+        const box = element.getBoundingClientRect();
+        const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        if (top === null) return false;
+        // The backdrop of a modal window lies fixed over the whole page.
+        const cover = top.getBoundingClientRect();
+        const isBackdrop =
+          getComputedStyle(top).position === "fixed" &&
+          cover.width >= innerWidth &&
+          cover.height >= innerHeight;
+        return window.contains(top) || isBackdrop;
+      }, selector);
+      if (!(overlap && underWindow)) unsure.push(`${where}: ${selector}`);
+    }
+  }
+  expect(unsure).toEqual([]);
 }
 
 /** Plates, tiles and the piers of the rows say their state in words: in the title and the label. */
