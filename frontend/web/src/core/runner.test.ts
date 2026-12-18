@@ -384,6 +384,59 @@ describe("a 200 answer", () => {
       expect(await statusOf(text, { ...more, checkUnchanged: "any" })).toBe(any);
     });
 
+    // The real server removes the outer whitespace of the answer to a whole text. A model can
+    // also repeat a text with other line ends.
+    // MUTATION: judge compares `text === q` again -> observed red
+    it.each<[string, string, string]>([
+      [
+        "a trailing line break",
+        "One two three four five six seven.\n",
+        "One two three four five six seven.",
+      ],
+      [
+        "a leading line break",
+        "\nOne two three four five six seven.",
+        "One two three four five six seven.",
+      ],
+      [
+        "outer whitespace",
+        " \r\n One two three four five six. \n\n",
+        "One two three four five six.",
+      ],
+      [
+        "CRLF against LF",
+        "One two three\r\nfour five six seven eight.",
+        "One two three\nfour five six seven eight.",
+      ],
+      [
+        "CR against LF",
+        "One two three\rfour five six seven eight.",
+        "One two three\nfour five six seven eight.",
+      ],
+      ["LF against CRLF", "One two three\nfour five six.\n", "One two three\r\nfour five six."],
+    ])("is found with %s", async (_name, text, translatedText) => {
+      for (const checkUnchanged of ["any", "sentence"] as const) {
+        const { runner, pass, piece } = withFetch(server(() => json(200, { translatedText })));
+        runner.start(inputOf(text, null, { checkUnchanged }));
+        await pass();
+        expect(piece(0)).toMatchObject({
+          status: "mark",
+          why: "unchanged",
+          message: UNCHANGED,
+          out: translatedText,
+        });
+      }
+    });
+
+    it("is not found when only the outer whitespace is the same", async () => {
+      const { runner, pass, piece } = withFetch(
+        server(() => json(200, { translatedText: "Eins zwei drei vier fuenf sechs." })),
+      );
+      runner.start(inputOf("One two three four five six.\n", null));
+      await pass();
+      expect(piece(0)).toMatchObject({ status: "ok", why: null });
+    });
+
     it("marks each piece of a plan", async () => {
       const { input, runner, pass, having } = await withFake(
         "unchanged",

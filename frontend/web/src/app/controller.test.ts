@@ -320,7 +320,8 @@ describe("the way of a text", () => {
     app.setText(text, "pasted");
     await app.translate();
     await finish();
-    expect(get().run?.pieces[0]?.out).toBe(text);
+    // The server removes the outer whitespace of the answer; the join puts back that of the source.
+    expect(get().run?.pieces[0]?.out).toBe(text.trim());
     expect(app.result()).toBe(text);
   });
 

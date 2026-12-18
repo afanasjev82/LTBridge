@@ -248,6 +248,21 @@ describe("the scenarios", () => {
     expect(await translated()).toBe("One.");
   });
 
+  // The real server polishes the answer to a whole text, so its outer whitespace goes.
+  // MUTATION: the fake returns each answer with its outer whitespace -> observed red
+  it("removes the outer whitespace of an answer to a request without piece", async () => {
+    const q = "\r\n  One two.\r\nThree.\n\n";
+    const text = async (scenario: "normal" | "unchanged", piece?: boolean) => {
+      const fake = createFake(scenario);
+      const got = await answer(fake.handle(post("/translate", { q, ...(piece && { piece }) })));
+      return got.json.translatedText;
+    };
+    expect(await text("normal")).toBe("ONE TWO.\r\nTHREE.");
+    expect(await text("unchanged")).toBe("One two.\r\nThree.");
+    expect(await text("normal", true)).toBe(fakeTranslate(q));
+    expect(await text("unchanged", true)).toBe(q);
+  });
+
   it("a list joins the rules of its scenarios", async () => {
     const fake = createFake(["busy429", "fallbackMark"]);
     const pieces = await planned(createFake("normal"));

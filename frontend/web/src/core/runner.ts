@@ -150,6 +150,12 @@ function isRepeated(q: string, { format, checkUnchanged }: RunInput): boolean {
   return hasLetters(format === "html" ? withoutReferences(q) : q);
 }
 
+/**
+ * A text for the check of an unchanged answer. The server removes the outer whitespace of the
+ * answer to a whole text, and a model can repeat a text with other line ends.
+ */
+const comparable = (text: string) => text.replace(/\r\n?/g, "\n").trim();
+
 /** What a 200 answer is worth. Only a text that can be a translation gives `ok` or `cache`. */
 function judge(q: string, answer: TranslateAnswer, input: RunInput): Outcome {
   const { text, fallback, stats } = answer;
@@ -167,7 +173,7 @@ function judge(q: string, answer: TranslateAnswer, input: RunInput): Outcome {
     const hides = input.pieces !== null && format === "html" && endsOpen(text);
     return { status: "mark", why: "fallback", message: null, out: hides ? null : text };
   }
-  if (text === q && isRepeated(q, input)) {
+  if (comparable(text) === comparable(q) && isRepeated(q, input)) {
     return { status: "mark", why: "unchanged", message: UNCHANGED, out: text };
   }
   return { status: goodStatus(stats), why: null, message: null, out: text };

@@ -289,6 +289,9 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
 
     const marked = now.has("fallbackMark") && (place === 6 || place === 17);
     const same = marked || now.has("unchanged") || options.echo;
+    const text = same ? q : fakeTranslate(q);
+    // As the real server, which polishes the answer to a whole text but not to a piece.
+    const polished = body.piece === true ? text : text.trim();
     const hit = now.has("cacheHits") && (body.piece !== true || place % 9 === 4);
     const tokens = String(Math.ceil(countChars(q) / 4));
     const stats: Record<string, string> = hit
@@ -308,7 +311,7 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
       {
         ...(body.source === "auto" && { detectedLanguage: DETECTED }),
         ...(marked && { fallback: "incomplete" }),
-        translatedText: same ? q : fakeTranslate(q),
+        translatedText: polished,
         ...(marked && { untranslatedChars: countChars(q) }),
       },
       options.noStats ? {} : { "X-Translate-Stats": "1", ...stats },
