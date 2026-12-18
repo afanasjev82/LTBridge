@@ -338,9 +338,12 @@ function RecentList({ onOpened }: { onOpened(): void }) {
   const { controller } = usePage();
   const history = useApp((state) => state.history);
   const keep = useApp((state) => state.keep);
+  const failed = useApp((state) => state.historyFailed);
   return (
     <>
-      {history.length === 0 ? (
+      {failed ? (
+        <p className="text-sm text-(--warn)">The recent translations could not be read.</p>
+      ) : history.length === 0 ? (
         <p className="text-sm text-soft">No recent translations.</p>
       ) : (
         <ul className="his">

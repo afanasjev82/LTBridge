@@ -46,6 +46,8 @@ export function createHistory(
 ): {
   available: boolean;
   list(): Promise<HistoryEntry[]>;
+  /** The same as `list`, but null when the browser refused to read. */
+  read(): Promise<HistoryEntry[] | null>;
   /**
    * `spared` gives the id of one more entry that the limit does not remove. It is called after the
    * entry is stored, because the page can choose another entry while the save runs.
@@ -64,15 +66,17 @@ export function createHistory(
   let memoryKeep = true;
   let unsaved = false;
 
-  async function list(): Promise<HistoryEntry[]> {
+  async function read(): Promise<HistoryEntry[] | null> {
     if (!backend) return [];
     try {
       const rows = await backend.all();
       return [...rows].sort((a, b) => b.savedMs - a.savedMs);
     } catch {
-      return [];
+      return null;
     }
   }
+
+  const list = async () => (await read()) ?? [];
 
   function keep(): boolean {
     // A refused write leaves an old value in the store: the choice of the user wins.
@@ -157,7 +161,7 @@ export function createHistory(
     }
   }
 
-  return { available: backend !== null, list, save, clear, keep, setKeep };
+  return { available: backend !== null, list, read, save, clear, keep, setKeep };
 }
 
 export function titleOf(text: string, fileName: string | null): string {

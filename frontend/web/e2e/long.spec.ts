@@ -600,6 +600,14 @@ test("leaving during a run asks first", async ({ page, fake }) => {
   // The user stays, and the run goes on.
   server.release();
   await expect(platesIn(page, "ok")).toHaveCount(24);
+  // Until the store has the result, the page asks too.
+  const asks = () =>
+    page.evaluate(() => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+  await expect.poll(asks).toBe(false);
   await page.reload();
   expect(asked).toHaveLength(1);
 });

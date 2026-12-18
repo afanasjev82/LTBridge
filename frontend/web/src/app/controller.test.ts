@@ -2702,3 +2702,61 @@ describe("a server without the plan", () => {
     expect(get().run?.phase).toBe("stopped");
   });
 });
+
+describe("a store that opens late or cannot be read", () => {
+  // MUTATION: attachHistory does not read the list -> observed red
+  // MUTATION: attachHistory forgets the choice of the switch -> observed red
+  it("a store that opens after the start is used from then on", async () => {
+    const backend = memoryBackend();
+    await backend.put({ ...(await savedEntry()), id: "old" });
+    // The browser refuses to keep the choice, so only this page has it.
+    const kv: Kv = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error("refused");
+      },
+      removeItem: () => {},
+    };
+    const { app, get, finish } = await ready("normal", undefined, { backend: null, kv });
+    expect(get()).toMatchObject({ historyAvailable: false, history: [] });
+    app.setKeep(false);
+    await app.attachHistory(backend);
+    expect(get()).toMatchObject({ historyAvailable: true, keep: false });
+    expect(get().history.map((e) => e.id)).toEqual(["old"]);
+    app.setKeep(true);
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    expect(backend.rows.size).toBe(2);
+  });
+
+  // MUTATION: a read error gives the empty list with no word -> observed red
+  it("a list that cannot be read says so, until a read goes well", async () => {
+    const backend = memoryBackend();
+    let refuse = true;
+    const all = backend.all;
+    backend.all = async () => {
+      if (refuse) throw new Error("refused");
+      return all();
+    };
+    const { app, get, pass } = await ready("normal", undefined, { backend });
+    await pass();
+    expect(get()).toMatchObject({ historyFailed: true, history: [] });
+    refuse = false;
+    app.refreshHistory();
+    await pass();
+    expect(get().historyFailed).toBe(false);
+  });
+});
+
+/** An entry of a short run, as a page saves it. */
+async function savedEntry(): Promise<HistoryEntry> {
+  const backend = memoryBackend();
+  const { app, finish } = await ready("normal", undefined, { backend });
+  app.setText(SHORT, "typed");
+  await app.translate();
+  await finish();
+  const [row] = [...backend.rows.values()];
+  if (!row) throw new Error("no entry");
+  return row;
+}

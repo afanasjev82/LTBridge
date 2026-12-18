@@ -234,6 +234,16 @@ describe("history", () => {
     expect(await h.list()).toEqual([]);
   });
 
+  // MUTATION: read gives the empty list when the browser refuses -> observed red
+  it("read says when the browser refuses to read", async () => {
+    expect(await createHistory({ ...memoryBackend(), all: refuses }, memoryKv()).read()).toBeNull();
+    expect(await createHistory(null, memoryKv()).read()).toEqual([]);
+    const h = createHistory(memoryBackend(), memoryKv());
+    await h.save(entry("a", 1));
+    await h.save(entry("b", 2));
+    expect((await h.read())?.map((e) => e.id)).toEqual(["b", "a"]);
+  });
+
   // MUTATION: a failed read gives "off" -> observed red
   it("with the switch off, a save fails when the page cannot look for the entry", async () => {
     const backend = memoryBackend();

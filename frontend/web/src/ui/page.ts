@@ -152,7 +152,7 @@ function hasResult({ controller, draft }: Page): boolean {
   return false;
 }
 
-async function toClipboard(text: string): Promise<boolean> {
+export async function toClipboard(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;

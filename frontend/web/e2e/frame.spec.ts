@@ -9,7 +9,10 @@ import {
   keptBy,
   longText,
   openPage,
+  openPanel,
+  panelButtonOf,
   resultOf,
+  TEST_ERROR,
   test,
   translate,
   type,
@@ -609,7 +612,12 @@ test("the policy is present and exact", async ({ page, fake }) => {
 });
 
 // MUTATION: main.tsx waits for `openIdbBackend` alone -> observed red
-test("the page starts without a store that does not open", async ({ page, context, fake }) => {
+// MUTATION: main.tsx does not attach a store that opens late -> observed red
+test("the page starts without a store that does not open, and uses it when it opens", async ({
+  page,
+  context,
+  fake,
+}) => {
   // Another page holds the store, and a delete waits for it. So each new `open` waits too.
   const other = await context.newPage();
   await other.goto("/favicon.ico");
@@ -630,16 +638,12 @@ test("the page starts without a store that does not open", async ({ page, contex
   await translate(page, SIXTY);
   await expect(resultOf(page)).toBeVisible();
 
-  // The store opens now, but this page does not use it any more.
+  // The store opens now, and this page uses it from then on.
   await other.close();
+  await openPanel(page);
+  await expect(page.getByRole("switch", { name: "Keep recent translations" })).toBeVisible();
   await translate(page, "One more. ");
   await expect(resultOf(page)).toContainText("ONE MORE.");
-  await page.waitForTimeout(300);
-  expect(await keptBy(page)).toBe(0);
-
-  // The next page uses it.
-  await page.reload();
-  await translate(page, SIXTY);
   await expect.poll(() => keptBy(page)).toBe(1);
 });
 
@@ -682,4 +686,36 @@ test("fonts come from the page", async ({ page, fake }) => {
   );
   expect(loaded.join()).toContain("Literata Variable");
   expect(loaded.join()).toContain("Golos Text Variable");
+});
+
+// MUTATION: no error boundary around App -> observed red
+test("after an error the user can copy the text and the result", async ({
+  page,
+  context,
+  fake,
+}) => {
+  await fake("normal");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openPage(page);
+  await translate(page, SIXTY);
+  await expect(resultOf(page)).toBeVisible();
+  // A bug in a part of the page: each number that it shows throws.
+  await page.evaluate((message) => {
+    Number.prototype.toLocaleString = () => {
+      throw new Error(message);
+    };
+  }, TEST_ERROR);
+  // The panel shows numbers. On a wide screen it is open, so the first click closes it.
+  const heading = page.getByRole("heading", { name: "The page stopped because of an error." });
+  for (let click = 0; click < 2 && (await heading.count()) === 0; click++) {
+    await panelButtonOf(page).click();
+  }
+  await expect(heading).toBeVisible();
+  const said = page.getByRole("main").getByRole("status");
+  await buttonOf(page, "Copy the text").click();
+  await expect(said).toHaveText("The text was copied.");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(SIXTY);
+  await buttonOf(page, "Copy the result").click();
+  await expect(said).toHaveText("The result was copied.");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(SIXTY.toUpperCase());
 });

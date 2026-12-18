@@ -8,8 +8,8 @@ import { createController } from "../app/controller";
 import { createDraft } from "../app/draft";
 import { openIdbBackend } from "../app/idb";
 import { browserTimers } from "../app/timers";
-import type { HistoryBackend } from "../core/history";
 import { App } from "./App";
+import { Crash } from "./Crash";
 import { PageContext } from "./page";
 
 // The build puts this script into index.html. `pnpm dev` has no such step.
@@ -31,26 +31,20 @@ function newId(): string {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-const STORE_WAIT_MS = 2000;
-
-/** The store can wait for another page without an end. Then this page starts with no history. */
-function openHistory(): Promise<HistoryBackend | null> {
-  const late = browserTimers.sleep(STORE_WAIT_MS, new AbortController().signal).then(() => null);
-  return Promise.race([openIdbBackend(), late]);
-}
-
 const [navigation] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
 
 const controller = createController({
   fetchFn: (input, init) => fetch(input, init),
   timers: browserTimers,
   kv: openKv(),
-  backend: await openHistory(),
+  // The page starts at once. The store can wait for another page: it comes when it opens.
+  backend: null,
   protocol: navigation?.nextHopProtocol,
   newId,
 });
 const page = { controller, draft: createDraft(controller) };
 void controller.boot();
+void openIdbBackend().then((backend) => backend && controller.attachHistory(backend));
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("index.html has no #root");
@@ -58,7 +52,9 @@ createRoot(root).render(
   <StrictMode>
     <CSPProvider disableStyleElements>
       <PageContext value={page}>
-        <App />
+        <Crash page={page}>
+          <App />
+        </Crash>
       </PageContext>
     </CSPProvider>
   </StrictMode>,

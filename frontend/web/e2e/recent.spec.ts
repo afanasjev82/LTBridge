@@ -623,3 +623,55 @@ test("no IndexedDB", async ({ page, fake }) => {
   // The page does not say it again for each translation.
   await expect(page.locator(".toast")).toHaveCount(0);
 });
+
+// MUTATION: the panel shows no word when the list cannot be read -> observed red
+test("a list that the browser cannot read says so", async ({ page, fake }) => {
+  await fake("normal");
+  await page.addInitScript(() => {
+    IDBObjectStore.prototype.getAll = () => {
+      throw new Error("refused");
+    };
+  });
+  await open(page);
+  await openPanel(page);
+  await expect(recentOf(page)).toContainText("The recent translations could not be read.");
+  await expect(recentOf(page)).not.toContainText(NONE);
+});
+
+// MUTATION: main.tsx does not attach a store that opens late -> observed red
+test("the page starts before the store opens, and uses the store when it opens", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await page.addInitScript(() => {
+    // The store waits, as when another page holds it.
+    let go = () => {};
+    const gate = new Promise<void>((done) => {
+      go = done;
+    });
+    Reflect.set(window, "openStore", () => go());
+    const native = IDBFactory.prototype.open;
+    const onsuccess = Object.getOwnPropertyDescriptor(IDBRequest.prototype, "onsuccess");
+    IDBFactory.prototype.open = function (this: IDBFactory, ...args: [string, number?]) {
+      const request = native.apply(this, args);
+      Object.defineProperty(request, "onsuccess", {
+        get: () => onsuccess?.get?.call(request),
+        set(handler: ((event: Event) => void) | null) {
+          const later = (event: Event) => void gate.then(() => handler?.call(request, event));
+          onsuccess?.set?.call(request, handler && later);
+        },
+      });
+      return request;
+    };
+  });
+  await open(page);
+  await openPanel(page);
+  await expect(switchOf(page)).toHaveCount(0);
+  await translateShort(page, "Please close the gate.");
+  await page.evaluate(() => (Reflect.get(window, "openStore") as () => void)());
+  await expect(switchOf(page)).toBeVisible();
+  await expect(recentOf(page)).toContainText(NONE);
+  await translateShort(page, "One more text.");
+  await expect(entriesIn(page)).toHaveCount(1);
+});

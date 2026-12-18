@@ -120,6 +120,8 @@ export type AppState = {
   /** The store has the text and all pieces of now, so the page can close with no loss. */
   saved: boolean;
   history: HistoryEntry[];
+  /** The browser refused to read the list. */
+  historyFailed: boolean;
   historyAvailable: boolean;
   keep: boolean;
 };
@@ -356,6 +358,8 @@ export function createController(deps: Deps): {
   clearHistory(): Promise<void>;
   /** Reads the list again. Another page can have changed it. */
   refreshHistory(): void;
+  /** Uses a store that opened after the start. */
+  attachHistory(backend: HistoryBackend): Promise<void>;
   setKeep(on: boolean): void;
   setKey(key: string, remember: boolean): void;
   /** Removes the stored key and the key in use. */
@@ -376,7 +380,7 @@ export function createController(deps: Deps): {
   const memory = memoryOf(kv);
   let key = memory.read(KEY);
   const api = createApi(deps.fetchFn, () => key);
-  const history = createHistory(deps.backend, kv);
+  let history = createHistory(deps.backend, kv);
   const planner = createPlanner({ api, timers, onChange: onPlan });
   const runner = createRunner({ api, timers, onChange: onRun });
 
@@ -401,6 +405,7 @@ export function createController(deps: Deps): {
     canUndo: false,
     keySaved: key !== null,
     history: [],
+    historyFailed: false,
     historyAvailable: history.available,
     keep: history.keep(),
   });
@@ -497,8 +502,7 @@ export function createController(deps: Deps): {
       if (result === "saved" && unkept.get(entry.id) === mine) unkept.delete(entry.id);
       // A later refusal of the same entry is news again.
       if (result === "saved") refused.delete(entry.id);
-      const list = await history.list();
-      const patch: Partial<AppState> = { history: list, saved: savedNow(list) };
+      const { patch } = await readList();
       if (result === "slim") Object.assign(patch, toastOf(TOO_LARGE_TO_KEEP));
       if (result === "failed" && history.available && !refused.has(entry.id)) {
         refused.add(entry.id);
@@ -517,12 +521,20 @@ export function createController(deps: Deps): {
     return rows.some((row) => row.id === entryId && !row.slim);
   }
 
+  /** Reads the list. When the browser refuses, the panel says so. */
+  async function readList(): Promise<{ rows: HistoryEntry[]; patch: Partial<AppState> }> {
+    const read = await history.read();
+    const rows = read ?? [];
+    return { rows, patch: { history: rows, saved: savedNow(rows), historyFailed: read === null } };
+  }
+
   /** Reads the list from the store, after each save that waits. Another page can have changed it. */
   async function readRows(): Promise<HistoryEntry[]> {
     let rows: HistoryEntry[] = [];
     await enqueue(async () => {
-      rows = await history.list();
-      store.set({ history: rows, saved: savedNow(rows) });
+      const read = await readList();
+      rows = read.rows;
+      store.set(read.patch);
     });
     return rows;
   }
@@ -910,7 +922,7 @@ export function createController(deps: Deps): {
   }
 
   async function load(): Promise<void> {
-    void enqueue(async () => store.set({ history: await history.list() }));
+    void readRows();
     store.set({ boot: { kind: "loading" }, keyNeeded: false, keyRefused: false });
     const info = await patient(() => api.info());
     if (!info) return;
@@ -1138,11 +1150,21 @@ export function createController(deps: Deps): {
       enqueue(async () => {
         clears++;
         const cleared = await history.clear();
-        const list = await history.list();
-        store.set({ history: list, saved: savedNow(list), ...(!cleared && toastOf(NOT_DELETED)) });
+        const { patch } = await readList();
+        store.set({ ...patch, ...(!cleared && toastOf(NOT_DELETED)) });
       }),
 
     refreshHistory: () => void readRows(),
+
+    async attachHistory(backend) {
+      if (history.available) return;
+      // The choice of the switch on this page stays.
+      const keep = history.keep();
+      history = createHistory(backend, kv);
+      if (history.keep() !== keep) history.setKeep(keep);
+      store.set({ historyAvailable: true, keep: history.keep() });
+      await readRows();
+    },
 
     setKeep(on) {
       history.setKeep(on);

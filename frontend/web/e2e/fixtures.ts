@@ -17,13 +17,17 @@ const API_PATHS = [
 
 /** The browser writes this for each 4xx, 5xx or cut answer. The scenarios plan such answers. */
 const PLANNED = "Failed to load resource:";
+/** A test that breaks a part of the page throws this. React writes it to the console. */
+export const TEST_ERROR = "A planned test error";
 
 // MUTATION: an <img> from another server in App.tsx -> observed red in each test that opens the page
 async function watch(page: Page, origin: string): Promise<string[]> {
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
   page.on("console", (message) => {
-    if (message.type() !== "error" || message.text().startsWith(PLANNED)) return;
+    const text = message.text();
+    if (message.type() !== "error" || text.startsWith(PLANNED)) return;
+    if (text.startsWith(`Error: ${TEST_ERROR}`)) return;
     problems.push(`console error: ${message.text()}`);
   });
   page.on("request", (request) => {

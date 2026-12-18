@@ -738,6 +738,23 @@
     background: none;
     text-decoration: underline;
   }
+  /* The view after an error: the user can still copy the text and the result. */
+  .crash {
+    max-width: 36rem;
+    margin: 15vh auto 0;
+    padding: 0 20px;
+    display: grid;
+    gap: 12px;
+  }
+  .crash h1 {
+    font-size: 20px;
+    font-weight: 600;
+  }
+  .crash-acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
 
   @media (max-width: 900px) {
     .side {
