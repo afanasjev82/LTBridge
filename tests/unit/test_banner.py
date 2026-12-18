@@ -18,14 +18,19 @@ import sys
 from pathlib import Path
 
 import pytest
+import tomllib
 from ltbridge.config import Config
 from ltbridge.server.banner import _runtime_rows, render_banner
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_package_version_is_0_4_0() -> None:
-    assert importlib.metadata.version("ltbridge") == "0.4.1"
+@pytest.mark.parametrize(
+    ("name", "folder"), [("ltbridge", "backend"), ("ltbridge-frontend", "frontend")]
+)
+def test_installed_versions_are_the_pyproject_versions(name: str, folder: str) -> None:
+    data = tomllib.loads((REPO_ROOT / folder / "pyproject.toml").read_text(encoding="utf-8"))
+    assert importlib.metadata.version(name) == data["project"]["version"]
 
 
 def _free_port() -> int:

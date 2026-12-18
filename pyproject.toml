@@ -6,6 +6,7 @@ ltbridge-frontend = { workspace = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["scripts"]
 asyncio_mode = "auto"
 markers = ["live: hits the real vLLM container; excluded by default"]
 addopts = "-m 'not live'"
