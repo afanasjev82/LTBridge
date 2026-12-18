@@ -1,0 +1,74 @@
+# The checks for each push, each pull request and each release.
+# No job here can write to the repository, and no job uses a cache or a secret.
+name: Checks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Both packages have one version
+        run: python3 scripts/release_version.py check
+      - name: The tag names this version, has a change log section, and its commit is on master
+        if: github.ref_type == 'tag'
+        run: |
+          python3 scripts/release_version.py check --tag "$GITHUB_REF_NAME"
+          python3 scripts/changelog.py show --tag "$GITHUB_REF_NAME"
+          git merge-base --is-ancestor HEAD origin/master
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.18"
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Unit tests (the Rust comparison runs on the development machine)
+        run: uv run --no-sync pytest -q -rs tests/unit
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync mypy backend
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - name: Page tests
+        working-directory: frontend/web
+        run: |
+          npm install --global "$(node -p 'require("./package.json").packageManager.split("+")[0]')"
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm lint
+          pnpm test
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.18"
+          enable-cache: false
+      - name: The committed page is the page of the pinned container
+        run: python3 scripts/build_page.py --check
+      - name: Build and check both wheels
+        run: |
+          uv build --all-packages --wheel --no-create-gitignore --out-dir dist/release
+          python3 scripts/release_files.py check dist/release
+      - name: Install the wheels in a clean environment and open the page
+        run: python3 scripts/smoke_wheels.py dist/release
+      - run: python3 scripts/release_files.py sums dist/release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist/release
+          if-no-files-found: error
+          retention-days: 30
