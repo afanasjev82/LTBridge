@@ -883,6 +883,10 @@
     .pane textarea {
       min-height: 160px;
     }
+    /* The body is as high as its content now: a toast at its end would be out of view. */
+    .toast {
+      position: fixed;
+    }
   }
 }
 

@@ -444,6 +444,33 @@ test.describe("a low window", () => {
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width).toBeLessThanOrEqual(740);
   });
+
+  // MUTATION: the toast keeps `position: absolute` in the `max-height` block -> observed red
+  test("a toast is in view also at the top of a long page", async ({ page, fake }) => {
+    await fake("normal");
+    await open(page);
+    await paste(page, TEXT);
+    await expect(page.locator("[data-row]")).toHaveCount(24);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    // Two dropped files: the first opens, and a toast says so.
+    await page.evaluate(() => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File(["The text of the file."], "first.txt"));
+      dataTransfer.items.add(new File(["Another file."], "second.txt"));
+      for (const type of ["dragover", "drop"]) {
+        const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer });
+        document.querySelector("header")?.dispatchEvent(event);
+      }
+    });
+    const toast = page.locator(".toast");
+    await expect(toast).toHaveCount(1);
+    // The end of the body is below the window: a toast at that end would be out of view.
+    const below = await page.evaluate(
+      () => (document.querySelector(".body")?.getBoundingClientRect().bottom ?? 0) - innerHeight,
+    );
+    expect(below).toBeGreaterThan(100);
+    await expect(toast).toBeInViewport({ ratio: 1 });
+  });
 });
 
 // MUTATION: no `dir="auto"` on the text box -> observed red
