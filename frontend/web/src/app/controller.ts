@@ -887,11 +887,14 @@ export function createController(deps: Deps): {
     act();
   }
 
-  /** A run in pieces needs the plan of the server, for example after an entry of another server. */
+  /**
+   * A run in pieces needs the plan of the server, for example after an entry of another server.
+   * Before the start ends the page does not know the server: then the line of the start says why.
+   */
   function refusesPieces(): boolean {
     const { run, caps } = store.get();
-    if (!run?.input.pieces || caps === null || caps.kind === "bridge") return false;
-    store.set({ notice: NO_PIECES });
+    if (!run?.input.pieces || caps?.kind === "bridge") return false;
+    if (caps !== null) store.set({ notice: NO_PIECES });
     return true;
   }
 

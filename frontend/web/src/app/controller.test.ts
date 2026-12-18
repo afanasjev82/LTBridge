@@ -2701,6 +2701,46 @@ describe("a server without the plan", () => {
     }
     expect(get().run?.phase).toBe("stopped");
   });
+
+  // MUTATION: refusesPieces lets a run in pieces go on when the caps are not known -> observed red
+  it.each([
+    ["the start did not end", false],
+    ["the server did not answer the start", true],
+  ])("does not go on with a run in pieces when %s", async (_, booted) => {
+    const backend = memoryBackend();
+    const first = await ready("normal", { hold: true }, { backend });
+    first.fake.release(3);
+    first.app.setText(LONG, "pasted");
+    await first.pass();
+    void first.app.translate();
+    await first.pass();
+    first.app.cancel();
+    await first.pass();
+    expect(backend.rows.size).toBe(1);
+
+    const { app, get, fake, pass } = setup("down503", undefined, { backend });
+    if (booted) await app.boot();
+    expect(get().caps).toBeNull();
+    app.refreshHistory();
+    await pass();
+    await app.openEntry("id-1");
+    expect(get().run?.phase).toBe("stopped");
+    const acts: ((app: App) => unknown)[] = [
+      (app) => app.resume(),
+      (app) => app.translate(),
+      (app) => app.retry(5),
+      (app) => app.again(0),
+      (app) => app.retryAll(),
+    ];
+    for (const act of acts) {
+      await act(app);
+      await pass();
+      // The line of the start says why: the page does not know the server yet.
+      expect(get().notice).toBeNull();
+      expect(sentTo(fake)).toEqual([]);
+    }
+    expect(get().run?.phase).toBe("stopped");
+  });
 });
 
 describe("a store that opens late or cannot be read", () => {
