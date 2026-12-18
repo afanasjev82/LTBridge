@@ -2,6 +2,14 @@ import { defineConfig } from "@playwright/test";
 
 const desktop = { width: 1380, height: 900 };
 const phone = { width: 400, height: 800 };
+const PERF = "perf.spec.ts";
+
+const looks = [
+  { name: "desktop-light", use: { viewport: desktop, colorScheme: "light" as const } },
+  { name: "desktop-dark", use: { viewport: desktop, colorScheme: "dark" as const } },
+  { name: "phone-light", use: { viewport: phone, colorScheme: "light" as const } },
+  { name: "phone-dark", use: { viewport: phone, colorScheme: "dark" as const } },
+];
 
 export default defineConfig({
   testDir: "e2e",
@@ -9,10 +17,14 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   use: { browserName: "chromium", baseURL: "http://127.0.0.1:4173" },
   projects: [
-    { name: "desktop-light", use: { viewport: desktop, colorScheme: "light" } },
-    { name: "desktop-dark", use: { viewport: desktop, colorScheme: "dark" } },
-    { name: "phone-light", use: { viewport: phone, colorScheme: "light" } },
-    { name: "phone-dark", use: { viewport: phone, colorScheme: "dark" } },
+    ...looks.map(({ name, use }) => ({ name, use, testIgnore: PERF })),
+    // A measure of time is true only on a machine that does nothing else, so it runs at the end.
+    {
+      name: "desktop-light-perf",
+      use: { viewport: desktop, colorScheme: "light" },
+      testMatch: PERF,
+      dependencies: looks.map(({ name }) => name),
+    },
   ],
   webServer: {
     command: "pnpm exec vite preview --outDir .e2e-dist --host 127.0.0.1 --port 4173 --strictPort",
