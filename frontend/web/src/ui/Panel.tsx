@@ -31,7 +31,9 @@ const titleOf = (piece: Piece, total: number) => `Piece ${piece.i + 1} of ${tota
 
 /**
  * What the page knows about one piece, and the button for a new try. A run that did not end has no
- * "Retry this piece": "Continue" is the next step there. The focus goes to a part of the piece.
+ * "Retry this piece" and no "Translate again": "Continue" is the next step there. A new try of one
+ * piece sends all waiting pieces too, so it would start the run again. The focus goes to a part
+ * of the piece.
  */
 function Card(props: { piece: Piece; total: number; onDone?(): void }) {
   const { piece, total, onDone } = props;
@@ -76,7 +78,7 @@ function Card(props: { piece: Piece; total: number; onDone?(): void }) {
           Retry this piece
         </button>
       )}
-      {isGood(piece) && (
+      {isGood(piece) && !halted && (
         <button type="button" className="btn out mx-1.5 mt-3" onClick={() => tryAgain("again")}>
           Translate again
         </button>

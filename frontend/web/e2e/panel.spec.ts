@@ -576,6 +576,7 @@ test("when the tile with the focus goes away, the pier of the piece gets the foc
 
 // MUTATION: a run that is stopped still shows Retry in the row -> observed red
 // MUTATION: a run that is stopped still shows Retry this piece in the card -> observed red
+// MUTATION: a run that is stopped still shows Translate again in the card -> observed red
 test("a stopped run has no Retry, Continue is the next step", async ({ page, fake }) => {
   const server = await fake("fallbackMark", { hold: true });
   await open(page);
@@ -583,8 +584,14 @@ test("a stopped run has no Retry, Continue is the next step", async ({ page, fak
   await run(page);
   server.release(10);
   await expect(answerOf(page, 7)).toContainText("Not translated");
+  // While the run goes on, the card of a good piece has "Translate again".
+  await tileOf(page, 1).click();
+  await expect(cardOf(page)).toContainText("Piece 1 of");
+  await expect(cardOf(page).getByRole("button", { name: "Translate again" })).toHaveCount(1);
   await page.keyboard.press("Escape");
   await expect(goOf(page)).toHaveText(/^Continue/);
+  // A new try of a good piece sends all waiting pieces too, so it is not there either.
+  await expect(cardOf(page).getByRole("button", { name: "Translate again" })).toHaveCount(0);
   await expect(answerOf(page, 7).getByRole("button", { name: "Retry" })).toHaveCount(0);
   await tileOf(page, 7).click();
   await expect(cardOf(page).getByRole("button", { name: "Retry this piece" })).toHaveCount(0);
@@ -594,6 +601,8 @@ test("a stopped run has no Retry, Continue is the next step", async ({ page, fak
   await expect(goOf(page)).toHaveText("New translation");
   await expect(answerOf(page, 7).getByRole("button", { name: "Retry" })).toHaveCount(1);
   await expect(cardOf(page).getByRole("button", { name: "Retry this piece" })).toHaveCount(1);
+  await tileOf(page, 1).click();
+  await expect(cardOf(page).getByRole("button", { name: "Translate again" })).toHaveCount(1);
 });
 
 for (const [scenario, cache, repairs] of [
