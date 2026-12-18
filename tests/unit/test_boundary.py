@@ -3,7 +3,7 @@
 ``boundary()`` is the piece an embedder needs and could not get from
 ``create_router`` alone: mounting the router into a foreign Litestar app
 reproduces the response *bodies* but not the non-API-path semantics, because
-those live in an outer ASGI layer. Measured on the smartech-translate proxy
+those live in an outer ASGI layer. Measured on the host proxy
 before this export existed: ``POST /translate/`` **200-translated** (Litestar
 slash-normalizes onto the exact route) where both a standalone LTBridge server
 and the Rust oracle 405, and ``GET /`` 404'd where both serve a UI.

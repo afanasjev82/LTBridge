@@ -88,7 +88,7 @@ curl -X POST http://localhost:5050/translate \
 ## Embedding LTBridge in another Litestar app
 
 `ltbridge.server` re-exports its public embedding surface for a host app
-(e.g. the smartech-translate proxy) to mount directly, sharing the host's
+(e.g. the host proxy) to mount directly, sharing the host's
 own pooled `httpx.AsyncClient` and reproducing byte-identical error bodies:
 
 ```python
@@ -510,7 +510,7 @@ uv run python scripts/run_suite.py
 # Equivalent, once synced and the oracle is built:
 uv run pytest tests
 
-# Live sanity tests against a real vLLM container (smartech-ltengine-vllm), excluded from
+# Live sanity tests against a real vLLM container, excluded from
 # the default run. Override the URL with LTBRIDGE_BENCH_LLM_URL when localhost:8000 isn't
 # reachable from inside WSL on this host.
 uv run --project backend pytest tests/live -m live -v
