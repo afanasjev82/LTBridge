@@ -125,3 +125,32 @@ def test_node_is_the_version_of_the_container() -> None:
     ]
     assert versions
     assert all(v == match.group(1) for v in versions), (versions, match.group(1))
+
+
+def test_checks_has_the_three_jobs() -> None:
+    assert set(_load("checks.yml")["jobs"]) == {"verify", "build", "page-browser"}
+
+
+def test_page_browser_runs_the_browser_tests_with_the_pinned_actions() -> None:
+    doc = _load("checks.yml")
+    job = doc["jobs"]["page-browser"]
+    runs = " ".join(s.get("run", "") for s in job["steps"])
+    assert "pnpm e2e" in runs
+    assert "pnpm exec playwright install --with-deps chromium" in runs
+    assert "e2e:real" not in runs
+    for step in job["steps"]:
+        if "uses" in step:
+            assert PINNED.match(step["uses"]), step
+    verify_uses = {s["uses"] for s in doc["jobs"]["verify"]["steps"] if "uses" in s}
+    for step in job["steps"]:
+        if str(step.get("uses", "")).startswith(("actions/checkout@", "actions/setup-node@")):
+            assert step["uses"] in verify_uses
+
+
+def test_build_release_script_and_package_manager() -> None:
+    import json
+
+    package = json.loads((ROOT / "frontend" / "web" / "package.json").read_text(encoding="utf-8"))
+    assert package["scripts"]["build:release"] == "python ../../scripts/build_page.py"
+    assert "e2e:real" in package["scripts"]
+    assert re.match(r"^pnpm@\d+\.\d+\.\d+(\+sha512\.[0-9a-f]+)?$", package["packageManager"])

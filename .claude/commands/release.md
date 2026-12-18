@@ -25,6 +25,8 @@ Never approve the GitHub job yourself. The owner does that in the browser.
 - `MSYS_NO_PATHCONV=1 wsl -d Ubuntu-20.04 -- bash -lc 'uv run ruff check . && uv run mypy backend'`
 - `pnpm --dir frontend/web install --frozen-lockfile --ignore-scripts`, then `pnpm --dir frontend/web lint`,
   then `pnpm --dir frontend/web test`.
+- `pnpm --dir frontend/web exec playwright install chromium`, then `pnpm --dir frontend/web e2e`.
+  The skipped tests of `e2e/real/real.spec.ts` are no fault: they need a real server.
 
 ## 3. The page
 
@@ -70,7 +72,7 @@ If CI is red: `git tag -d vX.Y.Z` (the tag is only on this computer), report, st
 ## 7. The approval
 
 - Give the owner the link of the run: `gh run list --workflow release.yml --limit 1 --json url,status`.
-- The jobs `verify` and `build` run. Then `publish` waits. **Only the owner approves it, in GitHub.**
+- The jobs `verify`, `build` and `page-browser` run. Then `publish` waits. **Only the owner approves it, in GitHub.**
 - After it: `gh release view vX.Y.Z --json isDraft,assets` shows `isDraft: false` and three files.
 
 ## 8. Report

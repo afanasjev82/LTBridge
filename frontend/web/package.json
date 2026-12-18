@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json && vite build && node scripts/notices.mjs",
+    "build:release": "python ../../scripts/build_page.py",
     "test": "vitest run",
     "lint": "biome check . && tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "e2e": "playwright test",

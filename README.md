@@ -601,8 +601,9 @@ tables rather than `str.lower()` — rustc 1.96 ships Unicode 16.0 against CPyth
 - A person starts `/release` (Claude Code command, `.claude/commands/release.md`) on `master`. It runs the tests,
   proposes a version, asks for a yes, makes the release commit and the tag `vX.Y.Z`, and pushes `master`
   and then the tag after CI is green for that commit.
-- The tag `vX.Y.Z` starts the workflow `release.yml`. It has three jobs. `verify` runs the tests and
-  the checks. `build` builds the two wheels, checks them, installs them in a clean environment and
+- The tag `vX.Y.Z` starts the workflow `release.yml`. It has four jobs. `verify` runs the tests and
+  the checks. `page-browser` runs the browser tests of the page (Playwright and Chromium) against a
+  fake server. `build` builds the two wheels, checks them, installs them in a clean environment and
   writes `SHA256SUMS`. `publish` makes a draft release, checks its files and publishes it.
 - `publish` waits for an approval in the GitHub environment `release`. Only the owner approves it.
 - Each release has two wheels (`ltbridge` and `ltbridge-frontend`) and `SHA256SUMS`.
