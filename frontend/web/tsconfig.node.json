@@ -3,6 +3,6 @@
   "compilerOptions": {
     "types": ["node", "vite/client"]
   },
-  "include": ["src/**/*.test.ts", "fake", "e2e", "*.config.ts"],
+  "include": ["src/**/*.test.ts", "fake", "e2e", "scripts", "*.config.ts"],
   "exclude": []
 }

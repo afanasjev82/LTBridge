@@ -372,6 +372,15 @@ def test_fonts_are_served_from_ui_with_their_licences() -> None:
         assert "SIL OPEN FONT LICENSE" in (licenses / name).read_text(encoding="utf-8")
 
 
+# MUTATION: THIRD-PARTY-NOTICES.txt renamed -> observed red
+def test_third_party_notices_ship_with_the_package() -> None:
+    notices = get_static_dir().parent / "licenses" / "THIRD-PARTY-NOTICES.txt"
+    text = notices.read_text(encoding="utf-8")
+    for name in ("react", "react-dom", "scheduler", "@base-ui/react", "tailwindcss"):
+        assert re.search(rf"^{re.escape(name)} \d", text, flags=re.MULTILINE), name
+    assert "Permission is hereby granted" in text
+
+
 # MUTATION: one byte appended to static/favicon.ico -> observed red
 def test_favicon_bytes_did_not_change() -> None:
     data = (get_static_dir() / "favicon.ico").read_bytes()
