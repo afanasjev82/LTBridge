@@ -14,6 +14,8 @@ strictness for the API-path exclusion.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import re
 
 from litestar.testing import TestClient
@@ -26,21 +28,28 @@ def _client() -> TestClient:
     return TestClient(app=create_app(Config(llm_url="http://127.0.0.1:1", llm_model="m")))
 
 
-def test_app_js_served_with_correct_content_type_and_bytes() -> None:
-    static_dir = get_static_dir()
-    expected = (static_dir / "app.js").read_bytes()
+def _ui_file(suffix: str) -> tuple[str, bytes]:
+    """Return the URL path and the bytes of the first built file in ``ui/`` with this suffix."""
+    files = sorted(
+        p for p in (get_static_dir() / "ui").iterdir() if p.is_file() and p.suffix == suffix
+    )
+    assert files, f"no {suffix} file in static/ui"
+    return f"/ui/{files[0].name}", files[0].read_bytes()
+
+
+def test_ui_js_served_with_correct_content_type_and_bytes() -> None:
+    path, expected = _ui_file(".js")
     with _client() as client:
-        r = client.get("/app.js")
+        r = client.get(path)
         assert r.status_code == 200
         assert r.headers["content-type"].startswith("application/javascript")
         assert r.content == expected
 
 
-def test_style_css_served_with_correct_content_type_and_bytes() -> None:
-    static_dir = get_static_dir()
-    expected = (static_dir / "style.css").read_bytes()
+def test_ui_css_served_with_correct_content_type_and_bytes() -> None:
+    path, expected = _ui_file(".css")
     with _client() as client:
-        r = client.get("/style.css")
+        r = client.get(path)
         assert r.status_code == 200
         assert r.headers["content-type"].startswith("text/css")
         assert r.content == expected
@@ -102,17 +111,17 @@ def test_unknown_path_no_longer_falls_back_to_index_html() -> None:
 
 def test_resolve_static_path_canonicalizes_alias_forms() -> None:
     # Direct unit coverage of the resolver: every aliasing raw path below
-    # must resolve to the SAME canonical label ("/app.js"), not its own raw
-    # string — this is what keeps the Prometheus label bounded. Aliases are
-    # the reviewer's exact live-verified examples.
-    aliases = ["/app.js", "//app.js", "/./app.js", "/app.js/../app.js"]
+    # must resolve to the SAME canonical label (the built script's path), not
+    # its own raw string — this is what keeps the Prometheus label bounded.
+    path, _ = _ui_file(".js")
+    aliases = [path, "/" + path, "/." + path, "/x/.." + path]
     canonicals = set()
     for alias in aliases:
         resolved = _resolve_static_path(alias)
         assert resolved is not None, f"{alias!r} should resolve to a real file"
         _file_path, canonical = resolved
         canonicals.add(canonical)
-    assert canonicals == {"/app.js"}, canonicals
+    assert canonicals == {path}, canonicals
 
 
 def test_resolve_static_path_root_is_canonicalized_as_slash() -> None:
@@ -129,9 +138,11 @@ def test_static_hit_metrics_label_collapses_aliases_via_http() -> None:
     # percent-encoded "." that decodes server-side to a literal "./" segment
     # httpx's normalizer never sees) and assert the /metrics scrape carries
     # exactly ONE label value for that asset — not one per raw alias.
+    path, _ = _ui_file(".js")
+    name = path.rsplit("/", 1)[1]
     with _client() as client:
-        r1 = client.get("/app.js//")
-        r2 = client.get("/%2e/app.js")
+        r1 = client.get(path + "//")
+        r2 = client.get("/%2e" + path)
         assert r1.status_code == 200
         assert r2.status_code == 200
 
@@ -142,11 +153,11 @@ def test_static_hit_metrics_label_collapses_aliases_via_http() -> None:
                 metrics_text,
             )
         )
-        app_js_labels = {label for label in labels if "app.js" in label}
-        assert app_js_labels == {"/app.js"}, app_js_labels
+        js_labels = {label for label in labels if name in label}
+        assert js_labels == {path}, js_labels
         # The raw alias strings must never leak into a label of their own.
-        assert "/app.js//" not in metrics_text
-        assert "/./app.js" not in metrics_text
+        assert path + "//" not in metrics_text
+        assert "/." + path not in metrics_text
 
 
 # ---------------------------------------------------------------------------
@@ -166,10 +177,10 @@ def test_head_root_returns_200_empty_body_with_get_content_length() -> None:
 
 
 def test_head_asset_returns_200_empty_body_with_get_content_length() -> None:
-    static_dir = get_static_dir()
-    expected_length = len((static_dir / "app.js").read_bytes())
+    path, body = _ui_file(".js")
+    expected_length = len(body)
     with _client() as client:
-        r = client.head("/app.js")
+        r = client.head(path)
         assert r.status_code == 200
         assert r.content == b""
         assert r.headers["content-length"] == str(expected_length)
@@ -186,8 +197,9 @@ def test_post_root_gets_oracle_pinned_405() -> None:
 
 
 def test_post_asset_gets_oracle_pinned_405() -> None:
+    path, _ = _ui_file(".js")
     with _client() as client:
-        r = client.post("/app.js")
+        r = client.post(path)
         assert r.status_code == 405
         assert r.content == b"This resource only supports GET and HEAD."
         assert r.headers["allow"] == "GET, HEAD"
@@ -281,3 +293,86 @@ def test_delete_on_exact_api_path_still_gets_generic_405() -> None:
         assert r.status_code == 405
         assert r.content == b"This resource only supports GET and HEAD."
         assert r.headers["allow"] == "GET, HEAD"
+
+
+# ---------------------------------------------------------------------------
+# The built page (frontend/web, `pnpm build`): what static/ may hold
+# ---------------------------------------------------------------------------
+
+_PERMITTED_SUFFIXES = {".js", ".css", ".woff2", ".ico", ".svg", ".html"}
+# SHA-256 of static/favicon.ico at b066579, the last commit of the plain page.
+_FAVICON_SHA256 = "5b1e7b4b640cd7c0baead97ffcd95a711449a2469b56b6bbbb0773a9d9f592c2"
+
+
+def _index_text() -> str:
+    return (get_static_dir() / "index.html").read_text(encoding="utf-8")
+
+
+# MUTATION: add a file static/assets/x.js -> observed red
+def test_only_permitted_files_are_in_static() -> None:
+    static_dir = get_static_dir()
+    assert {p.name for p in static_dir.iterdir()} == {"index.html", "favicon.ico", "ui"}
+    for path in static_dir.rglob("*"):
+        parts = path.relative_to(static_dir).parts
+        assert "assets" not in parts, path
+        assert "dist" not in parts, path
+        if path.is_file():
+            assert path.suffix in _PERMITTED_SUFFIXES, path
+            assert path.name not in {"manifest.json", "icon.svg"}, path
+
+
+# MUTATION: href of the style sheet in index.html changed to "/style.css" -> observed red
+def test_index_html_names_only_own_files() -> None:
+    static_dir = get_static_dir()
+    text = _index_text()
+    refs = re.findall(r'\b(?:src|href)="([^"]*)"', text)
+    assert refs
+    for ref in refs:
+        assert ref == "/favicon.ico" or ref.startswith("/ui/"), ref
+        assert (static_dir / ref.lstrip("/")).is_file(), ref
+    assert 'rel="icon" href="/favicon.ico"' in text
+
+
+# MUTATION: a CR byte added to the end of the built .css file -> observed red
+def test_built_text_files_use_lf() -> None:
+    for path in get_static_dir().rglob("*"):
+        if path.is_file() and path.suffix in {".html", ".js", ".css"}:
+            assert b"\r" not in path.read_bytes(), path
+
+
+# MUTATION: one character of the inline script in index.html changed -> observed red
+def test_content_security_policy_matches_the_inline_script() -> None:
+    text = _index_text()
+    scripts = re.findall(r"<script(\s[^>]*)?>(.*?)</script>", text, flags=re.DOTALL)
+    inline = [body for attrs, body in scripts if "src=" not in (attrs or "")]
+    assert len(inline) == 1, inline
+    digest = hashlib.sha256(inline[0].encode("utf-8")).digest()
+    script_hash = base64.b64encode(digest).decode("ascii")
+
+    policies = re.findall(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)"', text)
+    assert len(policies) == 1, policies
+    policy = policies[0]
+    assert f"'sha256-{script_hash}'" in policy
+    assert "default-src 'none'" in policy
+    assert "connect-src 'self'" in policy
+    for word in ("http", "*", "unsafe-inline", "unsafe-eval"):
+        assert word not in policy, word
+
+
+# MUTATION: "SIL OPEN FONT LICENSE" changed to lower case in GolosText-OFL.txt -> observed red
+def test_fonts_are_served_from_ui_with_their_licences() -> None:
+    fonts = sorted((get_static_dir() / "ui").glob("*.woff2"))
+    assert fonts
+    with _client() as client:
+        r = client.get(f"/ui/{fonts[0].name}")
+        assert r.status_code == 200
+        assert r.content == fonts[0].read_bytes()
+    licenses = get_static_dir().parent / "licenses"
+    for name in ("Literata-OFL.txt", "GolosText-OFL.txt"):
+        assert "SIL OPEN FONT LICENSE" in (licenses / name).read_text(encoding="utf-8")
+
+
+# MUTATION: one byte appended to static/favicon.ico -> observed red
+def test_favicon_bytes_did_not_change() -> None:
+    data = (get_static_dir() / "favicon.ico").read_bytes()
+    assert hashlib.sha256(data).hexdigest() == _FAVICON_SHA256

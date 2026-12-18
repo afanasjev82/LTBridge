@@ -378,6 +378,20 @@ characters, and `--plan-char-limit` is the same limit for the plan route. The pl
 and `piece` need the split to be on; `GET /bridge/info` answers also with the split off.
 The full description is in [docs/bridge-api.md](docs/bridge-api.md).
 
+## Web page
+
+The page at `/` is a React app. Its source is in `frontend/web/`. Run these commands in
+that folder:
+
+- `pnpm dev`: the page with live reload. API calls go to the server in `LTB_DEV_SERVER`
+  (default `http://127.0.0.1:5050`).
+- `pnpm test`: the unit tests.
+- `pnpm lint`: the lint and type checks.
+- `pnpm build`: writes the page to `frontend/src/ltbridge_frontend/static/`.
+
+The built files are committed, so the Python package needs no Node to install or run.
+After a change in `frontend/web/`, run `pnpm build` and commit the result.
+
 ## CLI Options
 
 | Flag | Default | Description |
@@ -437,11 +451,13 @@ LTBridge/
 │       ├── llm_client.py      # OpenAI-compatible HTTP client
 │       └── __main__.py        # CLI entry point + Granian server startup
 ├── frontend/                  # Static web UI (own uv workspace package)
-│   └── src/ltbridge_frontend/static/
-│       ├── index.html
-│       ├── app.js
-│       ├── style.css
-│       └── favicon.ico
+│   ├── web/                   # Source of the page (React, Vite; see "Web page")
+│   └── src/ltbridge_frontend/
+│       ├── static/            # The built page (committed, written by `pnpm build`)
+│       │   ├── index.html
+│       │   ├── favicon.ico
+│       │   └── ui/            # Hashed .js, .css and .woff2 files
+│       └── licenses/          # Licences of the two fonts
 ├── tests/
 │   ├── unit/                   # Fast, no external process
 │   ├── differential/            # Launches Rust oracle + Python server side by side

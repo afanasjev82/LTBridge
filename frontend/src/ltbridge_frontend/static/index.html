@@ -1,74 +1,29 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LTBridge — Translation</title>
-  <link rel="icon" href="/favicon.ico" sizes="any" />
-  <link rel="stylesheet" href="/style.css" />
-</head>
-<body>
-  <div class="container">
-    <header>
-      <h1>LTBridge</h1>
-      <p class="subtitle">LLM-powered machine translation</p>
-    </header>
-
-    <div class="lang-row">
-      <div class="lang-select-wrap">
-        <label for="source-lang">Source</label>
-        <select id="source-lang">
-          <option value="auto">Auto Detect</option>
-        </select>
-      </div>
-      <button id="swap-btn" title="Swap languages" aria-label="Swap languages">⇄</button>
-      <div class="lang-select-wrap">
-        <label for="target-lang">Target</label>
-        <select id="target-lang"></select>
-      </div>
-    </div>
-
-    <div class="translate-area">
-      <div class="text-panel">
-        <textarea id="source-text" placeholder="Enter text to translate…" rows="8" autocomplete="off" spellcheck="true"></textarea>
-        <button id="clear-btn" class="clear-btn" type="button" title="Clear text" aria-label="Clear text" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-        </button>
-        <div class="panel-footer">
-          <span class="footer-info"><span id="char-count">0</span> / <span id="char-limit">—</span></span>
-          <span class="footer-actions">
-            <button id="paste-btn" class="icon-btn" type="button" title="Paste from clipboard" hidden>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6v3H9z" /><path d="M9 5.5H6.5A1.5 1.5 0 0 0 5 7v12.5A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V7a1.5 1.5 0 0 0-1.5-1.5H15" /></svg>
-              <span class="btn-label">Paste</span>
-            </button>
-            <button id="copy-source-btn" class="icon-btn" type="button" title="Copy source text">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11.5" height="12" rx="1.5" /><path d="M15.5 5.5V4.5A1.5 1.5 0 0 0 14 3H5.5A1.5 1.5 0 0 0 4 4.5V15a1.5 1.5 0 0 0 1.5 1.5h1" /></svg>
-              <span class="btn-label">Copy</span>
-            </button>
-          </span>
-        </div>
-      </div>
-      <div class="text-panel output-panel">
-        <textarea id="target-text" placeholder="Translation will appear here…" rows="8" readonly></textarea>
-        <div class="panel-footer">
-          <span id="detected-lang" class="footer-info"></span>
-          <span class="footer-actions">
-            <button id="copy-target-btn" class="icon-btn" type="button" title="Copy translation">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11.5" height="12" rx="1.5" /><path d="M15.5 5.5V4.5A1.5 1.5 0 0 0 14 3H5.5A1.5 1.5 0 0 0 4 4.5V15a1.5 1.5 0 0 0 1.5 1.5h1" /></svg>
-              <span class="btn-label">Copy</span>
-            </button>
-          </span>
-        </div>
-      </div>
-    </div>
-
-    <div class="action-row">
-      <button id="translate-btn" class="primary-btn">Translate</button>
-      <span id="status-msg" aria-live="polite"></span>
-      <span id="stats" class="stats"></span>
-    </div>
-  </div>
-
-  <script src="/app.js"></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-qmsyj4nMYHA2qxXwddUaFyPJRjZuqvNmkpZPjdlU6Do='; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'" />
+    <script>// Sets the theme before the first paint. The build puts this text into the head of index.html.
+(() => {
+  let theme = null;
+  try {
+    theme = localStorage.getItem("ltbridge.theme");
+  } catch {
+    // No store in this browser: the theme of the system.
+  }
+  if (theme !== "light" && theme !== "dark") {
+    theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  document.documentElement.dataset.theme = theme;
+})();
+</script>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LTBridge</title>
+    <link rel="icon" href="/favicon.ico" />
+    <script type="module" crossorigin src="/ui/index-DWPa2B9U.js"></script>
+    <link rel="stylesheet" crossorigin href="/ui/style-BQqAK7Wu.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
 </html>

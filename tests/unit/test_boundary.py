@@ -109,9 +109,9 @@ def test_root_404s_when_serve_static_is_off() -> None:
 def test_real_asset_404s_when_serve_static_is_off() -> None:
     # Not just root: the WHOLE static surface goes away, so a file that
     # genuinely exists on disk must 404 too.
-    assert (get_static_dir() / "app.js").is_file()
+    script = min((get_static_dir() / "ui").glob("*.js"))
     with _client(serve_static=False) as client:
-        assert client.get("/app.js").status_code == 404
+        assert client.get(f"/ui/{script.name}").status_code == 404
 
 
 def test_unknown_path_gets_the_pinned_404_with_no_content_type() -> None:
