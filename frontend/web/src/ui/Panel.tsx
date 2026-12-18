@@ -373,27 +373,35 @@ function RecentList({ onOpened }: { onOpened(): void }) {
 function ClearButton() {
   const { controller } = usePage();
   const count = useApp((state) => state.history.length);
-  const [armed, setArmed] = useState(false);
+  // The number that the button showed. When the list changes, the user must look again.
+  const [armedAt, setArmedAt] = useState<number | null>(null);
+  const armed = armedAt === count;
   useEffect(() => {
     if (!armed) return;
-    const timer = setTimeout(() => setArmed(false), ARMED_MS);
-    return () => clearTimeout(timer);
+    const timer = setTimeout(() => setArmedAt(null), ARMED_MS);
+    // Esc goes back also when the button has no focus: some browsers give none at a click.
+    const back = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setArmedAt(null);
+    };
+    window.addEventListener("keydown", back);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("keydown", back);
+    };
   }, [armed]);
   return (
     <button
       type="button"
       className="clear"
       data-armed={armed || undefined}
+      disabled={count === 0}
       onClick={() => {
-        setArmed(!armed);
+        setArmedAt(armed ? null : count);
         if (armed) void controller.clearHistory();
       }}
-      onBlur={() => setArmed(false)}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || !armed) return;
-        event.preventDefault();
-        setArmed(false);
-      }}
+      onBlur={() => setArmedAt(null)}
     >
       {armed
         ? `Delete ${fmtNumber(count)} ${count === 1 ? "translation" : "translations"}`

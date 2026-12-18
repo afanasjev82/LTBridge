@@ -8,6 +8,8 @@ export type Box = { value: string; readonly textLength: number };
 type TextOwner = {
   text(): string;
   setText(text: string, how: "typed" | "pasted"): void;
+  /** The user types. The text comes later. */
+  typing?(): void;
 };
 
 const STEP_MS = 150;
@@ -52,6 +54,7 @@ export function createDraft(controller: TextOwner) {
     },
 
     typed(): void {
+      controller.typing?.();
       if (box) store.set({ waiting: box.textLength });
       timer ??= setTimeout(() => give("typed"), STEP_MS);
     },

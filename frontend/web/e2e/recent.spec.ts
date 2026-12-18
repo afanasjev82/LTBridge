@@ -675,3 +675,60 @@ test("the page starts before the store opens, and uses the store when it opens",
   await translateShort(page, "One more text.");
   await expect(entriesIn(page)).toHaveCount(1);
 });
+
+// MUTATION: "Clear" can be used with no entries -> observed red
+// MUTATION: "Clear" stays armed when the number changes -> observed red
+// MUTATION: Esc does not give "Clear" back when it has no focus -> observed red
+// MUTATION: the Esc of the page looks for "Clear" only at the focus -> observed red
+test("clear needs entries, goes back when the number changes, and at Esc with no focus", async ({
+  page,
+  fake,
+}) => {
+  const server = await fake("normal", { hold: true });
+  await open(page);
+  await openPanel(page);
+  const clear = recentOf(page).getByRole("button", { name: /^(Clear|Delete)/ });
+  await expect(clear).toBeDisabled();
+  server.release(1);
+  await translateShort(page, "One text.");
+  await expect(clear).toBeEnabled();
+
+  // Another page adds an entry while "Clear" asks.
+  await clear.click();
+  await expect(clear).toHaveText("Delete 1 translation");
+  await page.evaluate(
+    () =>
+      new Promise<void>((done, fail) => {
+        const open = indexedDB.open("ltbridge");
+        open.onerror = () => fail(open.error);
+        open.onsuccess = () => {
+          const store = open.result.transaction("recent", "readwrite").objectStore("recent");
+          const all = store.getAll();
+          all.onsuccess = () => {
+            const [row] = all.result;
+            store.put({ ...row, id: "another", savedMs: row.savedMs - 1 });
+            store.transaction.oncomplete = () => {
+              open.result.close();
+              done();
+            };
+          };
+        };
+      }),
+  );
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(entriesIn(page)).toHaveCount(2);
+  await expect(clear).toHaveText("Clear");
+
+  // Some browsers give a button no focus at a click. Esc then also gives "Clear" back.
+  await boxOf(page).fill("Three texts.");
+  await page.keyboard.press("Control+Enter");
+  await expect(platesIn(page, "run")).toHaveCount(1);
+  await clear.evaluate((button: HTMLElement) => button.click());
+  await expect(clear).toHaveText("Delete 2 translations");
+  await expect(clear).not.toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(clear).toHaveText("Clear");
+  await expect(platesIn(page, "run")).toHaveCount(1);
+  server.release();
+  await expect(resultOf(page)).toHaveText("THREE TEXTS.");
+});

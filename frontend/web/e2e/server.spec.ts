@@ -238,3 +238,65 @@ test("too long for this server", async ({ page, fake }) => {
   await expect(lineOf(page)).toHaveText("too long for this server");
   expect(askedFor(server, "/translate")).toHaveLength(0);
 });
+
+/** Holds each request to `path` until `free()`. Call it after `fake`. */
+async function hold(page: Page, path: string) {
+  let free = () => {};
+  const gate = new Promise<void>((done) => {
+    free = done;
+  });
+  await page.route(`**${path}`, async (route) => {
+    await gate;
+    await route.fallback();
+  });
+  return () => free();
+}
+
+// MUTATION: the top line says nothing while the start is slow -> observed red
+test("a slow start says that the page connects", async ({ page, fake }) => {
+  await fake("normal");
+  const free = await hold(page, "/bridge/info");
+  await page.goto("/");
+  await expect(lineOf(page)).toHaveText("Connecting to the server");
+  free();
+  await expect(buttonOf(page, "Active model: fake-model")).toBeVisible();
+  await expect(lineOf(page)).toHaveCount(0);
+});
+
+// MUTATION: the main button does not show the wait for the plan -> observed red
+test("Translate says Preparing while it waits for its plan", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  const free = await hold(page, "/translate_plan");
+  await boxOf(page).fill(TEXT);
+  await goOf(page).click();
+  await expect(goOf(page)).toHaveText("Preparing");
+  await expect(goOf(page)).toHaveAttribute("aria-busy", "true");
+  await expect(goOf(page)).toBeDisabled();
+  free();
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  await expect(goOf(page)).not.toHaveAttribute("aria-busy");
+});
+
+// MUTATION: a plan that failed has no "Try again" -> observed red
+test("a plan that does not fit can be asked again", async ({ page, fake }) => {
+  await fake("normal");
+  let bad = true;
+  // A plan with one piece of one character does not fit a long text.
+  const plan = {
+    ...{ bytes: 1, chars: 1, keptAttributeTexts: 0, keptScriptTexts: 0 },
+    ...{ pieceChars: 400, requestBytes: 131072, mode: "tokens", offsetUnit: "utf16" },
+    pieces: [{ o: 0, n: 1, t: true }],
+  };
+  await page.route("**/translate_plan", async (route) => {
+    if (!bad) return route.fallback();
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify(plan) });
+  });
+  await open(page);
+  await paste(page, TEXT);
+  await expect(lineOf(page)).toContainText("The server sent a plan that does not fit the text");
+  bad = false;
+  await lineOf(page).getByRole("button", { name: "Try again" }).click();
+  await expect(lineOf(page)).toHaveCount(0);
+  await expect(goOf(page)).toHaveText("Translate 24 pieces");
+});

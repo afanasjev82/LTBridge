@@ -21,6 +21,7 @@ import {
   createPlanner,
   NEEDS_KEY,
   NO_ANSWER,
+  NO_FIT,
   type PlannerState,
   type Timers,
 } from "../core/planner";
@@ -117,6 +118,8 @@ export type AppState = {
   keySaved: boolean;
   estimateMs: number | null;
   entryId: string | null;
+  /** A translate waits for its plan. */
+  preparing: boolean;
   /** The store has the text and all pieces of now, so the page can close with no loss. */
   saved: boolean;
   history: HistoryEntry[];
@@ -188,9 +191,13 @@ const NO_RESULT = {
   estimateMs: null,
   entryId: null,
   saved: false,
+  preparing: false,
 } satisfies Partial<AppState>;
 
 const isKeyError = (plan: PlannerState) => plan.kind === "error" && plan.message === NEEDS_KEY;
+/** A plan that failed because of the server or the network. A refusal stays the same at a new try. */
+export const canRetryPlan = (plan: PlannerState): boolean =>
+  plan.kind === "error" && (plan.message === NO_ANSWER || plan.message === NO_FIT);
 const isFinished = ({ status }: Piece) => status !== "wait" && status !== "run";
 /** A run with at least one answer of the server. */
 export const isAnswered = (run: RunState | null) =>
@@ -364,6 +371,10 @@ export function createController(deps: Deps): {
   setKey(key: string, remember: boolean): void;
   /** Removes the stored key and the key in use. */
   forgetKey(): void;
+  /** Asks again for the plan that failed. */
+  retryPlan(): void;
+  /** The user types. The draft gives the text later. */
+  typing(): void;
   result(): string;
   resultBytes(): Uint8Array;
   resultName(): string;
@@ -575,6 +586,7 @@ export function createController(deps: Deps): {
     // The switch stops only new entries. The list was read from the store just before.
     if (!history.available || !(history.keep() || hasRow(state))) return false;
     wish = null;
+    store.set({ preparing: false });
     if (state.run?.phase === "running") {
       runner.cancel(); // This also saves it.
     } else {
@@ -848,10 +860,14 @@ export function createController(deps: Deps): {
     let plan: PlannerState | null = null;
     if (needsPlan()) {
       plan = planner.state();
-      if (plan.kind !== "ready") plan = await planner.now(planRequest());
+      if (plan.kind !== "ready") {
+        store.set({ preparing: true });
+        plan = await planner.now(planRequest());
+      }
     }
-    // A change came in between, or the user cancelled.
+    // A change came in between, or the user cancelled. Each of them ends `preparing`.
     if (wish !== mine) return;
+    store.set({ preparing: false });
     if (plan && isKeyError(plan)) {
       mine.waitsFor = "key";
       return;
@@ -867,7 +883,7 @@ export function createController(deps: Deps): {
    */
   function onThisRun(act: () => void): void {
     wish = null;
-    store.set({ keyNeeded: false });
+    store.set({ keyNeeded: false, preparing: false });
     act();
   }
 
@@ -1045,7 +1061,23 @@ export function createController(deps: Deps): {
     },
 
     translate,
-    cancel: () => onThisRun(() => runner.cancel()),
+    cancel() {
+      // Esc with nothing to stop keeps the line of a run that waits for its key.
+      if (store.get().run?.phase !== "running" && wish === null) return;
+      onThisRun(() => runner.cancel());
+    },
+
+    retryPlan() {
+      const { plan, notice } = store.get();
+      if (!needsPlan()) return;
+      if (plan.kind === "error" && notice === plan.message) store.set({ notice: null });
+      void planner.now(planRequest());
+    },
+
+    typing() {
+      // A plan that comes now must not take the text box away.
+      opensPieces = false;
+    },
     resume: goOn,
     retry: (i) => onPiece(() => runner.retry([i])),
     again: (i) => onPiece(() => runner.retry([i], { noCache: true })),
@@ -1192,7 +1224,7 @@ export function createController(deps: Deps): {
     forgetKey() {
       key = null;
       memory.remove(KEY);
-      store.set({ keySaved: false });
+      store.set({ keySaved: false, keyRefused: false });
     },
 
     result,

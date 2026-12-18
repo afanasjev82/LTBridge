@@ -400,6 +400,10 @@
     text-decoration: underline;
     text-underline-offset: 3px;
   }
+  .clear:disabled {
+    text-decoration: none;
+    opacity: 0.6;
+  }
   .his {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

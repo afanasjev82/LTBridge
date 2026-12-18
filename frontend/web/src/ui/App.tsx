@@ -29,8 +29,8 @@ function onKey(page: Page, event: KeyboardEvent): void {
   // The question for the encoding closes itself at Esc. The page under it waits.
   if (event.isComposing || controller.store.get().ask !== null) return;
   const ctrl = event.ctrlKey || event.metaKey;
-  // An armed "Clear" goes back at Esc, and the run goes on.
-  const armed = event.target instanceof Element && event.target.closest("[data-armed]") !== null;
+  // An armed "Clear" goes back at Esc, and the run goes on. It can have no focus.
+  const armed = document.querySelector("[data-armed]") !== null;
   if (event.key === "Escape") {
     // An open window closes itself. The run goes on.
     if (document.querySelector('[role="dialog"]') === null && !armed) controller.cancel();

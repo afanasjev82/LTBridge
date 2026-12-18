@@ -513,3 +513,15 @@ test("a text that the user drags is not a file", async ({ page, fake }) => {
   expect(taken).toBe(false);
   await expect(lineOf(page)).toHaveCount(0);
 });
+
+// MUTATION: the boot line comes before the notice -> observed red
+test("a refused file says so also while the server does not answer", async ({ page, fake }) => {
+  await fake("down503");
+  await open(page);
+  await expect(lineOf(page)).toContainText("No answer from the server");
+  await expect(lineOf(page).getByRole("button", { name: "Try again" })).toBeVisible();
+  await drop(page, "a.docx", "x");
+  await expect(lineOf(page)).toHaveText(
+    "This file type is not known. Known types: .txt, .html, .htm",
+  );
+});

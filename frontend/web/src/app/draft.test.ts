@@ -110,3 +110,14 @@ test("show puts the text of the controller into the box and drops a waiting one"
   vi.advanceTimersByTime(1000);
   expect(given).toEqual([["another text", "pasted"]]);
 });
+
+// MUTATION: typed does not tell the controller -> observed red
+test("each typed event tells the controller at once that the user types", () => {
+  const typing = vi.fn();
+  const draft = createDraft({ text: () => "", setText: () => {}, typing });
+  draft.attach({ value: "a", textLength: 1 });
+  draft.typed();
+  expect(typing).toHaveBeenCalledTimes(1);
+  draft.pasted();
+  expect(typing).toHaveBeenCalledTimes(1);
+});

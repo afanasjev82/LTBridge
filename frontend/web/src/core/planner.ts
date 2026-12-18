@@ -19,6 +19,7 @@ const DELAY_MS = 600;
 /** The waits before the two more tries when there is no answer. */
 export const GONE_STEPS_MS = [2000, 8000];
 export const NO_ANSWER = "No answer from the server";
+export const NO_FIT = "The server sent a plan that does not fit the text";
 export const NEEDS_KEY = "The server needs a key";
 
 export function createPlanner(deps: {
@@ -66,8 +67,7 @@ export function createPlanner(deps: {
       if (answer.ok) {
         const plan = answer.value;
         if (validatePlan(plan, req.q.length)) return set({ kind: "ready", plan });
-        const message = "The server sent a plan that does not fit the text";
-        return set({ kind: "error", message });
+        return set({ kind: "error", message: NO_FIT });
       }
 
       const { error } = answer;

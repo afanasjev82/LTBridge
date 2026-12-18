@@ -130,6 +130,7 @@ function GoButton() {
   const run = useApp((state) => state.run);
   const finished = useApp(isFinishedInPieces);
   const planned = useApp((state) => state.planned);
+  const preparing = useApp((state) => state.preparing);
   // "New translation" also deletes a new text.
   const meantClick = useMeantClick(run?.phase, waiting !== null && !finished);
 
@@ -138,13 +139,16 @@ function GoButton() {
       type="button"
       className="btn pri"
       data-testid="go"
-      disabled={disabled}
+      disabled={disabled || preparing}
+      aria-busy={preparing || undefined}
       onClick={meantClick(act)}
     >
       {name}
     </button>
   );
   if (run?.phase === "running") return button("Cancel", controller.cancel);
+  // The plan of the text is not here yet. The click that waits for it starts the run.
+  if (preparing) return button("Preparing", () => {});
   if (finished) return button("New translation", () => newTranslation(page));
   // While the user types, only the length is known. The page reads the text a moment later.
   const empty = waiting === null ? controller.text().trim() === "" : waiting === 0;

@@ -7,7 +7,7 @@ import type { Kv } from "../core/figures";
 import type { HistoryBackend, HistoryEntry } from "../core/history";
 import { counts } from "../core/runner";
 import type { PieceStatus, Plan, TranslateRequest } from "../core/types";
-import { type AppState, createController, type Deps, messageOf } from "./controller";
+import { type AppState, canRetryPlan, createController, type Deps, messageOf } from "./controller";
 import { LONG_SAMPLE, SHORT_SAMPLE, sampleTarget } from "./samples";
 
 const UNCHANGED = "The server returned the text unchanged. It is possibly not translated";
@@ -2760,3 +2760,121 @@ async function savedEntry(): Promise<HistoryEntry> {
   if (!row) throw new Error("no entry");
   return row;
 }
+
+describe("what the page shows while it waits", () => {
+  /** A fetch whose plans wait until `free()`. */
+  function heldPlans() {
+    let free = () => {};
+    let gate = new Promise<void>((done) => {
+      free = done;
+    });
+    const wrap =
+      (inner: FetchLike): FetchLike =>
+      async (input, init) => {
+        if (input === "/translate_plan") await gate;
+        return inner(input, init);
+      };
+    return {
+      wrap,
+      free: () => free(),
+      hold() {
+        gate = new Promise<void>((done) => {
+          free = done;
+        });
+      },
+    };
+  }
+
+  // MUTATION: translate does not set preparing -> observed red
+  // MUTATION: NO_RESULT does not end preparing -> observed red
+  it("preparing is true while a translate waits for its plan", async () => {
+    const plans = heldPlans();
+    const { app, get, pass } = await ready("normal", undefined, { wrap: plans.wrap });
+    app.setText(LONG, "typed");
+    const going = app.translate();
+    await pass();
+    expect(get().preparing).toBe(true);
+    plans.free();
+    await going;
+    await pass();
+    expect(get()).toMatchObject({ preparing: false, run: { input: { text: LONG } } });
+
+    plans.hold();
+    app.setText(`${LONG} More.`, "typed");
+    void app.translate();
+    await pass();
+    expect(get().preparing).toBe(true);
+    app.setTarget("et");
+    expect(get().preparing).toBe(false);
+    plans.free();
+    await pass();
+    expect(get().preparing).toBe(false);
+  });
+
+  // MUTATION: retryPlan asks for no plan -> observed red
+  it("a failed plan can be asked again", async () => {
+    let fail = true;
+    const wrap =
+      (inner: FetchLike): FetchLike =>
+      async (input, init) => {
+        if (input === "/translate_plan" && fail) return new Response("", { status: 500 });
+        return inner(input, init);
+      };
+    const { app, get, pass } = await ready("normal", undefined, { wrap });
+    app.setText(LONG, "pasted");
+    await pass();
+    expect(get().plan.kind).toBe("error");
+    expect(get().notice).not.toBeNull();
+    fail = false;
+    app.retryPlan();
+    await pass();
+    expect(get()).toMatchObject({ plan: { kind: "ready" }, notice: null });
+  });
+
+  // MUTATION: canRetryPlan is true for each plan error -> observed red
+  it("Try again is for a failure of the server, not for a refusal", () => {
+    const error = (message: string) => ({ kind: "error", message }) as const;
+    expect(canRetryPlan(error("No answer from the server"))).toBe(true);
+    expect(canRetryPlan(error("The server sent a plan that does not fit the text"))).toBe(true);
+    expect(canRetryPlan(error("too long for this server"))).toBe(false);
+    expect(canRetryPlan(error("The server needs a key"))).toBe(false);
+    expect(canRetryPlan({ kind: "loading" })).toBe(false);
+  });
+
+  // MUTATION: cancel ends the key question of a run that does not run -> observed red
+  it("cancel keeps the key line of a run that waits for its key", async () => {
+    const { app, get, pass } = await ready("key403");
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await pass();
+    expect(get()).toMatchObject({ run: { phase: "need-key" }, keyNeeded: true });
+    app.cancel();
+    expect(get().keyNeeded).toBe(true);
+    expect(messageOf(get())).toBe("The server needs a key");
+  });
+
+  // MUTATION: forgetKey keeps keyRefused -> observed red
+  it("forget key also forgets that the server refused it", async () => {
+    const { app, get, pass } = await ready("key403", { key: "k" });
+    app.setText(SHORT, "typed");
+    app.setKey("wrong", false);
+    await app.translate();
+    await pass();
+    expect(get().keyRefused).toBe(true);
+    app.forgetKey();
+    expect(get().keyRefused).toBe(false);
+  });
+
+  // MUTATION: typing does not stop the piece view of a paste -> observed red
+  it("a plan that comes while the user types does not open the piece view", async () => {
+    const plans = heldPlans();
+    const { app, get, pass } = await ready("normal", undefined, { wrap: plans.wrap });
+    app.setText(LONG, "pasted");
+    await pass();
+    // The user types at once. The draft gives the text later.
+    app.typing();
+    plans.free();
+    await pass();
+    expect(get()).toMatchObject({ plan: { kind: "ready" }, view: "writing" });
+  });
+});
