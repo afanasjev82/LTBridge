@@ -62,11 +62,14 @@ async function watchLongTasks(page: Page) {
       steps.push({ at, start: await page.evaluate(() => performance.now()) });
     },
     /** The tasks are reported a moment after their end. */
-    async slow(): Promise<Slow[]> {
+    async tasks(): Promise<{ start: number; ms: number }[]> {
       await page.waitForTimeout(500);
-      const tasks = await page.evaluate(
+      return page.evaluate(
         () => Reflect.get(window, "longTasks") as { start: number; ms: number }[],
       );
+    },
+    async slow(): Promise<Slow[]> {
+      const tasks = await this.tasks();
       return tasks.map(({ start, ms }) => ({
         at: steps.findLast((step) => step.start <= start)?.at ?? "load",
         ms: Math.round(ms),
@@ -75,17 +78,79 @@ async function watchLongTasks(page: Page) {
   };
 }
 
-/** The time from a wheel event to the next frame of the page. */
+/**
+ * The time from a wheel event until the next frame of the page is rendered. The time stamp of
+ * requestAnimationFrame is the start of a frame, before its style, layout and paint, so it does
+ * not show slow rendering. A message that the frame callback posts runs after the rendering.
+ */
 const paintAfterWheel = (page: Page) =>
   page.evaluate(
     () =>
       new Promise<number>((done) => {
-        requestAnimationFrame((frame) => done(frame - (Reflect.get(window, "wheelAt") as number)));
+        requestAnimationFrame(() => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = () => {
+            channel.port1.close();
+            done(performance.now() - (Reflect.get(window, "wheelAt") as number));
+          };
+          channel.port2.postMessage(null);
+        });
       }),
   );
 
+// The measure itself: a page that needs a slow layout after each wheel step. The measure must end
+// after the end of that layout, so slow rendering of the rows cannot hide from it.
+// MUTATION: `done(frame - wheelAt)` with the time stamp of requestAnimationFrame in paintAfterWheel
+// (the earlier measure) -> observed red (measure 27 ms, layout ended at 233 ms)
+test("the paint measure includes the rendering of the frame", async ({ page }) => {
+  const perf = await watchLongTasks(page);
+  const paragraphs = "<p>A line of text that wraps one time or two times.</p>".repeat(60_000);
+  await page.route("/heavy-layout", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><title>Layout</title><div id="box" style="width:900px">${paragraphs}</div>`,
+    }),
+  );
+  await page.goto("/heavy-layout");
+  await page.evaluate(() => {
+    let wide = false;
+    addEventListener(
+      "wheel",
+      () => {
+        wide = !wide;
+        const box = document.getElementById("box");
+        if (box !== null) box.style.width = wide ? "420px" : "880px";
+      },
+      { passive: true },
+    );
+  });
+  await page.mouse.move(400, 400);
+  const steps: { at: number; paint: number }[] = [];
+  for (let step = 0; step < 3; step++) {
+    await page.mouse.wheel(0, 2000);
+    const paint = await paintAfterWheel(page);
+    steps.push({ at: await page.evaluate(() => Reflect.get(window, "wheelAt") as number), paint });
+  }
+  const tasks = await perf.tasks();
+  steps.forEach(({ at, paint }, step) => {
+    // The end of each long task that started after this wheel event and before the next one.
+    // The browser gives the duration of a long task in whole milliseconds, so allow 5 ms.
+    const next = steps[step + 1]?.at ?? Number.POSITIVE_INFINITY;
+    const ends = tasks
+      .filter(({ start }) => start >= at && start < next)
+      .map(({ start, ms }) => start + ms - at);
+    expect(ends.length, "the layout makes a long task").toBeGreaterThan(0);
+    expect(paint, "the measure ends after the layout").toBeGreaterThanOrEqual(
+      Math.max(...ends) - 5,
+    );
+  });
+});
+
 // MUTATION: `Array.from(controller.text()).slice(o, o + n).join("")` for the source of a row in
 // Pieces.tsx -> observed red (long tasks of 1.5 s)
+// MUTATION: an init script that, on each wheel event, sets `content-visibility: visible` on each
+// row and forces six layouts of the page (width of the body, then offsetHeight) -> observed red
+// (the paint assertion: a step of 261 ms). With the earlier measure the same steps read 23-33 ms.
 test("one million characters", async ({ page, fake }) => {
   test.setTimeout(180_000);
   const text = millionChars();
@@ -143,7 +208,10 @@ test("one million characters", async ({ page, fake }) => {
       .toBeLessThan(2);
     await expect(rowOf(page, down ? PIECES + 1 : 1)).toBeInViewport();
   }
-  for (const ms of paints) expect(ms).toBeLessThanOrEqual(LIMIT_MS);
+  expect(
+    paints.map(Math.round).filter((ms) => ms > LIMIT_MS),
+    "wheel steps that paint late",
+  ).toEqual([]);
 
   await perf.step("run");
   await goOf(page).click();
