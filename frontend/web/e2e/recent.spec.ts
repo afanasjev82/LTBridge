@@ -26,6 +26,7 @@ import {
 
 const TITLE = "Entry 1 of the log.";
 const NONE = "No recent translations.";
+const ENTRY_CHANGED = "The translation did not open, because the text changed. Open it again.";
 const WARN = { light: "rgb(148, 98, 0)", dark: "rgb(242, 193, 78)" };
 
 const recentOf = (page: Page) => page.getByRole("region", { name: "Recent, on this computer" });
@@ -235,6 +236,7 @@ test("a typed text that is not translated is kept when an entry opens", async ({
 });
 
 // MUTATION: Entry.open gives no flush to openEntry -> observed red
+// MUTATION: makeRoom says nothing when the text changed -> observed red
 test("a text typed while the old text is kept stays, and the entry does not open", async ({
   page,
   fake,
@@ -270,6 +272,7 @@ test("a text typed while the old text is kept stays, and the entry does not open
   await expect(boxOf(page)).toHaveValue(more);
   await expect(entriesIn(page)).toHaveCount(3);
   await expect(entriesIn(page).first()).toContainText(typed);
+  await expect(page.locator(".toast")).toHaveText(ENTRY_CHANGED);
 });
 
 // MUTATION: only a text without a run is kept -> observed red
@@ -370,6 +373,34 @@ test("clear deletes all", async ({ page, fake }) => {
   await expect(resultOf(page)).toHaveText("TWO TEXTS.");
   expect(await keptBy(page)).toBe(0);
   await reload(page);
+  await expect(recentOf(page)).toContainText(NONE);
+});
+
+// MUTATION: the page does not read the list at visibilitychange -> observed red
+test("the list is read again when the user comes back to the page", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await openPanel(page);
+  await translateShort(page, "One text.");
+  await expect(entriesIn(page)).toHaveCount(1);
+  // Another page of the same browser deletes the history.
+  await page.evaluate(
+    () =>
+      new Promise<void>((done, fail) => {
+        const open = indexedDB.open("ltbridge");
+        open.onerror = () => fail(open.error);
+        open.onsuccess = () => {
+          const tx = open.result.transaction("recent", "readwrite");
+          tx.objectStore("recent").clear();
+          tx.oncomplete = () => {
+            open.result.close();
+            done();
+          };
+        };
+      }),
+  );
+  await expect(entriesIn(page)).toHaveCount(1);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(recentOf(page)).toContainText(NONE);
 });
 

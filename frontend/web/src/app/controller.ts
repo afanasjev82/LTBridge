@@ -153,7 +153,11 @@ const NOT_DELETED = "The recent translations could not be deleted.";
 const TEXT_KEPT = "The text that was on the page is now in Recent.";
 const NOT_OPENED =
   "Nothing was opened: the text on the page is not kept and would be lost. Delete it first.";
+const STOPPED = `${NOT_OPENED} The translation was stopped. Click Continue.`;
+const FILE_CHANGED = "The file did not open, because the text changed. Open it again.";
+const ENTRY_CHANGED = "The translation did not open, because the text changed. Open it again.";
 const NOT_READ = "The browser could not read this file.";
+const NO_TEXT = "This file has no text.";
 const FILE_DROPPED = "The line ends of the file are not kept after an edit.";
 
 /**
@@ -338,6 +342,8 @@ export function createController(deps: Deps): {
    */
   openEntry(id: string, flush?: Flush): Promise<void>;
   clearHistory(): Promise<void>;
+  /** Reads the list again. Another page can have changed it. */
+  refreshHistory(): void;
   setKeep(on: boolean): void;
   setKey(key: string, remember: boolean): void;
   /** Removes the stored key and the key in use. */
@@ -403,10 +409,12 @@ export function createController(deps: Deps): {
    * The entry, or the file with the id null, that waits until the text of now is kept. Each change
    * of the page drops it.
    */
-  let opening: { id: string | null } | null = null;
+  let opening: { id: string | null; changed: boolean } | null = null;
   let booting: Promise<void> | null = null;
   /** The work on the history, one job after the other. */
   let jobs: Promise<void> = Promise.resolve();
+  /** How many times the user cleared the history. An entry that opened before is not saved again. */
+  let clears = 0;
   /** The entries that the browser refused. The page says it one time for each. */
   const refused = new Set<string>();
   /** The last save of each entry, while it runs and after it did not keep the text. */
@@ -469,6 +477,8 @@ export function createController(deps: Deps): {
     void enqueue(async () => {
       const result = await history.save(entry, spared);
       if (result === "saved" && unkept.get(entry.id) === mine) unkept.delete(entry.id);
+      // A later refusal of the same entry is news again.
+      if (result === "saved") refused.delete(entry.id);
       const patch: Partial<AppState> = { history: await history.list() };
       if (result === "slim") Object.assign(patch, toastOf(TOO_LARGE_TO_KEEP));
       if (result === "failed" && history.available && !refused.has(entry.id)) {
@@ -481,15 +491,26 @@ export function createController(deps: Deps): {
 
   const hasRow = ({ history: list, entryId }: AppState) => list.some(({ id }) => id === entryId);
 
-  /** The entry holds the text and all pieces of now. An older row of a run is not enough. */
-  function isSaved(): boolean {
-    const state = store.get();
-    const { run, entryId } = state;
-    return run?.phase !== "running" && hasRow(state) && !unkept.has(entryId ?? "");
+  /** Reads the list from the store, after each save that waits. Another page can have changed it. */
+  async function readRows(): Promise<HistoryEntry[]> {
+    let rows: HistoryEntry[] = [];
+    await enqueue(async () => {
+      rows = await history.list();
+      store.set({ history: rows });
+    });
+    return rows;
   }
 
-  /** True when another text can take the place of this one, and no text is lost. */
-  const isKept = () => isEmpty() || store.get().run?.phase === "done" || isSaved();
+  /**
+   * The store holds the text and all pieces of now. An older row of a run is not enough, and a
+   * finished run is not kept by itself.
+   */
+  async function isSaved(): Promise<boolean> {
+    const rows = await readRows();
+    const { run, entryId } = store.get();
+    if (run?.phase === "running" || entryId === null || unkept.has(entryId)) return false;
+    return rows.some((row) => row.id === entryId && !row.slim);
+  }
 
   /** The text of now as a run that has sent nothing yet. */
   function unsent({ planPieces, source, target, format, parallel }: AppState): RunState {
@@ -516,7 +537,7 @@ export function createController(deps: Deps): {
   /** Stops the run and saves the text with its pieces. False = the browser does not keep them. */
   async function keepText(): Promise<boolean> {
     const state = store.get();
-    // The switch stops only new entries.
+    // The switch stops only new entries. The list was read from the store just before.
     if (!history.available || !(history.keep() || hasRow(state))) return false;
     wish = null;
     if (state.run?.phase === "running") {
@@ -526,27 +547,34 @@ export function createController(deps: Deps): {
       store.set({ entryId });
       save(entryOf(state, state.run ?? unsent(state), entryId));
     }
-    await jobs;
-    return isKept();
+    return isSaved();
   }
 
   /**
    * Keeps the text of now, so that an entry or a file can take its place. Gives what the page says
    * then. Null = nothing opens: the text is not kept, or the user did something else in between.
    * `flush` gives the text that the user typed during the keep. A change of the text ends `opening`,
-   * so that text stays on the page.
+   * so that text stays on the page. After this the list of the state is that of the store.
    */
   async function makeRoom(id: string | null, flush: Flush): Promise<Partial<AppState> | null> {
-    const mine = { id };
+    const mine = { id, changed: false };
     opening = mine;
-    const kept = await keepText();
+    const empty = isEmpty();
+    const saved = await isSaved();
+    const running = store.get().run?.phase === "running";
+    const kept = empty || saved || (opening === mine && (await keepText()));
     flush();
-    if (opening !== mine) return null;
-    if (!kept) {
-      say(NOT_OPENED);
+    if (opening !== mine) {
+      // The user does not see the open: the text changed.
+      if (mine.changed) say(id === null ? FILE_CHANGED : ENTRY_CHANGED);
       return null;
     }
-    return isSaved() ? toastOf(TEXT_KEPT, "short") : {};
+    if (!kept) {
+      // The keep stopped the run, so the user must go on with it.
+      say(running && isHalted(store.get().run) ? STOPPED : NOT_OPENED);
+      return null;
+    }
+    return empty || saved ? {} : toastOf(TEXT_KEPT, "short");
   }
 
   // The plan
@@ -603,6 +631,7 @@ export function createController(deps: Deps): {
   /** Ends the run of now. One with a finished piece goes to the history, see `onRun`. */
   function leave(): void {
     wish = null;
+    if (opening) opening.changed = true;
     opening = null;
     const { run } = store.get();
     if (run?.phase === "running" && run.pieces.some(isFinished)) runner.cancel();
@@ -649,12 +678,12 @@ export function createController(deps: Deps): {
     const next = wellFormed(decoded);
     const { caps } = store.get();
     // The bytes of the file are another number when it is not UTF-8.
-    const refusal = caps && sizeRefusal(utf8Bytes(next), caps);
+    const refusal = next.trim() === "" ? NO_TEXT : caps && sizeRefusal(utf8Bytes(next), caps);
     if (refusal !== null) {
       store.set({ notice: refusal });
       return false;
     }
-    const toast = isKept() ? {} : await makeRoom(null, flush);
+    const toast = await makeRoom(null, flush);
     if (toast === null) return false;
 
     opensPieces = true;
@@ -861,13 +890,14 @@ export function createController(deps: Deps): {
       // In UTF-16 a letter can have two bytes and only one in UTF-8, so the text can be half as large.
       const tooLarge = caps && sizeRefusal(size / 2, caps) && sizeRefusal(size, caps);
       const refusal = kind === null ? typeRefusal(name) : tooLarge;
+      // A file that the page refuses is also newer than one that is read now.
+      const mine = {};
+      lastFile = mine;
       if (kind === null || refusal !== null) {
         store.set({ notice: refusal });
         return false;
       }
 
-      const mine = {};
-      lastFile = mine;
       const bytes = await read().catch(() => null);
       if (lastFile !== mine) return false;
       if (bytes === null) {
@@ -941,22 +971,30 @@ export function createController(deps: Deps): {
     },
 
     newTranslation() {
+      lastFile = null; // A file that is read now is older than this click.
       // The text can be empty already, so this is not only a change of the text.
       change({ file: null, view: "writing", ask: forgetAsked() }, "now", "");
     },
 
     async openEntry(id, flush = () => {}) {
+      lastFile = null; // A file that is read now is older than this click.
+      // A Clear after this click wins over the save of the entry again, see below.
+      const clearsBefore = clears;
       const { history: list, run: runNow, entryId } = store.get();
-      const entry = list.find((each) => each.id === id);
-      if (!entry) return;
+      const listed = list.find((each) => each.id === id);
+      if (!listed) return;
       // The run of now is newer than its own entry, and complete also when the entry is not.
       if (runNow !== null && entryId === id) {
         return store.set({ view: "pieces", ask: forgetAsked(), keyNeeded: false });
       }
-      if (entry.run === null) return say(ONLY_FIGURES);
+      if (listed.run === null) return say(ONLY_FIGURES);
 
-      const toast = isKept() ? {} : await makeRoom(id, flush);
+      const toast = await makeRoom(id, flush);
       if (toast === null) return;
+      // The row of the store, which another page can have changed. When the limit removed it at
+      // this moment, the copy of the list opens, and it is saved again below.
+      const entry = store.get().history.find((each) => each.id === id) ?? listed;
+      if (entry.run === null) return say(ONLY_FIGURES);
       unkept.delete(id); // From now on the page has the state of the row.
 
       const { source, target, format } = entry;
@@ -970,10 +1008,13 @@ export function createController(deps: Deps): {
         entryId: id,
         ...toast,
       };
-      // A clean-up of the history can remove the entry at the same moment. Then it is saved again.
+      // A clean-up of the history can remove the entry at the same moment. Then it is saved again,
+      // but not after the user cleared the history.
       void enqueue(async () => {
         const state = store.get();
-        if (state.entryId === id && !hasRow(state)) {
+        if (state.entryId !== id || clears !== clearsBefore) return;
+        const rows = await history.list();
+        if (!rows.some((row) => row.id === id)) {
           save(entryOf(state, state.run ?? unsent(state), id));
         }
       });
@@ -1013,10 +1054,13 @@ export function createController(deps: Deps): {
 
     clearHistory: () =>
       enqueue(async () => {
+        clears++;
         const cleared = await history.clear();
         const list = await history.list();
         store.set({ history: list, ...(!cleared && toastOf(NOT_DELETED)) });
       }),
+
+    refreshHistory: () => void readRows(),
 
     setKeep(on) {
       history.setKeep(on);

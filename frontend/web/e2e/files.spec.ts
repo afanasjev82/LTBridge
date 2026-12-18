@@ -23,6 +23,7 @@ import {
 } from "./fixtures";
 
 const KEPT = "The text that was on the page is now in Recent.";
+const FILE_CHANGED = "The file did not open, because the text changed. Open it again.";
 const HTML = PIECES.map((piece) => `<p>${piece}</p>`).join("\n\n");
 const CRLF = TEXT.replaceAll(". ", ".\r\n").replaceAll("\n\n", "\r\n\r\n");
 const CYRILLIC = "Мост открыт с восьми часов утра.";
@@ -385,12 +386,14 @@ async function typeDuringKeep(page: Page, saves: Saves, openIt: () => Promise<vo
   await page.waitForTimeout(300);
   await expect(boxOf(page)).toHaveValue(more);
   await expect(cardOf(page)).toHaveCount(0);
-  await expect(toastOf(page)).toHaveCount(0);
+  // The page says why the file did not open.
+  await expect(toastOf(page)).toHaveText(FILE_CHANGED);
   await openPanel(page);
   await expect(panelOf(page)).toContainText(typed);
 }
 
 // MUTATION: page.openFile gives no flush to the controller -> observed red
+// MUTATION: makeRoom says nothing when the text changed -> observed red
 test("a text typed while the old text is kept stays, and the file does not open", async ({
   page,
   fake,

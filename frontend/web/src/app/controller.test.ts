@@ -904,11 +904,12 @@ describe("the recent translations", () => {
     app.setText(SHORT, "typed");
     await app.translate();
     await finish();
+    // The open reads the store after the save, so it waits for the clean-up too.
     const opened = app.openEntry("old-0");
     await pass();
-    expect(get().entryId).toBe("old-0");
     free();
     await opened;
+    expect(get().entryId).toBe("old-0");
     await pass();
     expect(backend.rows.has("old-0")).toBe(true);
     expect(get().history.map((each) => each.id)).toContain("old-0");
@@ -1092,6 +1093,7 @@ describe("the recent translations", () => {
     const KEPT = "The text that was on the page is now in Recent.";
     const NOT_OPENED =
       "Nothing was opened: the text on the page is not kept and would be lost. Delete it first.";
+    const STOPPED = `${NOT_OPENED} The translation was stopped. Click Continue.`;
 
     // MUTATION: openEntry does not keep the text -> observed red
     // MUTATION: a run with the text of a kept entry is a new entry -> observed red
@@ -1191,7 +1193,9 @@ describe("the recent translations", () => {
         app.dismissToast();
         await app.openEntry("id-1");
         expect(app.text()).toBe(LONG);
-        expect(get()).toMatchObject({ run: { input: { text: LONG } }, toast: NOT_OPENED });
+        // The keep stopped the run, so the toast says so.
+        const toast = backend === full ? STOPPED : NOT_OPENED;
+        expect(get()).toMatchObject({ run: { input: { text: LONG } }, toast });
         expect(get().run?.pieces.filter(({ status }) => status === "ok")).toHaveLength(3);
         expect(get().run?.phase).toBe(backend === full ? "stopped" : "running");
 
@@ -1232,7 +1236,7 @@ describe("the recent translations", () => {
           const { app, get, having, finish, fake } = await goingOn(failPut);
           await app.openEntry("id-1");
           expect(app.text()).toBe(LONG);
-          expect(get()).toMatchObject({ run: { phase: "stopped" }, toast: NOT_OPENED });
+          expect(get()).toMatchObject({ run: { phase: "stopped" }, toast: STOPPED });
           expect(having("ok")).toHaveLength(8);
           // The same for a run that is stopped already.
           app.dismissToast();
@@ -1310,8 +1314,9 @@ describe("the recent translations", () => {
         expect(get()).toMatchObject({ entryId: "id-1", toast: null });
       });
 
-      // MUTATION: the toast does not look at the save -> observed red
-      it("a finished translation that is sent again does not say that it was kept", async () => {
+      // A finished run is kept only by a row (S45).
+      // MUTATION: a run that the keep ends in phase done counts as kept -> observed red
+      it("a finished translation that is sent again and not kept stays", async () => {
         const backend = memoryBackend({ failPut: (e) => e.title !== SHORT });
         const { app, fake, get, finish } = await withEntry({ hold: true }, { backend });
         fake.release(1);
@@ -1321,7 +1326,8 @@ describe("the recent translations", () => {
         app.again(0);
         app.dismissToast();
         await app.openEntry("id-1");
-        expect(get()).toMatchObject({ entryId: "id-1", toast: null });
+        expect(get()).toMatchObject({ run: { phase: "done" }, toast: NOT_OPENED });
+        expect(app.text()).toBe("Another text");
       });
     });
 
@@ -1401,12 +1407,14 @@ describe("the recent translations", () => {
       app.setText("One more", "typed");
       await opening;
       expect(app.text()).toBe("One more");
-      expect(get()).toMatchObject({ run: null, toast: null });
+      const toast = "The translation did not open, because the text changed. Open it again.";
+      expect(get()).toMatchObject({ run: null, toast });
 
       await Promise.all([app.openEntry("id-1"), app.openEntry("id-2")]);
       expect(app.text()).toBe("The second text");
       const texts = [...backend.rows.values()].map((each) => each.run?.input.text);
-      expect(texts).toEqual([SHORT, "The second text", "One", "One more"]);
+      // "One" changed to "One more" before its keep began, so only the newer text is kept.
+      expect(texts).toEqual([SHORT, "The second text", "One more"]);
     });
   });
 
@@ -1563,7 +1571,7 @@ describe("the key", () => {
     await first.app.translate();
     await first.finish();
     const { backend } = first;
-    const changes: ((app: App) => void)[] = [
+    const changes: ((app: App) => unknown)[] = [
       (app) => app.setText(`${SHORT}!`, "typed"),
       (app) => app.setTarget("et"),
       (app) => app.newTranslation(),
@@ -1576,7 +1584,8 @@ describe("the key", () => {
       await app.translate();
       await pass();
       expect(get()).toMatchObject({ run: { phase: "need-key" }, keyNeeded: true });
-      change(app);
+      // An entry opens after the page read the store.
+      await change(app);
       expect(get().keyNeeded).toBe(false);
       // So the next 403 is a new question.
       states.length = 0;
@@ -1887,7 +1896,10 @@ describe("files", () => {
       release();
       expect(await opening).toBe(false);
       expect(app.text()).toBe(MORE);
-      expect(get()).toMatchObject({ file: null, toast: null, entryId: null, run: null });
+      // S43: the page says why the click did nothing.
+      const what = way === "entry" ? "The translation" : "The file";
+      const toast = `${what} did not open, because the text changed. Open it again.`;
+      expect(get()).toMatchObject({ file: null, toast, entryId: null, run: null });
       const texts = [...backend.rows.values()].map((each) => each.run?.input.text);
       expect(texts).toContain(FIRST);
     }
@@ -2243,5 +2255,250 @@ describe("the toast", () => {
       toast: "The line ends of the file are not kept after an edit.",
       toastShort: false,
     });
+  });
+});
+
+describe("a text that is not kept is never lost without a word", () => {
+  const CYRILLIC_BYTES = new Uint8Array([0xcc, 0xee, 0xf1, 0xf2]);
+  const NOT_OPENED =
+    "Nothing was opened: the text on the page is not kept and would be lost. Delete it first.";
+  const STOPPED = `${NOT_OPENED} The translation was stopped. Click Continue.`;
+  const KEPT = "The text that was on the page is now in Recent.";
+  const FILE_CHANGED = "The file did not open, because the text changed. Open it again.";
+  const ENTRY_CHANGED = "The translation did not open, because the text changed. Open it again.";
+
+  /** A page with one entry ("id-1", the short text) and the long text translated to its end. */
+  async function finished(how: "no store" | "switch off" | "refused" | "saved") {
+    const backend =
+      how === "no store"
+        ? null
+        : memoryBackend({ failPut: (e) => how === "refused" && e.run?.input.text === LONG });
+    const parts = await ready("normal", undefined, { backend });
+    const { app, finish } = parts;
+    if (backend) {
+      app.setText(SHORT, "typed");
+      await app.translate();
+      await finish();
+      app.newTranslation();
+    }
+    if (how === "switch off") app.setKeep(false);
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await finish();
+    expect(parts.get().run?.phase).toBe("done");
+    app.dismissToast();
+    return { ...parts, rows: backend?.rows ?? new Map() };
+  }
+
+  // MUTATION: a run in phase done counts as kept -> observed red
+  it.each(["no store", "switch off", "refused"] as const)(
+    "a finished translation with %s is not replaced by a file or an entry",
+    async (how) => {
+      const { app, get, rows } = await finished(how);
+      const { run } = get();
+      expect(await openFile(app, "b.txt", utf8("One line."))).toBe(false);
+      expect(app.text()).toBe(LONG);
+      expect(get()).toMatchObject({ toast: NOT_OPENED, file: null });
+      expect(get().run).toBe(run);
+      if (how !== "no store") {
+        app.dismissToast();
+        await app.openEntry("id-1");
+        expect(app.text()).toBe(LONG);
+        expect(get()).toMatchObject({ toast: NOT_OPENED });
+        expect(get().run).toBe(run);
+        expect(get().entryId).not.toBe("id-1");
+        expect(rows.has("id-1")).toBe(true);
+      }
+    },
+  );
+
+  it("a finished translation that is saved is replaced with no word", async () => {
+    const { app, get, rows } = await finished("saved");
+    expect(await openFile(app, "b.txt", utf8("One line."))).toBe(true);
+    expect(get()).toMatchObject({ toast: null, file: { name: "b.txt" }, run: null });
+    expect(rows.size).toBe(2);
+  });
+
+  // MUTATION: `refused` is not cleared after a good save -> observed red
+  it("a second refused save says it again after a save that went well", async () => {
+    let refuse = true;
+    const backend = memoryBackend({ failPut: () => refuse });
+    const { app, get, finish } = await ready("normal", undefined, { backend });
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    expect(get().toast).toBe("This translation could not be kept.");
+    app.dismissToast();
+    refuse = false;
+    app.again(0);
+    await finish();
+    expect(get().toast).toBe(null);
+    refuse = true;
+    app.again(0);
+    await finish();
+    expect(get().toast).toBe("This translation could not be kept.");
+  });
+
+  // MUTATION: keepText does not say that it stopped the run -> observed red
+  it("says that the run was stopped when the keep fails", async () => {
+    const backend = memoryBackend({ failPut: (e) => e.run?.input.text === LONG });
+    const { app, fake, get, pass } = await ready("normal", { hold: true }, { backend });
+    app.setText(LONG, "pasted");
+    await app.translate();
+    fake.release(5);
+    await pass();
+    expect(await openFile(app, "b.txt", utf8("One line."))).toBe(false);
+    expect(get()).toMatchObject({ toast: STOPPED, run: { phase: "stopped" } });
+    expect(app.text()).toBe(LONG);
+  });
+
+  // MUTATION: makeRoom says nothing when the text changed -> observed red
+  // MUTATION: the toast of a refused keep comes before the check of the change -> observed red
+  it.each([
+    ["file", false],
+    ["encoding", false],
+    ["entry", false],
+    ["file", true],
+    ["entry", true],
+  ] as const)(
+    "%s: nothing opens when the text changed, and the toast says so (refused keep: %s)",
+    async (way, refuse) => {
+      const backend = memoryBackend();
+      const { app, get, finish, pass } = await ready("normal", undefined, { backend });
+      app.setText(SHORT, "typed");
+      await app.translate();
+      await finish();
+      app.newTranslation();
+      app.setText("First text of the user.", "typed");
+      if (way === "encoding") expect(await openFile(app, "a.txt", CYRILLIC_BYTES)).toBe(false);
+      const { put } = backend;
+      const held = Promise.withResolvers<void>();
+      backend.put = async (e) => {
+        await held.promise;
+        if (refuse) throw new Error("full");
+        return put(e);
+      };
+      let waiting: string | null = null;
+      const flush = () => {
+        if (waiting !== null) app.setText(waiting, "typed");
+        waiting = null;
+      };
+      const opening =
+        way === "file"
+          ? app.openFile("b.txt", 9, async () => utf8("One line."), flush)
+          : way === "encoding"
+            ? app.chooseEncoding("windows-1251", flush)
+            : app.openEntry("id-1", flush).then(() => false);
+      await pass();
+      waiting = "First text of the user, and more.";
+      held.resolve();
+      expect(await opening).toBe(false);
+      expect(app.text()).toBe("First text of the user, and more.");
+      expect(get().toast).toBe(way === "entry" ? ENTRY_CHANGED : FILE_CHANGED);
+    },
+  );
+
+  // MUTATION: isSaved reads the list of the state -> observed red
+  it("a file does not replace a stopped run when another page cleared the history", async () => {
+    const { app, fake, backend, get, pass } = await ready("normal", { hold: true });
+    app.setText(LONG, "pasted");
+    await app.translate();
+    fake.release(5);
+    await pass();
+    app.cancel();
+    await pass();
+    expect(get().history).toHaveLength(1);
+    backend.rows.clear(); // The other page.
+    expect(await openFile(app, "b.txt", utf8("One line."))).toBe(true);
+    expect(get().toast).toBe(KEPT);
+    expect([...backend.rows.values()]).toMatchObject([{ translated: 5, total: 24 }]);
+  });
+
+  // MUTATION: openEntry takes the row from the list of the state -> observed red
+  it("an entry opens with its row in the store, not with an older copy", async () => {
+    const first = await ready("normal", { hold: true });
+    first.app.setText(LONG, "pasted");
+    await first.app.translate();
+    first.fake.release(5);
+    await first.pass();
+    first.app.cancel();
+    await first.pass();
+    const { backend } = first;
+    const { app, get, pass, having } = await ready("normal", undefined, { backend });
+    expect(get().history).toMatchObject([{ id: "id-1", translated: 5 }]);
+    // Another page goes on with the entry, and its list is newer than this one.
+    const other = await ready("normal", undefined, { backend });
+    await other.app.openEntry("id-1");
+    other.app.resume();
+    await other.finish();
+    expect(backend.rows.get("id-1")).toMatchObject({ translated: 24 });
+    expect(get().history).toMatchObject([{ id: "id-1", translated: 5 }]);
+    await app.openEntry("id-1");
+    expect(having("ok")).toHaveLength(24);
+    // And the list is read again when the user comes back to the page.
+    backend.rows.clear();
+    app.refreshHistory();
+    await pass();
+    expect(get().history).toEqual([]);
+  });
+
+  // MUTATION: openEntry saves its entry again after a Clear -> observed red
+  it("an entry that opens while the history is cleared is not written back", async () => {
+    const { app, backend, get, pass, finish } = await ready();
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    app.newTranslation();
+    app.setText("A draft", "typed");
+    const { put } = backend;
+    const held = Promise.withResolvers<void>();
+    backend.put = async (e) => {
+      await held.promise;
+      return put(e);
+    };
+    const opening = app.openEntry("id-1");
+    await pass();
+    const cleared = app.clearHistory();
+    held.resolve();
+    await Promise.all([opening, cleared]);
+    await pass();
+    expect(backend.rows.size).toBe(0);
+    expect(get().history).toEqual([]);
+  });
+
+  // MUTATION: a refused file does not end the read of an older one -> observed red
+  // MUTATION: openEntry and newTranslation do not end the read of a file -> observed red
+  it("a slow file does not open after a newer refused file or other work", async () => {
+    const works: ((app: App) => unknown)[] = [
+      (app) => openFile(app, "a.docx", utf8("x")),
+      (app) => app.newTranslation(),
+      (app) => app.openEntry("id-1"),
+    ];
+    for (const work of works) {
+      const { app, get, finish } = await ready();
+      app.setText(SHORT, "typed");
+      await app.translate();
+      await finish();
+      const slow = Promise.withResolvers<Uint8Array>();
+      const first = app.openFile("a.txt", 3, () => slow.promise);
+      await work(app);
+      const text = app.text();
+      slow.resolve(utf8("One"));
+      expect(await first).toBe(false);
+      expect(app.text()).toBe(text);
+      expect(get().file).toBe(null);
+    }
+  });
+
+  // MUTATION: an empty file opens -> observed red
+  it("a file with no text changes nothing", async () => {
+    for (const bytes of [new Uint8Array(), utf8(" \r\n\t")]) {
+      const { app, backend, get } = await ready();
+      app.setText(SHORT, "typed");
+      expect(await openFile(app, "a.txt", bytes)).toBe(false);
+      expect(app.text()).toBe(SHORT);
+      expect(get()).toMatchObject({ notice: "This file has no text.", file: null, toast: null });
+      expect(backend.rows.size).toBe(0);
+    }
   });
 });

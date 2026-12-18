@@ -118,11 +118,23 @@ function useAskBeforeLeaving(): void {
   }, [running]);
 }
 
+/** Another page can change the history, so the list is read again when the user comes back. */
+function useReadOnReturn(page: Page): void {
+  useEffect(() => {
+    const read = () => {
+      if (document.visibilityState === "visible") page.controller.refreshHistory();
+    };
+    document.addEventListener("visibilitychange", read);
+    return () => document.removeEventListener("visibilitychange", read);
+  }, [page]);
+}
+
 export function App() {
   const page = usePage();
   const view = useApp((state) => state.view);
   useAskBeforeLeaving();
   useDrop(page);
+  useReadOnReturn(page);
   // On a small screen the panel lies over the text, so it starts closed.
   const [panelOpen, setPanelOpen] = useState(isWide);
   const [pickedAt, setPickedAt] = useState<Place | null>(null);
