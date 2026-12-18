@@ -806,3 +806,98 @@ test("after an error the copy of a stopped run says what is not translated", asy
   // A piece that is not translated is in the result as its source text.
   expect(copied).toContain(PIECES[23]);
 });
+
+/**
+ * The box of the brand drawing, and the box of the capital letters of the word beside it: from
+ * their top to the baseline. The font gives the baseline: the top of the text area plus its ascent.
+ */
+const brandBoxesOf = (page: Page) =>
+  page.locator("h1.brand").evaluate(async (h1) => {
+    await document.fonts.ready;
+    const icon = h1.querySelector("svg")?.getBoundingClientRect();
+    const word = [...h1.childNodes].find((node) => node.nodeType === Node.TEXT_NODE);
+    const context = document.createElement("canvas").getContext("2d");
+    if (!icon || !word || !context) throw new Error("No brand");
+    const range = document.createRange();
+    range.selectNodeContents(word);
+    const area = range.getBoundingClientRect();
+    context.font = getComputedStyle(h1).font;
+    const capitals = (word.textContent ?? "").replace(/[^A-Z]/g, "");
+    const metrics = context.measureText(capitals);
+    const baseline = area.top + metrics.fontBoundingBoxAscent;
+    const top = baseline - metrics.actualBoundingBoxAscent;
+    return {
+      icon: { height: icon.height, middle: icon.top + icon.height / 2 },
+      word: { height: baseline - top, middle: (top + baseline) / 2 },
+    };
+  });
+
+// MUTATION: the brand icon keeps the box of 24 x 24 (no `.brand .ic` rule) -> observed red
+test("the brand drawing and the word have one height and one middle", async ({ page, fake }) => {
+  await fake("normal");
+  await openPage(page);
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    for (const width of [360, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      const { icon, word } = await brandBoxesOf(page);
+      const where = `${colorScheme}, ${width} px`;
+      expect(Math.abs(icon.height - word.height), where).toBeLessThanOrEqual(1);
+      expect(Math.abs(icon.middle - word.middle), where).toBeLessThanOrEqual(1);
+    }
+  }
+});
+
+/** The top and the height of each button in the row of "Open a file". */
+const toolsOf = (page: Page) =>
+  page
+    .locator("div:has(> [data-open-file])")
+    .locator("button")
+    .evaluateAll((all) =>
+      all.map((button) => {
+        const { top, height } = button.getBoundingClientRect();
+        return { name: button.textContent, top, height };
+      }),
+    );
+
+/** One height, and one top in each line. A narrow pane can wrap the row. */
+async function expectOneLine(page: Page, where: string) {
+  const tools = await toolsOf(page);
+  expect(tools.length, where).toBeGreaterThan(1);
+  const height = tools[0]?.height ?? 0;
+  for (const tool of tools) {
+    const line = tools.filter((other) => Math.abs(other.top - tool.top) < height / 2);
+    const top = Math.min(...line.map((other) => other.top));
+    expect(Math.abs(tool.height - height), `${where}: ${tool.name}`).toBeLessThanOrEqual(1);
+    expect(tool.top - top, `${where}: ${tool.name}`).toBeLessThanOrEqual(1);
+  }
+}
+
+// MUTATION: `.tools` without `display: flex` -> observed red
+test("the buttons of the tools row have one top and one height in both views", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expectOneLine(page, `${width} px, the empty writing view`);
+  }
+  await type(page, SIXTY);
+  await expect(buttonOf(page, "Clear text")).toBeEnabled();
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expectOneLine(page, `${width} px, the writing view`);
+  }
+  await run(page);
+  await expect(page.locator("[data-row]")).toHaveCount(24);
+  await expect(buttonOf(page, "Edit text")).toBeVisible();
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expectOneLine(page, `${width} px, the piece view`);
+  }
+  // A wide window has room for the whole row in one line.
+  const tops = (await toolsOf(page)).map(({ top }) => top);
+  expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
+});
