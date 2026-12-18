@@ -485,7 +485,13 @@ LTBridge/
 │   ├── dump_rust_responses.py  # Manual debug: fires error cases at a running Rust server
 │   ├── gen_whatlang_data.py    # Regenerates core/_whatlang_data.py from the crate
 │   ├── sweep_detection_parity.py  # Zero-divergence gate for the detection port
-│   └── run_suite.py            # One-command suite runner (WSL-aware)
+│   ├── run_suite.py            # One-command suite runner (WSL-aware)
+│   ├── release_version.py      # Proposes, sets and checks the release version
+│   ├── changelog.py            # Writes one CHANGELOG.md section for each release
+│   ├── release_files.py        # Checks the wheels and writes SHA256SUMS
+│   ├── smoke_wheels.py         # Installs the wheels in a clean environment and runs them
+│   ├── publish_release.py      # Makes the draft, checks its files, publishes it
+│   └── build_page.py           # Builds the page in a pinned container (pnpm build:release)
 └── docs/                      # Design specs and plans (local-only, gitignored)
 ```
 
@@ -589,6 +595,28 @@ stable `sorted` (exact, because Rust's `sort_unstable` is stable at the slice le
 involved), and lowercasing uses a snapshot of the **Rust** standard library's case
 tables rather than `str.lower()` — rustc 1.96 ships Unicode 16.0 against CPython 3.12's
 15.0, and pinning stops a future CPython Unicode bump from moving detection.
+
+## Releases
+
+- A person starts `/release` (Claude Code command, `.claude/commands/release.md`) on `master`. It runs the tests,
+  proposes a version, asks for a yes, makes the release commit and the tag `vX.Y.Z`, and pushes `master`
+  and then the tag after CI is green for that commit.
+- The tag `vX.Y.Z` starts the workflow `release.yml`. It has three jobs. `verify` runs the tests and
+  the checks. `build` builds the two wheels, checks them, installs them in a clean environment and
+  writes `SHA256SUMS`. `publish` makes a draft release, checks its files and publishes it.
+- `publish` waits for an approval in the GitHub environment `release`. Only the owner approves it.
+- Each release has two wheels (`ltbridge` and `ltbridge-frontend`) and `SHA256SUMS`.
+  Check the files with `sha256sum -c SHA256SUMS`.
+- Both packages have the same version from 0.5.0 on.
+- An install from a git tag works as before, because the built page is in git.
+- The comparison with the Rust program runs on the development machine only. CI runs the unit tests.
+- A tag `rehearsal-vX.Y.Z` runs the same workflow and waits for the same approval, but it stops with a
+  complete draft and never publishes.
+- To change the pinned Node image: change the tag and the digest in `frontend/web/release.Dockerfile` and
+  `node-version` in `.github/workflows/checks.yml`, run `pnpm build:release`, and commit all of it together.
+  The comment in `release.Dockerfile` shows how to read the digest.
+- To update an action: take a version that is at least 7 days old. Read the commit with
+  `gh api repos/<owner>/<action>/commits/<tag> --jq .sha`. Change the SHA and the version comment together.
 
 ## Benchmarks
 
