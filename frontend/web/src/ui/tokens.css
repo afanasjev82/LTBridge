@@ -525,7 +525,15 @@
   }
 
   /* The pieces side by side, with the numbered line of piers between them */
+  /*
+   * A flex row, as the row under the text box: the buttons are flex items with one top and one
+   * height. As inline boxes in a line they were aligned on their baselines, and the baseline of a
+   * button that starts with an icon is the bottom edge of the icon, so "Open a file" was higher.
+   */
   .tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
     padding: 6px calc(clamp(0px, 3vw, 34px) + 22px);
   }
   .rows {
