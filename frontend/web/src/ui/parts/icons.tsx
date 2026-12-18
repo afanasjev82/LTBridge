@@ -12,9 +12,15 @@ const PATHS = {
   swap: "M4 8h15l-4-4M20 16H5l4 4",
 };
 
+/**
+ * The box of the brand is that of its drawing (with the half stroke), not 24 x 24: then the page can
+ * give it the height of the capital letters beside it (.brand in tokens.css).
+ */
+const BOXES: Partial<Record<keyof typeof PATHS, string>> = { brand: "1.1 5.1 21.8 12.8" };
+
 export function Icon({ name }: { name: keyof typeof PATHS }) {
   return (
-    <svg className="ic" viewBox="0 0 24 24" aria-hidden="true">
+    <svg className="ic" viewBox={BOXES[name] ?? "0 0 24 24"} aria-hidden="true">
       <path d={PATHS[name]} />
     </svg>
   );

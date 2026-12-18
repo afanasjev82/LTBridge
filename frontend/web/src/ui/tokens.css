@@ -167,11 +167,22 @@
     gap: 8px;
     padding: 10px var(--gap);
   }
+  /*
+   * The drawing of the brand stands on the baseline of the word and is as high as its capital
+   * letters. An icon has no baseline, so its bottom edge is its baseline. With "center" the box of
+   * 24 x 24 was centred on the line box, which has space for accents and descenders: the drawing
+   * was small and too high.
+   */
   .brand {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     gap: 9px;
     font: 600 21px var(--read);
+  }
+  .brand .ic {
+    width: auto;
+    height: 1cap;
+    aspect-ratio: 21.8 / 12.8;
   }
   .switch {
     display: inline-flex;
