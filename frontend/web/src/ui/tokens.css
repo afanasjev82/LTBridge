@@ -848,8 +848,9 @@
       gap: 6px;
       font-size: 19px;
     }
+    /* 6 px, not 7: the brand drawing is wider now that it is as high as the capital letters. */
     .switch button {
-      padding-inline: 7px;
+      padding-inline: 6px;
     }
     .top .sq {
       width: 36px;
