@@ -380,17 +380,28 @@ The full description is in [docs/bridge-api.md](docs/bridge-api.md).
 
 ## Web page
 
-The page at `/` is a React app. Its source is in `frontend/web/`. Run these commands in
-that folder:
+The page at `/` is a React app. Its source is in `frontend/web/`. It needs Node 24 or later
+and pnpm 12.28.0. Without an installed pnpm, write `npx --yes pnpm@12.28.0 <command>` in
+place of `pnpm <command>`. Run these commands in that folder:
 
+- `pnpm install --frozen-lockfile`: installs the exact versions of the lock file.
 - `pnpm dev`: the page with live reload. API calls go to the server in `LTB_DEV_SERVER`
   (default `http://127.0.0.1:5050`).
 - `pnpm test`: the unit tests.
 - `pnpm lint`: the lint and type checks.
 - `pnpm build`: writes the page to `frontend/src/ltbridge_frontend/static/`.
+- `pnpm e2e`: the browser tests against a fake server, in four looks (desktop and phone, light
+  and dark). Each run first builds the present source into `.e2e-dist/`. The time
+  measurements run last, after the four looks. To run them alone:
+  `pnpm exec playwright test --project desktop-light-perf --no-deps`.
+- `pnpm e2e:real`: the browser tests against a real LTBridge with a stub engine behind it.
+  Set `LTB_REAL_URL` first, or the run stops with an error. `playwright.real.config.ts` tells
+  how to start the two servers.
 
 The built files are committed, so the Python package needs no Node to install or run.
-After a change in `frontend/web/`, run `pnpm build` and commit the result.
+After a change in `frontend/web/`, run `pnpm build` and commit the result. No Python test
+checks that the committed `static/` is the build of the present source: the release task
+compares it with a build in a container.
 
 ## CLI Options
 

@@ -20,6 +20,7 @@ export default defineConfig({
     // e2e/real needs a real server: playwright.real.config.ts runs it.
     ...looks.map(({ name, use }) => ({ name, use, testIgnore: [PERF, "real/**"] })),
     // A measure of time is true only on a machine that does nothing else, so it runs at the end.
+    // To run it alone: playwright test --project desktop-light-perf --no-deps
     {
       name: "desktop-light-perf",
       use: { viewport: desktop, colorScheme: "light" },
@@ -28,7 +29,11 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "pnpm exec vite preview --outDir .e2e-dist --host 127.0.0.1 --port 4173 --strictPort",
+    // The tests run on a build of the present source, never on an older or a missing one.
+    command:
+      "pnpm exec vite build --outDir .e2e-dist && " +
+      "pnpm exec vite preview --outDir .e2e-dist --host 127.0.0.1 --port 4173 --strictPort",
+    timeout: 120_000,
     url: "http://127.0.0.1:4173",
     reuseExistingServer: false,
   },

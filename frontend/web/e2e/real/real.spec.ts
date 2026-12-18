@@ -7,6 +7,7 @@ import {
   buttonOf,
   expect,
   goOf,
+  groupSizeOf,
   longText,
   open,
   paste,
@@ -16,13 +17,8 @@ import {
   translate,
 } from "../fixtures";
 
-const REAL = process.env.LTB_REAL_URL;
+// playwright.real.config.ts refuses to run without LTB_REAL_URL.
 const STUB = process.env.LTB_STUB_URL ?? "http://127.0.0.1:8999";
-
-test.skip(
-  !REAL,
-  "Set LTB_REAL_URL to the address of a running LTBridge with the stub engine behind it.",
-);
 
 const SHORT = "The bridge opens at eight, and the first boat waits already.";
 
@@ -133,6 +129,12 @@ test("info and languages are read", async ({ page }) => {
     // The server permits 8. Over HTTP/1.1 the page sends at most 5.
     "5 pieces",
   ]);
+
+  // Only the list of the server has this name: the fake of the other tests does not.
+  await page.keyboard.press("Escape");
+  await buttonOf(page, "Target language: Russian").click();
+  const list = page.getByRole("dialog");
+  await expect(list.getByRole("option", { name: "Chinese (traditional)" })).toBeVisible();
 });
 
 // MUTATION: the chat answer of the stub in the mode ok is the unit text -> observed red
@@ -170,6 +172,9 @@ test("a long text in pieces", async ({ page }) => {
   expect(pieces).toBeGreaterThan(1);
   await expect(notOk(page)).toHaveCount(0);
   await expect(bannerOf(page)).toHaveCount(0);
+  // Each plate stands for a group of the same size, and the last group can be smaller.
+  const size = await groupSizeOf(page, pieces);
+  await expect(allPlates(page)).toHaveCount(Math.ceil(pieces / size));
 
   // Above 120 pieces a plate stands for more than one piece, so the count is that of the button.
   // The plan of the first long text after an engine failure can have more and smaller pieces

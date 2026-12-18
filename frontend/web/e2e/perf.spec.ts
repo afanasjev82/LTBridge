@@ -1,5 +1,6 @@
 // A text of 1,000,000 characters: no step blocks the page for more than 200 ms. The project
-// desktop-light-perf runs this file alone, after all other tests.
+// desktop-light-perf runs this file alone, after all other tests. To run it without them:
+// pnpm exec playwright test --project desktop-light-perf --no-deps
 import type { Page } from "@playwright/test";
 import {
   boxOf,
