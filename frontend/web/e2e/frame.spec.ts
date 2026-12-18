@@ -15,6 +15,7 @@ import {
   openPanel,
   PIECES,
   panelButtonOf,
+  panelOf,
   paste,
   platesIn,
   QUIET_MS,
@@ -96,7 +97,14 @@ test("a short text", async ({ page, fake }) => {
   await expect(page.getByTestId("figure-chars")).toHaveText("60");
   await expect(page.getByTestId("figure-time")).toHaveText(/\d s$/);
   await expect(page.getByTestId("figure-tokens")).toHaveText("15 in 15 out");
-  await expect(page.getByTestId("figure-speed")).toHaveText(/^[\d,]+ per second$/);
+  // MUTATION: the speed has no unit ("per second") -> observed red
+  const speed = page.getByTestId("figure-speed");
+  await expect(speed).toHaveText(/^[\d,]+ tok\/s$/);
+  await expect(speed).toHaveAccessibleDescription("Output tokens per second, over the whole run");
+  await expect(page.locator('.fig div:has(> [data-testid="figure-speed"])')).toHaveAttribute(
+    "title",
+    "Output tokens per second, over the whole run",
+  );
   await expect(page.getByTestId("copy")).toBeVisible();
   await expect(page.getByTestId("download")).toBeVisible();
   expect(server.log.filter((request) => request.path === "/translate_plan")).toEqual([]);
@@ -902,4 +910,84 @@ test("the buttons of the tools row have one top and one height in both views", a
   // A wide window has room for the whole row in one line.
   const tops = (await toolsOf(page)).map(({ top }) => top);
   expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
+});
+
+/**
+ * The bottom of the frame of an element: its border box, and its outline when the outline is outside
+ * of it. The text box has no border and no shadow: its frame is the outline of the focus.
+ */
+const frameBottomOf = (page: Page, selector: string) =>
+  page.locator(selector).evaluate((element) => {
+    const style = getComputedStyle(element);
+    const outside =
+      style.outlineStyle === "none"
+        ? 0
+        : Number.parseFloat(style.outlineWidth) + Number.parseFloat(style.outlineOffset);
+    return {
+      bottom: element.getBoundingClientRect().bottom + Math.max(0, outside),
+      shadow: style.boxShadow,
+    };
+  });
+
+/** The top of each button in the row of "Open a file". */
+const toolTopsOf = (page: Page) =>
+  page
+    .locator("div:has(> [data-open-file])")
+    .locator("button")
+    .evaluateAll((all) => all.map((button) => button.getBoundingClientRect().top));
+
+/** Between a frame and the buttons under it there is a gap that the eye sees. */
+const MIN_GAP_PX = 4;
+
+// MUTATION: the source pane has no gap between the text box and its buttons -> observed red
+test("the frame of the text box ends above the buttons under it", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  // At 360 px an open panel lies over the text box, and the text box cannot have the focus.
+  if ((await panelOf(page).count()) > 0) await panelButtonOf(page).click();
+  await expect(panelOf(page)).toHaveCount(0);
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    for (const width of [360, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const text of ["", "x ".repeat(3000)]) {
+        // A paste of a long text would open the piece view.
+        await boxOf(page).evaluate((box: HTMLTextAreaElement, value) => {
+          box.value = value;
+          box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+          box.focus();
+        }, text);
+        await expect(boxOf(page)).toBeFocused();
+        const where = `${colorScheme}, ${width} px, ${text === "" ? "empty" : "long text"}`;
+        const frame = await frameBottomOf(page, "textarea");
+        expect(frame.shadow, where).toBe("none");
+        for (const top of await toolTopsOf(page)) {
+          expect(top - frame.bottom, where).toBeGreaterThanOrEqual(MIN_GAP_PX);
+        }
+      }
+    }
+  }
+
+  // The piece view: the row of buttons is above the rows, so the frame of the first row (the
+  // outline of its focused pier) starts under the buttons.
+  await paste(page, longText(24));
+  await expect(page.locator("[data-row]")).toHaveCount(24);
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.locator('[data-pier="0"]').focus();
+    const first = await page.locator('[data-row="0"]').evaluate((row) => {
+      const pier = row.querySelector(".pier") as Element;
+      const style = getComputedStyle(pier);
+      const outside =
+        Number.parseFloat(style.outlineWidth) + Number.parseFloat(style.outlineOffset);
+      return Math.min(row.getBoundingClientRect().top, pier.getBoundingClientRect().top - outside);
+    });
+    const bottoms = await page
+      .locator("div:has(> [data-open-file])")
+      .locator("button")
+      .evaluateAll((all) => all.map((button) => button.getBoundingClientRect().bottom));
+    for (const bottom of bottoms) {
+      expect(first - bottom, `piece view, ${width} px`).toBeGreaterThanOrEqual(MIN_GAP_PX);
+    }
+  }
 });

@@ -99,9 +99,8 @@ test("a click selects the piece in all three places", async ({ page, fake }) => 
 
   // On a phone the panel lies over the rows.
   if (isPhone(page)) await panelButtonOf(page).click();
-  await rowOf(page, 21)
-    .locator(".src")
-    .click({ position: { x: 20, y: 20 } });
+  // A click on the source text edits it, so the answer selects the piece.
+  await answerOf(page, 21).click({ position: { x: 20, y: 20 } });
   if (isPhone(page)) await panelButtonOf(page).click();
   await expectSelected(page, 21);
   await expect(windowOf(page)).toHaveCount(0);
@@ -385,9 +384,7 @@ test("with the panel closed the card opens at the clicked part", async ({ page, 
   await expect(windowOf(page)).toHaveCount(0);
 
   await pierOf(page, 10).scrollIntoViewIfNeeded();
-  await rowOf(page, 10)
-    .locator(".src")
-    .click({ position: { x: 20, y: 20 } });
+  await answerOf(page, 10).click({ position: { x: 20, y: 20 } });
   await expect(windowOf(page)).toContainText("Piece 10 of 24");
   await expect(windowOf(page)).toBeInViewport({ ratio: 1 });
   const before = server.log.length;
@@ -429,7 +426,9 @@ test("the card opens at the pointer, also in a row that is higher than the windo
   await run(page, longText(120).replaceAll("\n\n", " "));
   await expect(goOf(page)).toHaveText("New translation");
   await closePanel(page);
-  const row = await rowOf(page, 1).locator(".src").boundingBox();
+  // On a phone the answer is under the source text, which is higher than the window.
+  await answerOf(page, 1).evaluate((answer) => answer.scrollIntoView());
+  const row = await answerOf(page, 1).boundingBox();
   if (!row) throw new Error("no row");
   const y = row.y + 60;
   await page.mouse.click(row.x + 30, y);
@@ -619,9 +618,7 @@ test("after a new try in the window the focus is on the pier of the piece", asyn
   await run(page);
   await expect(goOf(page)).toHaveText("New translation");
   await closePanel(page);
-  await rowOf(page, 10)
-    .locator(".src")
-    .click({ position: { x: 20, y: 20 } });
+  await answerOf(page, 10).click({ position: { x: 20, y: 20 } });
   await windowOf(page).getByRole("button", { name: "Translate again" }).click();
   await expect(windowOf(page)).toHaveCount(0);
   await expect(pierOf(page, 10)).toBeFocused();

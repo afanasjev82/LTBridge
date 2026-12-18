@@ -1,7 +1,27 @@
 // "Copy text", "Clear text" and "Undo clear" for the source text, in the writing view and in the
-// piece view.
+// piece view. A click on the source text of a piece opens the text box at that place.
 import type { Page } from "@playwright/test";
-import { boxOf, buttonOf, expect, open, paste, run, TEXT, test, type } from "./fixtures";
+import { DOUBLE_CLICK_MS } from "../src/ui/timing";
+import {
+  answerOf,
+  boxOf,
+  buttonOf,
+  expect,
+  goOf,
+  isPhone,
+  open,
+  PIECES,
+  paste,
+  plateOf,
+  QUIET_MS,
+  resultOf,
+  rowOf,
+  run,
+  TEXT,
+  test,
+  translate,
+  type,
+} from "./fixtures";
 
 const CRLF = TEXT.replaceAll(". ", ".\r\n").replaceAll("\n\n", "\r\n\r\n");
 const SMALL_CRLF = "One line.\r\nTwo lines.";
@@ -100,18 +120,19 @@ test("a copy that the browser refuses is not silent", async ({ page, fake }) => 
   await expect(saidOf(page)).toHaveText("The browser did not permit the copy.");
 });
 
-// MUTATION: the buttons are enabled with no text -> observed red
-test("with no text, Copy text and Clear text are disabled", async ({ page, fake }) => {
+// MUTATION: the buttons are shown with no text -> observed red
+test("with no text, Copy text and Clear text are not shown", async ({ page, fake }) => {
   await fake("normal");
   await open(page);
-  await expect(copyOf(page)).toBeDisabled();
-  await expect(clearOf(page)).toBeDisabled();
+  await expect(buttonOf(page, "Open a file")).toBeVisible();
+  await expect(copyOf(page)).toHaveCount(0);
+  await expect(clearOf(page)).toHaveCount(0);
   await type(page, SHORT);
   await expect(copyOf(page)).toBeEnabled();
   await expect(clearOf(page)).toBeEnabled();
   await boxOf(page).fill("");
-  await expect(copyOf(page)).toBeDisabled();
-  await expect(clearOf(page)).toBeDisabled();
+  await expect(copyOf(page)).toHaveCount(0);
+  await expect(clearOf(page)).toHaveCount(0);
 });
 
 // MUTATION: undoClear puts back only the text -> observed red
@@ -132,7 +153,7 @@ test("Clear text empties the text and closes the file, Undo clear puts back both
   await expect(cardOf(page)).toHaveCount(0);
   await expect(buttonOf(page, "Try a short text")).toBeVisible();
   await expect(undoOf(page)).toBeFocused();
-  await expect(copyOf(page)).toBeDisabled();
+  await expect(copyOf(page)).toHaveCount(0);
 
   await page.keyboard.press("Enter");
   await expect(boxOf(page)).toHaveValue(SMALL_CRLF.replace("\r\n", "\n"));
@@ -145,7 +166,10 @@ test("Clear text empties the text and closes the file, Undo clear puts back both
 
 // MUTATION: no TextTools in the tools row of the piece view -> observed red
 // MUTATION: the focus stays on the body after a clear -> observed red
-test("Clear text in the piece view goes to the empty writing view", async ({ page, fake }) => {
+test("Clear text in the piece view goes to the empty writing view, and back", async ({
+  page,
+  fake,
+}) => {
   await fake("normal");
   await open(page);
   await paste(page, TEXT);
@@ -158,6 +182,10 @@ test("Clear text in the piece view goes to the empty writing view", async ({ pag
   await expect(buttonOf(page, "Try a long text")).toBeVisible();
   await expect(buttonOf(page, "Open a file")).toBeVisible();
   await undoOf(page).click();
+  // The page looks as before the clear: the plan opens the pieces again.
+  await expect(page.locator("[data-row]")).toHaveCount(24);
+  await expect(buttonOf(page, "Edit text")).toBeFocused();
+  await buttonOf(page, "Edit text").click();
   await expect(boxOf(page)).toHaveValue(TEXT);
 });
 
@@ -173,7 +201,7 @@ test("Undo clear goes after 30 s, and when the user types", async ({ page, fake 
   await expect(undoOf(page)).toBeVisible();
   await page.clock.fastForward(2000);
   await expect(undoOf(page)).toHaveCount(0);
-  await expect(clearOf(page)).toBeDisabled();
+  await expect(clearOf(page)).toHaveCount(0);
 
   await type(page, SHORT);
   await clearOf(page).click();
@@ -198,4 +226,319 @@ test("Clear text is disabled while a run is active", async ({ page, fake }) => {
   await expect(copyOf(page)).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(clearOf(page)).toBeEnabled();
+});
+
+/** The status line of the source tools, for a screen reader. */
+const toolsSaidOf = (page: Page) => page.locator("p.sr-only[role=status]", { hasText: /\S/ });
+
+// MUTATION: the end of the time does not move the focus -> observed red
+// MUTATION: the end of the time says nothing -> observed red
+test("when the time ends on Undo clear, the focus goes to the text box", async ({ page, fake }) => {
+  await fake("normal");
+  await page.clock.install();
+  await open(page);
+  await type(page, SHORT);
+  await clearOf(page).click();
+  await expect(undoOf(page)).toBeFocused();
+  await page.clock.fastForward(UNDO_MS + 1000);
+  await expect(undoOf(page)).toHaveCount(0);
+  await expect(boxOf(page)).toBeFocused();
+  await expect(toolsSaidOf(page)).toHaveText("Undo is no longer possible");
+
+  // The focus was not on the button: it stays where it is.
+  await type(page, SHORT);
+  await clearOf(page).click();
+  await buttonOf(page, "Open a file").focus();
+  await page.clock.fastForward(UNDO_MS + 1000);
+  await expect(undoOf(page)).toHaveCount(0);
+  await expect(buttonOf(page, "Open a file")).toBeFocused();
+});
+
+// MUTATION: a change of a language with the same text does not end the offer -> observed red
+test("a change of a language after a clear ends Undo clear, and the choice stays", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  await type(page, SHORT);
+  await clearOf(page).click();
+  await buttonOf(page, "Target language: Russian").click();
+  await page.getByRole("combobox", { name: "Search languages" }).fill("Estonian");
+  await page.getByRole("listbox").getByRole("option").first().click();
+  await expect(buttonOf(page, "Target language: Estonian")).toBeVisible();
+  await expect(undoOf(page)).toHaveCount(0);
+  await expect(boxOf(page)).toHaveValue("");
+  await buttonOf(page, "HTML").click();
+  await expect(buttonOf(page, "Target language: Estonian")).toBeVisible();
+});
+
+// MUTATION: undoClear does not put back the result (no putBack) -> observed red
+test("Undo clear puts back the translation that the clear dropped", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await translate(page, SHORT);
+  await expect(resultOf(page)).toHaveText(SHORT.toUpperCase());
+  const tokens = await page.getByTestId("figure-tokens").textContent();
+  await clearOf(page).click();
+  await expect(resultOf(page)).toHaveCount(0);
+  await undoOf(page).click();
+  await expect(resultOf(page)).toHaveText(SHORT.toUpperCase());
+  await expect(page.getByTestId("figure-tokens")).toHaveText(tokens ?? "");
+  await expect(boxOf(page)).toHaveValue(SHORT);
+  await expect(boxOf(page)).toBeFocused();
+
+  // A long text: the rows and their answers come back.
+  await boxOf(page).fill("");
+  await run(page);
+  await expect(goOf(page)).toHaveText("New translation");
+  await clearOf(page).click();
+  await expect(page.locator("[data-row]")).toHaveCount(0);
+  await undoOf(page).click();
+  await expect(page.locator("[data-row]")).toHaveCount(24);
+  await expect(answerOf(page, 5)).toHaveText(PIECES[4]?.toUpperCase() ?? "");
+  await expect(answerOf(page, 24)).toHaveText(PIECES[23]?.toUpperCase() ?? "");
+  await expect(goOf(page)).toHaveText("New translation");
+});
+
+// Click to edit
+
+const sourceOf = (page: Page, number: number) => rowOf(page, number).locator(".src");
+const rowsOf = (page: Page) => page.locator("[data-row]");
+/** A text box has only "\n" as a line end. */
+const inBox = (text: string) => text.replace(/\r\n?/g, "\n");
+const WORD = "keeper";
+
+/** The sent pieces of the next plan, with their places in the text (in UTF-16 units). */
+function nextPlan(page: Page) {
+  const answer = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/translate_plan",
+  );
+  return async () => {
+    type Pieces = { pieces: { o: number; n: number; t: boolean }[] };
+    const { pieces } = (await (await answer).json()) as Pieces;
+    return pieces.filter((piece) => piece.t);
+  };
+}
+
+/** The first `text` in the source text of a piece: its place there and its box on the screen. */
+async function find(page: Page, number: number, text: string) {
+  await sourceOf(page, number).scrollIntoViewIfNeeded();
+  return sourceOf(page, number).evaluate((source, text) => {
+    const node = source.firstChild as Text;
+    const at = node.data.indexOf(text);
+    const range = document.createRange();
+    range.setStart(node, at);
+    range.setEnd(node, at + text.length);
+    const { left, right, top, bottom } = range.getBoundingClientRect();
+    return { at, left, right, x: (left + right) / 2, y: (top + bottom) / 2 };
+  }, text);
+}
+
+/** The caret of the text box, and if its line is in the view of the box. */
+const caretOf = (page: Page) =>
+  boxOf(page).evaluate((box: HTMLTextAreaElement) => {
+    // A copy of the box up to the caret, with a mark at the caret.
+    const style = getComputedStyle(box);
+    const copy = document.createElement("div");
+    for (const name of ["font", "letterSpacing", "wordSpacing", "tabSize"] as const) {
+      copy.style[name] = style[name];
+    }
+    for (const name of ["paddingTop", "paddingLeft", "paddingRight"] as const) {
+      copy.style[name] = style[name];
+    }
+    Object.assign(copy.style, {
+      position: "absolute",
+      visibility: "hidden",
+      boxSizing: "border-box",
+      width: `${box.clientWidth}px`,
+      whiteSpace: "pre-wrap",
+      overflowWrap: "break-word",
+    });
+    copy.textContent = box.value.slice(0, box.selectionStart);
+    const mark = document.createElement("span");
+    mark.textContent = "|";
+    copy.append(mark);
+    document.body.append(copy);
+    const { offsetTop: top, offsetHeight: height } = mark;
+    copy.remove();
+    const { scrollTop, clientHeight } = box;
+    return {
+      start: box.selectionStart,
+      end: box.selectionEnd,
+      scrollTop,
+      inView: top >= scrollTop && top + height <= scrollTop + clientHeight,
+    };
+  });
+
+/** Shows the pieces again with a click on a plate. On a phone the card window then closes. */
+async function showPieces(page: Page, number: number) {
+  await plateOf(page, number).click();
+  await expect(rowsOf(page)).toHaveCount(24);
+  if (!isPhone(page)) return;
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+}
+
+/** The time between the clicks of a double click of a person. */
+const PERSON_MS = 150;
+
+/** Waits until a click that waits for a second click would have opened the text box. */
+const pastDoubleClick = (page: Page) => page.waitForTimeout(DOUBLE_CLICK_MS + QUIET_MS);
+
+// MUTATION: a click on the source text selects the piece (the old click) -> observed red
+// MUTATION: the caret goes to the start of the piece (no placeIn) -> observed red
+// MUTATION: the focus comes before the caret, so the text box does not scroll to it -> observed red
+test("a click in a word of a piece opens the text box with the caret in that word", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  const plan = nextPlan(page);
+  await paste(page, TEXT);
+  await expect(rowsOf(page)).toHaveCount(24);
+  await expect(sourceOf(page, 3)).toHaveAttribute("title", "Click to edit");
+  await expect(sourceOf(page, 3)).toHaveCSS("cursor", "text");
+  const third = (await plan())[2];
+  if (!third) throw new Error("no piece 3");
+  const word = await find(page, 3, WORD);
+  const at = third.o + word.at;
+  expect(TEXT.slice(at, at + WORD.length)).toBe(WORD);
+
+  await page.mouse.click(word.x, word.y);
+  await expect(boxOf(page)).toBeFocused();
+  await expect(boxOf(page)).toHaveValue(TEXT);
+  const caret = await caretOf(page);
+  expect(caret.end).toBe(caret.start);
+  // The browser can put the caret at either side of the letter that the click hit.
+  expect(caret.start).toBeGreaterThanOrEqual(at);
+  expect(caret.start).toBeLessThanOrEqual(at + WORD.length);
+  expect(caret.inView).toBe(true);
+  await expect(boxOf(page)).toBeInViewport();
+  // A click on the source text selects no piece.
+  await expect(page.locator('[data-seg][aria-current="true"]')).toHaveCount(0);
+
+  // Piece 20 is far below the first lines of the box: the box scrolls to the caret.
+  await showPieces(page, 20);
+  const far = await find(page, 20, WORD);
+  await page.mouse.click(far.x, far.y);
+  await expect(boxOf(page)).toBeFocused();
+  const scrolled = await caretOf(page);
+  expect(scrolled.start).toBeGreaterThan(TEXT.indexOf("Entry 20 "));
+  expect(scrolled.scrollTop).toBeGreaterThan(0);
+  expect(scrolled.inView).toBe(true);
+});
+
+// MUTATION: the caret is the place in the text of the controller (no boxPlace) -> observed red
+test("in a file with CRLF line ends the caret is at the clicked character", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  const plan = nextPlan(page);
+  await choose(page, "log.txt", CRLF);
+  await expect(rowsOf(page)).toHaveCount(24);
+  const third = (await plan())[2];
+  if (!third) throw new Error("no piece 3");
+  const word = await find(page, 3, WORD);
+  // The place of the word in the text box: each CRLF before it is one unit shorter there.
+  const at = inBox(CRLF.slice(0, third.o + word.at)).length;
+  expect(at).toBeLessThan(third.o + word.at);
+
+  await page.mouse.click(word.x, word.y);
+  await expect(boxOf(page)).toBeFocused();
+  await expect(boxOf(page)).toHaveValue(inBox(CRLF));
+  const caret = await caretOf(page);
+  expect(inBox(CRLF).slice(at, at + WORD.length)).toBe(WORD);
+  expect(caret.start).toBeGreaterThanOrEqual(at);
+  expect(caret.start).toBeLessThanOrEqual(at + WORD.length);
+  expect(caret.inView).toBe(true);
+});
+
+// MUTATION: the text box opens at the first click, with no wait for a second one -> observed red
+// MUTATION: a click after a drag opens the text box (no look at the selection) -> observed red
+test("a selection in a source text keeps the piece view", async ({ page, fake }) => {
+  test.skip(isPhone(page), "There is no mouse.");
+  await fake("normal");
+  await open(page);
+  await paste(page, TEXT);
+  await expect(rowsOf(page)).toHaveCount(24);
+
+  const phrase = "keeper walks along";
+  const part = await find(page, 3, phrase);
+  await page.mouse.move(part.left + 1, part.y);
+  await page.mouse.down();
+  await page.mouse.move(part.right - 1, part.y, { steps: 5 });
+  await page.mouse.up();
+  await pastDoubleClick(page);
+  await expect(rowsOf(page)).toHaveCount(24);
+  await expect(boxOf(page)).toHaveCount(0);
+  expect(await page.evaluate(() => String(getSelection()))).toBe(phrase);
+
+  // A double click selects a word, and a triple click the text of the piece. A person clicks
+  // again some time after the first click.
+  const word = await find(page, 3, "drain");
+  const clicks = async (count: number) => {
+    for (let click = 1; click <= count; click++) {
+      if (click > 1) await page.waitForTimeout(PERSON_MS);
+      await page.mouse.click(word.x, word.y, { clickCount: click });
+    }
+    await pastDoubleClick(page);
+  };
+  await clicks(2);
+  await expect(rowsOf(page)).toHaveCount(24);
+  expect((await page.evaluate(() => String(getSelection()))).trim()).toBe("drain");
+  await clicks(3);
+  await expect(rowsOf(page)).toHaveCount(24);
+  expect(await page.evaluate(() => String(getSelection()))).toContain("A dry drain");
+  await expect(boxOf(page)).toHaveCount(0);
+});
+
+// MUTATION: a click on the answer opens the text box too (".pc" in the place of ".src") -> observed red
+test("a click on the answer or on the pier still selects the piece", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  await run(page);
+  await expect(goOf(page)).toHaveText("New translation");
+  await answerOf(page, 5).click({ position: { x: 20, y: 20 } });
+  await expect(rowOf(page, 5)).toHaveAttribute("aria-current", "true");
+  // On a phone the card of the piece opens in a window.
+  await page.keyboard.press("Escape");
+  await rowOf(page, 7).locator(".pier").click();
+  await expect(rowOf(page, 7)).toHaveAttribute("aria-current", "true");
+  await page.keyboard.press("Escape");
+  await pastDoubleClick(page);
+  await expect(rowsOf(page)).toHaveCount(24);
+  await expect(boxOf(page)).toHaveCount(0);
+});
+
+// MUTATION: a click on the source text does nothing while a run is active -> observed red
+test("during a run a click on the source text does what Edit text does", async ({ page, fake }) => {
+  await fake("normal", { hold: true });
+  await open(page);
+  await run(page);
+  await expect(rowsOf(page)).toHaveCount(24);
+  await expect(goOf(page)).toHaveText("Cancel");
+  const state = async () => ({
+    rows: await rowsOf(page).count(),
+    value: await boxOf(page).inputValue(),
+    focused: await boxOf(page).evaluate((box) => box === document.activeElement),
+    go: await goOf(page).textContent(),
+  });
+
+  const word = await find(page, 3, WORD);
+  await page.mouse.click(word.x, word.y);
+  await expect(boxOf(page)).toBeFocused();
+  const byClick = await state();
+  const caret = await caretOf(page);
+  expect(caret.start).toBeGreaterThan(0);
+
+  // Back to the pieces, and the button.
+  await showPieces(page, 3);
+  await buttonOf(page, "Edit text").click();
+  await expect(boxOf(page)).toBeFocused();
+  expect(await state()).toEqual(byClick);
+  expect(byClick).toEqual({ rows: 0, value: TEXT, focused: true, go: "Cancel" });
 });
