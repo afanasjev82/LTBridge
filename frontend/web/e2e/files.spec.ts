@@ -29,6 +29,8 @@ const FILE_CHANGED = "The file did not open, because the text changed. Open it a
 const HTML = PIECES.map((piece) => `<p>${piece}</p>`).join("\n\n");
 const CRLF = TEXT.replaceAll(". ", ".\r\n").replaceAll("\n\n", "\r\n\r\n");
 const CYRILLIC = "Мост открыт с восьми часов утра.";
+/** Shorter than the 2 s after which the page ends a drag that sends no events, 10 times the 100 ms of a leave. */
+const SOON_MS = 1000;
 
 const cardOf = (page: Page) => page.getByTestId("file");
 const lineOf = (page: Page) => page.getByTestId("topline");
@@ -81,16 +83,47 @@ async function drop(
   expect(taken).toEqual([true, true]);
 }
 
-/** Sends one drag event with a file to a part of the page. */
-async function drag(page: Page, type: "dragenter" | "dragover" | "dragleave", on = "header") {
+/**
+ * Sends one drag event with a file to a part of the page. `to` is the part that the drag goes
+ * to: a browser gives it to a dragleave inside the page, and gives none when the drag leaves the
+ * window. `on` can also be the name of a part that the page kept in `window` (see `keep`).
+ */
+async function drag(
+  page: Page,
+  type: "dragenter" | "dragover" | "dragleave",
+  on = "header",
+  to?: string,
+) {
   await page.evaluate(
-    ({ type, on }) => {
+    ({ type, on, to }) => {
+      const kept = window as unknown as Record<string, Element | undefined>;
+      const find = (part: string) => kept[part] ?? document.querySelector(part);
       const dataTransfer = new DataTransfer();
       dataTransfer.items.add(new File(["A file."], "log.txt"));
-      const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer });
-      document.querySelector(on)?.dispatchEvent(event);
+      const relatedTarget = to === undefined ? null : find(to);
+      const event = new DragEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer,
+        relatedTarget,
+      });
+      const target = find(on);
+      if (!target) throw new Error(`No part ${on}`);
+      target.dispatchEvent(event);
     },
-    { type, on },
+    { type, on, to },
+  );
+}
+
+/** Keeps a part of the page in `window`, so that a test can use it after React removed it. */
+async function keep(page: Page, part: string, name: string) {
+  await page.evaluate(
+    ({ part, name }) => {
+      const found = document.querySelector(part);
+      if (!found) throw new Error(`No part ${part}`);
+      (window as unknown as Record<string, Element>)[name] = found;
+    },
+    { part, name },
   );
 }
 
@@ -538,7 +571,7 @@ test("Open a file is there with a text and in the piece view", async ({ page, fa
   await expect(toastOf(page)).toHaveText(KEPT);
 });
 
-// MUTATION: dragleave, dragend and drop do not lower the count of the drag -> observed red
+// MUTATION: a leave to no part does not end the sign (relatedTarget === undefined) -> observed red
 test("a file over the page shows where it goes", async ({ page, fake }) => {
   await fake("normal");
   await open(page);
@@ -547,17 +580,72 @@ test("a file over the page shows where it goes", async ({ page, fake }) => {
   await drag(page, "dragenter");
   await drag(page, "dragover");
   await expect(sign).toBeVisible();
-  // From the header to the text box: one enter, then one leave.
+  // From the header to the text box: one enter, then one leave to the text box.
   await drag(page, "dragenter", "textarea");
-  await drag(page, "dragleave");
+  await drag(page, "dragleave", "header", "textarea");
+  await drag(page, "dragover", "textarea");
   await expect(sign).toBeVisible();
+  // Out of the window: a leave to no part. The sign goes at once, not after the time of no events.
   await drag(page, "dragleave", "textarea");
-  await expect(sign).toHaveCount(0);
+  await expect(sign).toHaveCount(0, { timeout: SOON_MS });
   await drag(page, "dragenter");
   await expect(sign).toBeVisible();
   await drop(page, "log.txt", "The text of the file.");
   await expect(sign).toHaveCount(0);
   await expect(boxOf(page)).toHaveValue("The text of the file.");
+});
+
+// MUTATION: the old count of enters and leaves (a leave to a removed part is not counted) -> observed red
+test("the sign goes when the drag leaves, also when the part under it was removed", async ({
+  page,
+  fake,
+}) => {
+  const server = await fake("normal", { hold: true });
+  await open(page);
+  await paste(page, TEXT);
+  await goOf(page).click();
+  await expect(platesIn(page, "run")).not.toHaveCount(0);
+  const sign = page.getByText("Drop the file to open it");
+  // The drag comes in over the header, then goes to the waiting lines of the first row.
+  await keep(page, '[data-row="0"] i.sk', "waiting");
+  await drag(page, "dragenter");
+  await drag(page, "dragenter", "waiting");
+  await drag(page, "dragleave", "header", "waiting");
+  await expect(sign).toBeVisible();
+  // The answers come, and React removes the waiting lines that are under the drag.
+  server.release();
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  await expect(page.locator('[data-row="0"] i.sk')).toHaveCount(0);
+  // The browser sends the leave of the removed lines to them: it does not get to the window.
+  await drag(page, "dragenter", '[data-out="0"]');
+  await drag(page, "dragleave", "waiting", '[data-out="0"]');
+  await drag(page, "dragover", '[data-out="0"]');
+  await expect(sign).toBeVisible();
+  // Out of the window.
+  await drag(page, "dragleave", '[data-out="0"]');
+  await expect(sign).toHaveCount(0, { timeout: SOON_MS });
+});
+
+// MUTATION: no timer for a drag that sends no more events -> observed red
+test("the sign goes when no event of the drag comes to the page", async ({ page, fake }) => {
+  await fake("normal");
+  await open(page);
+  const sign = page.getByText("Drop the file to open it");
+  // A part of the page that is not React's, so that the test can remove it.
+  await page.evaluate(() => {
+    const part = document.createElement("div");
+    part.id = "part";
+    document.body.append(part);
+  });
+  await keep(page, "#part", "part");
+  await drag(page, "dragenter", "part");
+  await drag(page, "dragover", "part");
+  await expect(sign).toBeVisible();
+  // The part under the drag goes, and the drag leaves the window: its leave goes to the removed
+  // part, and no event comes to the page after it.
+  await page.evaluate(() => document.querySelector("#part")?.remove());
+  await drag(page, "dragleave", "part");
+  await expect(sign).toHaveCount(0);
 });
 
 // MUTATION: no word when more than one file was dropped -> observed red

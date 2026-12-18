@@ -105,30 +105,52 @@ const hasFile = (event: DragEvent) => event.dataTransfer?.types.includes("Files"
 const ONLY_FIRST = "Only the first file was opened.";
 
 /**
+ * The browser sends a dragover at least each 550 ms while a drag is over the page (HTML: each
+ * 350 ms, plus or minus 200 ms). With no event for this time, the drag is not over the page.
+ */
+const DRAG_GONE_MS = 2000;
+/** A leave to no part is followed at once by the dragover of the next part, if one is there. */
+const DRAG_LEFT_MS = 100;
+
+/**
  * A file can drop anywhere on the page. The browser would open it in the place of the page. True
- * while a file is over the page: each element that the drag enters gives one enter and one leave.
+ * while a file is over the page. This counts no enters and leaves: a leave from a part that React
+ * removed does not get to the window. A leave to no part, a drop, the end of the drag, or no event
+ * for some time ends it.
  */
 function useDrop(page: Page): boolean {
-  const [inside, setInside] = useState(0);
+  const [inside, setInside] = useState(false);
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outIn = (ms: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => setInside(false), ms);
+    };
+    const out = () => {
+      clearTimeout(timer);
+      setInside(false);
+    };
     const enter = (event: DragEvent) => {
-      if (hasFile(event)) setInside((n) => n + 1);
+      if (!hasFile(event)) return;
+      setInside(true);
+      outIn(DRAG_GONE_MS);
     };
     const leave = (event: DragEvent) => {
-      if (hasFile(event)) setInside((n) => Math.max(0, n - 1));
+      // A leave to another part of the page has that part. A leave out of the window has none.
+      if (hasFile(event) && event.relatedTarget === null) outIn(DRAG_LEFT_MS);
     };
     const over = (event: DragEvent) => {
       if (!hasFile(event)) return;
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
       // A drag that started before the page had its listeners gave no enter.
-      setInside((n) => Math.max(n, 1));
+      setInside(true);
+      outIn(DRAG_GONE_MS);
     };
-    const end = () => setInside(0);
     const drop = async (event: DragEvent) => {
       if (!hasFile(event)) return;
       event.preventDefault();
-      setInside(0);
+      out();
       // With more than one file, the first one opens, and the page says so.
       const files = event.dataTransfer?.files;
       const file = files?.[0];
@@ -139,17 +161,18 @@ function useDrop(page: Page): boolean {
     window.addEventListener("dragenter", enter);
     window.addEventListener("dragleave", leave);
     window.addEventListener("dragover", over);
-    window.addEventListener("dragend", end);
+    window.addEventListener("dragend", out);
     window.addEventListener("drop", drop);
     return () => {
+      clearTimeout(timer);
       window.removeEventListener("dragenter", enter);
       window.removeEventListener("dragleave", leave);
       window.removeEventListener("dragover", over);
-      window.removeEventListener("dragend", end);
+      window.removeEventListener("dragend", out);
       window.removeEventListener("drop", drop);
     };
   }, [page]);
-  return inside > 0;
+  return inside;
 }
 
 /**
