@@ -1057,7 +1057,9 @@ describe("the recent translations", () => {
       app.setText(text, "typed");
       await app.translate();
       await finish();
-      expect(get()).toMatchObject({ toast, history: [] });
+      // The second text dropped the first result, which can still be put back.
+      const undo = text === SHORT ? "" : " Undo puts back the older translation.";
+      expect(get()).toMatchObject({ toast: `${toast}${undo}`, history: [] });
       app.dismissToast();
       app.again(0);
       await finish();
@@ -2506,6 +2508,9 @@ describe("a text that is not kept is never lost without a word", () => {
 describe("a result that a change drops", () => {
   const IN_RECENT = "The older translation is in Recent.";
   const REMOVED = "The translation was removed.";
+  const NOT_OPENED =
+    "Nothing was opened: the text on the page is not kept and would be lost. Delete it first.";
+  const UNDO_OLDER = "Undo puts back the older translation.";
   type Drop = (app: App) => unknown;
   const drops: [string, Drop][] = [
     ["typing", (app) => app.setText("A new text.", "typed")],
@@ -2628,6 +2633,57 @@ describe("a result that a change drops", () => {
     app.setText("A third text.", "typed");
     await pass();
     expect(get().toast).toBeNull();
+  });
+
+  // MUTATION: a lasting toast after the drop takes the place of the Undo -> observed red
+  it("a failure toast after the drop keeps the Undo", async () => {
+    const { app, get, pass } = await translated(null);
+    app.setText("A new text.", "typed");
+    await pass();
+    expect(get()).toMatchObject({ toast: REMOVED, canUndo: true });
+    // The new text is not kept, so the file does not open.
+    expect(await openFile(app, "a.txt", utf8("The text of the file."))).toBe(false);
+    await pass();
+    const { toast, canUndo, toastShort } = get();
+    expect({ toast, canUndo, toastShort }).toEqual({
+      toast: `${NOT_OPENED} ${UNDO_OLDER}`,
+      canUndo: true,
+      toastShort: false,
+    });
+    app.say("The browser did not permit the copy.");
+    expect(get()).toMatchObject({
+      toast: `The browser did not permit the copy. ${UNDO_OLDER}`,
+      canUndo: true,
+    });
+    // A confirmation does not take the place of the toast with Undo.
+    app.say("Copied", "short");
+    expect(get().canUndo).toBe(true);
+    app.undo(get().toastId);
+    expect(app.text()).toBe(SHORT);
+    expect(get().run?.phase).toBe("done");
+    expect(get()).toMatchObject({ toast: null, canUndo: false });
+  });
+
+  // MUTATION: a new drop keeps the Undo of a toast that names the drop before -> observed red
+  it("a new drop ends the Undo of a failure toast too", async () => {
+    const backend = memoryBackend({ failPut: (e) => e.target === "ru" });
+    const { app, get, pass, finish } = await translated(backend);
+    app.setTarget("et");
+    await pass();
+    const first = get().toastId;
+    app.say("The browser did not permit the copy.");
+    expect(get().canUndo).toBe(true);
+    const second = get().toastId;
+    await app.translate();
+    await finish();
+    expect(get().saved).toBe(true);
+    app.setText("Another text.", "typed");
+    await pass();
+    // The failure toast stays, but there is no Undo for the older translation any more.
+    expect(get()).toMatchObject({ toast: "The browser did not permit the copy.", canUndo: false });
+    app.undo(first);
+    app.undo(second);
+    expect(app.text()).toBe("Another text.");
   });
 
   // MUTATION: undo keeps the result of now without a word -> observed red

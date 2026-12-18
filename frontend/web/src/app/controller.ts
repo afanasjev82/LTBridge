@@ -172,6 +172,8 @@ const FILE_DROPPED = "The line ends of the file are not kept after an edit.";
 const NO_PIECES = "This server cannot continue a text in pieces.";
 const IN_RECENT = "The older translation is in Recent.";
 const REMOVED = "The translation was removed.";
+/** The end of a failure toast that takes the place of the toast with "Undo". */
+const UNDO_OLDER = "Undo puts back the older translation.";
 
 /**
  * The state without a plan and without a run. `keyNeeded` is also false: the page opens its key
@@ -461,10 +463,21 @@ export function createController(deps: Deps): {
 
   let toasts = 0;
 
-  /** A new toast. A short confirmation never takes the place of another toast that shows. */
+  /**
+   * A new toast. A short confirmation never takes the place of another toast that shows. A lasting
+   * toast that takes the place of the toast with "Undo" keeps the button and says what it undoes.
+   */
   function toastOf(text: string, tone: Tone = "lasting", undo = false): Partial<AppState> {
-    const { toast, toastShort } = store.get();
+    const { toast, toastShort, canUndo } = store.get();
     if (tone === "short" && toast !== null && !toastShort) return {};
+    if (tone === "lasting" && !undo && canUndo && undoable !== null) {
+      return {
+        toast: `${text} ${UNDO_OLDER}`,
+        toastId: ++toasts,
+        toastShort: false,
+        canUndo: true,
+      };
+    }
     return { toast: text, toastId: ++toasts, toastShort: tone === "short", canUndo: undo };
   }
 
@@ -704,7 +717,12 @@ export function createController(deps: Deps): {
     lastDrop = dropped;
     if (undoable !== null) {
       undoable = null;
-      if (store.get().canUndo) store.set({ toast: null, canUndo: false });
+      // A failure toast that took the place of the toast with "Undo" stays, without the button.
+      const { canUndo, toast } = store.get();
+      const rest = toast?.endsWith(` ${UNDO_OLDER}`)
+        ? toast.slice(0, -UNDO_OLDER.length - 1)
+        : null;
+      if (canUndo) store.set({ toast: rest, canUndo: false });
     }
     void enqueue(async () => {
       if (lastDrop !== dropped) return;
