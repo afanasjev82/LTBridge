@@ -164,6 +164,7 @@ const ENTRY_CHANGED = "The translation did not open, because the text changed. O
 const NOT_READ = "The browser could not read this file.";
 const NO_TEXT = "This file has no text.";
 const FILE_DROPPED = "The line ends of the file are not kept after an edit.";
+const NO_PIECES = "This server cannot continue a text in pieces.";
 const IN_RECENT = "The older translation is in Recent.";
 const REMOVED = "The translation was removed.";
 
@@ -858,13 +859,22 @@ export function createController(deps: Deps): {
     act();
   }
 
+  /** A run in pieces needs the plan of the server, for example after an entry of another server. */
+  function refusesPieces(): boolean {
+    const { run, caps } = store.get();
+    if (!run?.input.pieces || caps === null || caps.kind === "bridge") return false;
+    store.set({ notice: NO_PIECES });
+    return true;
+  }
+
   /** A new try of a piece. A late click on a run that is gone does nothing. */
   function onPiece(act: () => void): void {
-    if (store.get().run !== null) onThisRun(act);
+    if (store.get().run !== null && !refusesPieces()) onThisRun(act);
   }
 
   /** The finished pieces stay, and the run keeps its entry in the history. */
   function goOn(): void {
+    if (refusesPieces()) return;
     onThisRun(() => {
       const { run, way } = store.get();
       if (!isHalted(run)) return;
@@ -877,6 +887,7 @@ export function createController(deps: Deps): {
   function retryAll(): void {
     const pieces = store.get().run?.pieces ?? [];
     const bad = pieces.filter(({ status }) => status === "mark" || status === "fail");
+    if (refusesPieces()) return;
     onThisRun(() => runner.retry(bad.map((piece) => piece.i)));
   }
 

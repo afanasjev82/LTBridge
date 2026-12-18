@@ -2666,3 +2666,39 @@ describe("a result that a change drops", () => {
     expect(get().saved).toBe(true);
   });
 });
+
+describe("a server without the plan", () => {
+  const NO_PIECES = "This server cannot continue a text in pieces.";
+
+  // MUTATION: goOn, retry, again and retryAll do not look at the server -> observed red
+  it("does not go on with a run in pieces of another server", async () => {
+    const backend = memoryBackend();
+    const first = await ready("normal", { hold: true }, { backend });
+    first.fake.release(3);
+    first.app.setText(LONG, "pasted");
+    await first.pass();
+    void first.app.translate();
+    await first.pass();
+    first.app.cancel();
+    await first.pass();
+    expect(backend.rows.size).toBe(1);
+
+    const { app, get, fake, pass } = await ready("noPlan", undefined, { backend });
+    await app.openEntry("id-1");
+    expect(get().run?.phase).toBe("stopped");
+    const acts: ((app: App) => unknown)[] = [
+      (app) => app.resume(),
+      (app) => app.translate(),
+      (app) => app.retry(5),
+      (app) => app.again(0),
+      (app) => app.retryAll(),
+    ];
+    for (const act of acts) {
+      await act(app);
+      await pass();
+      expect(get().notice).toBe(NO_PIECES);
+      expect(sentTo(fake)).toEqual([]);
+    }
+    expect(get().run?.phase).toBe("stopped");
+  });
+});
