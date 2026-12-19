@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createFake, type FakeOptions, type Scenario } from "../../fake/fake";
 import { fakeFetch } from "../../fake/fetch";
-import { backoffMs, createApi, type FetchLike, readStats } from "./api";
+import { backoffMs, createApi, type FetchLike, isPrice, readCost, readStats } from "./api";
 import type { TranslateRequest } from "./types";
 
 const UNREADABLE = "The server sent an answer that the page cannot read";
@@ -361,5 +361,121 @@ describe("readStats", () => {
 
   it("gives nothing without the version header of protocol 1", () => {
     expect(readStats(new Headers({ "X-Translate-Calls": "3" }))).toStrictEqual({});
+  });
+});
+
+describe("readCost", () => {
+  const COST_GROUP = {
+    "X-Translate-Cost": "365778",
+    "X-Translate-Cost-Currency": "USD",
+    "X-Translate-Cost-Source": "config",
+    "X-Translate-Cost-Date": "2026-09-10",
+  };
+
+  it("reads the family beside protocol 1 only", () => {
+    const headers = new Headers({
+      "X-Translate-Stats": "1",
+      "X-Translate-Cost-Protocol": "1",
+      "X-Translate-Tokens-In-Cached": "576",
+      "X-Translate-Tokens-Reasoning": "0",
+      ...COST_GROUP,
+    });
+    expect(readStats(headers)).toStrictEqual({
+      costProtocol: 1,
+      tokensInCached: 576,
+      tokensReasoning: 0,
+      cost: 365778,
+      costCurrency: "USD",
+      costSource: "config",
+      costDate: "2026-09-10",
+    });
+    headers.delete("X-Translate-Stats");
+    expect(readStats(headers)).toStrictEqual({});
+  });
+
+  // MUTATION: readCost does not test X-Translate-Cost-Protocol -> observed red
+  it("gives nothing without the marker", () => {
+    expect(readCost(new Headers(COST_GROUP))).toStrictEqual({});
+    const two = new Headers({ "X-Translate-Cost-Protocol": "2", ...COST_GROUP });
+    expect(readCost(two)).toStrictEqual({});
+  });
+
+  it("a hit is the cost 0 with no currency", () => {
+    const headers = new Headers({ "X-Translate-Cost-Protocol": "1", "X-Translate-Cost": "0" });
+    expect(readCost(headers)).toStrictEqual({ costProtocol: 1, cost: 0 });
+  });
+
+  // MUTATION: one bad value drops only that value, not the group -> observed red
+  it.each([
+    ["X-Translate-Cost", "0.018"],
+    ["X-Translate-Cost", "1000000000000000"],
+    ["X-Translate-Cost-Currency", "usd"],
+    ["X-Translate-Cost-Source", "estimate"],
+    ["X-Translate-Cost-Date", "2026-13-01"],
+  ])("one bad value (%s: %s) drops the whole cost group", (name, value) => {
+    const headers = new Headers({ "X-Translate-Cost-Protocol": "1", ...COST_GROUP });
+    headers.set(name, value);
+    expect(readCost(headers)).toStrictEqual({ costProtocol: 1 });
+  });
+
+  it("a cost that is not 0 without a source is no cost", () => {
+    const headers = new Headers({ "X-Translate-Cost-Protocol": "1", "X-Translate-Cost": "12" });
+    expect(readCost(headers)).toStrictEqual({ costProtocol: 1 });
+  });
+
+  it("a bad token count is absent alone", () => {
+    const headers = new Headers({
+      "X-Translate-Cost-Protocol": "1",
+      "X-Translate-Tokens-In-Cached": "-1",
+      "X-Translate-Tokens-Reasoning": "1234567890",
+      ...COST_GROUP,
+    });
+    expect(readCost(headers)).toMatchObject({ cost: 365778 });
+    expect(readCost(headers)).not.toHaveProperty("tokensInCached");
+    expect(readCost(headers)).not.toHaveProperty("tokensReasoning");
+  });
+});
+
+describe("the price of /bridge/info", () => {
+  const INFO = {
+    features: { modelSelect: false, piece: true, plan: true },
+    keyRequired: false,
+    limits: { parallel: 4, planBytes: 100, requestBytes: 100 },
+    model: { id: "m", maxModelLen: 8192 },
+    version: "0.6.0",
+  };
+  const PRICE = {
+    source: "engine",
+    currency: "USD",
+    effective: null,
+    input: "0.15",
+    cachedInput: "0.003",
+    output: "0.6",
+    bands: [],
+    noBandDates: [],
+  };
+
+  it("an older server has no price field", async () => {
+    const answer = await fixed(200, JSON.stringify(INFO)).info();
+    expect(answer).toMatchObject({ ok: true });
+    expect(answer.ok && answer.value).not.toHaveProperty("price");
+  });
+
+  it("null and a good price are kept, a bad price is no price", async () => {
+    const read = async (price: unknown) => {
+      const answer = await fixed(200, JSON.stringify({ ...INFO, price })).info();
+      return answer.ok ? answer.value?.price : "failed";
+    };
+    expect(await read(null)).toBeNull();
+    expect(await read(PRICE)).toMatchObject({ source: "engine", output: "0.6" });
+    expect(await read({ ...PRICE, currency: "usd" })).toBeNull();
+    expect(await read({ ...PRICE, input: "1e-7" })).toBeNull();
+    expect(await read("cheap")).toBeNull();
+  });
+
+  it("isPrice", () => {
+    expect(isPrice({ ...PRICE, source: "config", effective: "2026-09-10" })).toBe(true);
+    expect(isPrice({ ...PRICE, effective: "soon" })).toBe(false);
+    expect(isPrice({ ...PRICE, source: "gate" })).toBe(false);
   });
 });

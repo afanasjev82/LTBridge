@@ -905,10 +905,11 @@
     .tools {
       padding-inline: 14px;
     }
+    /* Three columns: the five figures take two rows, as the four figures did before the cost. */
     .fig {
       width: 100%;
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: 1fr 1fr 1fr;
       gap: 4px 12px;
     }
     .fig dd {

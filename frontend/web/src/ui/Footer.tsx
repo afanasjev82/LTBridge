@@ -9,7 +9,16 @@ import {
 import { isFinishedInPieces } from "../app/controller";
 import { useStore } from "../app/store";
 import { browserTimers } from "../app/timers";
-import { figures, fmtAbout, fmtClock, fmtNumber, fmtSpeed, fmtTime } from "../core/figures";
+import {
+  costOf,
+  figures,
+  fmtAbout,
+  fmtClock,
+  fmtCost,
+  fmtNumber,
+  fmtSpeed,
+  fmtTime,
+} from "../core/figures";
 import { sizeRefusal } from "../core/route";
 import { counts, type Phase } from "../core/runner";
 import { copy, download, go, newTranslation, useApp, usePage } from "./page";
@@ -30,6 +39,8 @@ function useNow(running: boolean): number {
 }
 
 const SPEED_HELP = "Output tokens per second, over the whole run";
+const COST_HELP =
+  "An estimate from the token counts and the prices of the server. It is not a bill";
 
 /** `help` says what the figure is: a title for the pointer, a description for a screen reader. */
 function Figure(props: { name: string; id: string; help?: string; children: ReactNode }) {
@@ -51,11 +62,13 @@ function FigureList() {
   const run = useApp((state) => state.run);
   const copied = useApp((state) => state.copiedChars);
   const estimate = useApp((state) => state.estimateMs);
+  const price = useApp((state) => state.caps?.info?.price ?? null);
   const running = run?.phase === "running";
   const now = useNow(running);
 
   const all = run && figures(run, copied, now);
   const { charsDone, timeMs, leftMs, tokensIn, tokensOut, speed } = all ?? {};
+  const cost = run ? costOf(run.pieces, price) : null;
   // A figure without data says so, as the design says. The page never shows a 0 for that.
   const absent = "not reported";
   return (
@@ -77,6 +90,17 @@ function FigureList() {
         {tokensIn != null && tokensOut != null ? (
           <>
             {fmtNumber(tokensIn)} <span>in</span> {fmtNumber(tokensOut)} <span>out</span>
+          </>
+        ) : (
+          absent
+        )}
+      </Figure>
+      <Figure name="Cost" id="cost" help={COST_HELP}>
+        {cost ? (
+          <>
+            {fmtCost(cost.nano)}
+            {cost.currency && <span> {cost.currency}</span>}
+            <span> estimate{cost.date && `, price of ${cost.date}`}</span>
           </>
         ) : (
           absent

@@ -5,6 +5,7 @@ import type {
   Language,
   Plan,
   PlanPiece,
+  Price,
   Stats,
   TranslateRequest,
 } from "./types";
@@ -76,6 +77,42 @@ export function readStats(headers: Headers): Stats {
   if (/^[A-Za-z0-9._:/@+-]{1,96}$/.test(model)) stats.model = model;
   const cache = headers.get("X-Translate-Cache");
   if (cache === "hit" || cache === "miss" || cache === "bypass") stats.cache = cache;
+  return { ...stats, ...readCost(headers) };
+}
+
+const COST_DATE = /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
+const isCostSource = (v: string): v is "config" | "engine" => v === "config" || v === "engine";
+
+/**
+ * The cost headers (docs/cost-headers.md), only beside `X-Translate-Cost-Protocol: 1`. A bad token
+ * value counts as absent alone. The cost group is one unit: one bad value in it drops all four. A
+ * cost that is not 0 and has no source breaks the rule of the family, so it counts as absent.
+ */
+export function readCost(headers: Headers): Stats {
+  const stats: Stats = {};
+  if (headers.get("X-Translate-Cost-Protocol") !== "1") return stats;
+  stats.costProtocol = 1;
+  const cached = headers.get("X-Translate-Tokens-In-Cached") ?? "";
+  if (/^[0-9]{1,9}$/.test(cached)) stats.tokensInCached = Number(cached);
+  const reasoning = headers.get("X-Translate-Tokens-Reasoning") ?? "";
+  if (/^[0-9]{1,9}$/.test(reasoning)) stats.tokensReasoning = Number(reasoning);
+
+  const cost = headers.get("X-Translate-Cost");
+  const currency = headers.get("X-Translate-Cost-Currency");
+  const source = headers.get("X-Translate-Cost-Source");
+  const date = headers.get("X-Translate-Cost-Date");
+  const good =
+    cost !== null &&
+    /^[0-9]{1,15}$/.test(cost) &&
+    (currency === null || /^[A-Z]{3}$/.test(currency)) &&
+    (source === null || isCostSource(source)) &&
+    (date === null || COST_DATE.test(date)) &&
+    (source !== null || Number(cost) === 0);
+  if (!good) return stats;
+  stats.cost = Number(cost);
+  if (currency !== null) stats.costCurrency = currency;
+  if (source !== null && isCostSource(source)) stats.costSource = source;
+  if (date !== null) stats.costDate = date;
   return stats;
 }
 
@@ -116,6 +153,18 @@ const isInfo = (v: unknown): v is BridgeInfo =>
   isString(v.model.id) &&
   (v.model.maxModelLen === null || isCount(v.model.maxModelLen)) &&
   isString(v.version);
+
+const RATE = /^[0-9]+(\.[0-9]+)?$/;
+const isRate = (v: unknown): v is string => isString(v) && v.length <= 32 && RATE.test(v);
+
+/** The `price` of `/bridge/info`. A price that the page cannot read is no price. */
+export const isPrice = (v: unknown): v is Price =>
+  isObject(v) &&
+  (v.source === "config" || v.source === "engine") &&
+  isString(v.currency) &&
+  /^[A-Z]{3}$/.test(v.currency) &&
+  (v.effective === null || (isString(v.effective) && COST_DATE.test(v.effective))) &&
+  [v.input, v.cachedInput, v.output].every(isRate);
 
 /** A negative `charLimit` is "no limit" (LibreTranslate sends -1). */
 const isSettings = (v: unknown): v is { charLimit: number } =>
@@ -223,7 +272,12 @@ export function createApi(fetchFn: FetchLike, getKey: () => string | null): Api 
     async info(signal) {
       const answer = await get("/bridge/info", isInfo, signal);
       const missing = !answer.ok && answer.error.kind === "refused" && answer.error.status === 404;
-      return missing ? { ok: true, value: null } : answer;
+      if (missing) return { ok: true, value: null };
+      if (!answer.ok) return answer;
+      const { price, ...rest } = answer.value;
+      // An older server has no `price`. A price of a bad form is read as no price.
+      if (price === undefined) return { ok: true, value: rest };
+      return { ok: true, value: { ...rest, price: isPrice(price) ? price : null } };
     },
 
     settings: (signal) => get("/frontend/settings", isSettings, signal),

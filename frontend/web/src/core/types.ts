@@ -18,11 +18,23 @@ export type Plan = {
   requestBytes: number;
 };
 
+/** The price of the model (docs/cost-headers.md, "GET /bridge/info"). Rates per 1,000,000 tokens. */
+export type Price = {
+  source: "config" | "engine";
+  currency: string;
+  effective: string | null;
+  input: string;
+  cachedInput: string;
+  output: string;
+};
+
+/** `price`: null = no price for the model, undefined = an older server without the field. */
 export type BridgeInfo = {
   features: { modelSelect: boolean; piece: boolean; plan: boolean };
   keyRequired: boolean;
   limits: { parallel: number; planBytes: number; requestBytes: number };
   model: { id: string; maxModelLen: number | null };
+  price?: Price | null;
   version: string;
 };
 
@@ -53,6 +65,15 @@ export type Stats = {
   tokensIn?: number;
   tokensOut?: number;
   cache?: "hit" | "miss" | "bypass";
+  /** The cost headers (docs/cost-headers.md), only with `X-Translate-Cost-Protocol: 1`. */
+  costProtocol?: 1;
+  tokensInCached?: number;
+  tokensReasoning?: number;
+  /** The estimated cost in whole nano-units (10^-9) of `costCurrency`. */
+  cost?: number;
+  costCurrency?: string;
+  costSource?: "config" | "engine";
+  costDate?: string;
 };
 
 export type PieceStatus = "wait" | "run" | "ok" | "cache" | "mark" | "fail";

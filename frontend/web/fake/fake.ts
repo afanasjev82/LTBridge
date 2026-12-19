@@ -75,7 +75,24 @@ export type FakeOptions = {
    * `/translate_plan` answers 501, and the field `piece` has no effect.
    */
   splitOff?: boolean;
+  /**
+   * The server has a configured price (cost protocol 1): `/bridge/info` has `price`, an answer
+   * from the engine has the cost group of `PRICE`, and a cache hit has `X-Translate-Cost: 0`.
+   */
+  price?: boolean;
 };
+
+/** The configured price of the fake: 0.15 input, 0.60 output per 1,000,000 tokens. */
+export const PRICE = {
+  source: "config",
+  currency: "USD",
+  effective: "2026-09-10",
+  input: "0.15",
+  cachedInput: "0.15",
+  output: "0.60",
+  bands: [],
+  noBandDates: [],
+} as const;
 
 /** The piece size of the real server in the mode `bytes`: its smallest piece size. */
 export const BYTES_PIECE_CHARS = 200;
@@ -255,6 +272,7 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
         requestBytes,
       },
       model: { id: MODEL, maxModelLen: split ? 8192 : null },
+      ...(options.price && { price: PRICE }),
       version: "0.5.0",
     };
   }
@@ -316,6 +334,18 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
           "X-Translate-Tokens-Out": tokens,
           ...(!options.noCache && { "X-Translate-Cache": "miss" }),
         };
+    if (options.price) {
+      // 150 + 600 nano-units for each token in and out: the base rates of PRICE.
+      const cost = hit
+        ? { "X-Translate-Cost": "0" }
+        : {
+            "X-Translate-Cost": String(Number(tokens) * 750),
+            "X-Translate-Cost-Currency": PRICE.currency,
+            "X-Translate-Cost-Source": PRICE.source,
+            "X-Translate-Cost-Date": PRICE.effective,
+          };
+      Object.assign(stats, { "X-Translate-Cost-Protocol": "1", ...cost });
+    }
     return json(
       200,
       {

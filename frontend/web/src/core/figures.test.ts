@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   cacheOf,
+  costOf,
   estimateMs,
   figures,
   fmtAbout,
   fmtBytes,
   fmtClock,
+  fmtCost,
   fmtNumber,
   fmtSpeed,
   fmtTime,
@@ -20,7 +22,16 @@ import {
   spokenStep,
 } from "./figures";
 import type { Phase, Piece, RunState } from "./runner";
-import type { PieceStatus } from "./types";
+import type { PieceStatus, Price, Stats } from "./types";
+
+const PRICE_OF_SERVER: Price = {
+  source: "config",
+  currency: "USD",
+  effective: "2026-09-10",
+  input: "0.15",
+  cachedInput: "0.15",
+  output: "0.60",
+};
 
 const piece = (i: number, status: PieceStatus, chars = 100, more?: Partial<Piece>): Piece => ({
   i,
@@ -433,5 +444,61 @@ describe("formats", () => {
     expect(fmtAbout(0)).toBe("about 1 s");
     expect(fmtAbout(400)).toBe("about 1 s");
     expect(fmtAbout(1400)).toBe("about 1 s");
+  });
+});
+
+describe("costOf", () => {
+  const priced = (i: number, cost: number, more: Partial<Stats> = {}) =>
+    piece(i, "ok", 100, {
+      stats: { cost, costCurrency: "USD", costSource: "config", costDate: "2026-09-10", ...more },
+    });
+  const hit = (i: number) => piece(i, "cache", 100, { stats: { cost: 0 } });
+
+  // MUTATION: costOf adds the cost of a piece with an answer and no cost as 0 -> observed red
+  it("not reported when one answered piece has no cost", () => {
+    expect(costOf([priced(0, 5), piece(1, "ok", 100, { stats: {} })])).toBeNull();
+    expect(costOf([piece(0, "wait")])).toBeNull();
+    expect(costOf([])).toBeNull();
+  });
+
+  // MUTATION: costOf skips a failed or refused piece -> observed red
+  it("not reported when a piece failed or was refused", () => {
+    expect(costOf([priced(0, 5), piece(1, "fail")])).toBeNull();
+    expect(costOf([priced(0, 5), piece(1, "mark", 100, { why: "refused" })])).toBeNull();
+    expect(costOf([priced(0, 5), piece(1, "wait")])).toMatchObject({ nano: 5n });
+  });
+
+  it("adds the answered pieces exactly", () => {
+    const pieces = [priced(0, 999_999_999_999_999), priced(1, 1), hit(2), piece(3, "wait")];
+    expect(costOf(pieces)).toEqual({
+      nano: 1_000_000_000_000_000n,
+      currency: "USD",
+      date: "2026-09-10",
+    });
+  });
+
+  // MUTATION: the currency of the first piece is taken without a check -> observed red
+  it("two currencies are not reported; a hit does not count for the currency", () => {
+    expect(costOf([priced(0, 5), priced(1, 5, { costCurrency: "EUR" })])).toBeNull();
+    expect(costOf([priced(0, 5), hit(1)])).toMatchObject({ nano: 5n, currency: "USD" });
+  });
+
+  it("all hits are 0 with no currency, and the date of the price", () => {
+    const price = { ...PRICE_OF_SERVER };
+    expect(costOf([hit(0), hit(1)])).toEqual({ nano: 0n, currency: null, date: null });
+    expect(costOf([hit(0)], price)).toEqual({ nano: 0n, currency: null, date: "2026-09-10" });
+    expect(costOf([hit(0)], { ...price, effective: null })?.date).toBeNull();
+  });
+
+  it("pieces with two dates show no date", () => {
+    const pieces = [priced(0, 5), priced(1, 5, { costDate: "2026-10-01" })];
+    expect(costOf(pieces)).toEqual({ nano: 10n, currency: "USD", date: null });
+  });
+
+  it("fmtCost is exact", () => {
+    expect(fmtCost(365_778n)).toBe("0.000365778");
+    expect(fmtCost(1_500_000_000n)).toBe("1.5");
+    expect(fmtCost(0n)).toBe("0");
+    expect(fmtCost(999_999_999_999_999n)).toBe("999,999.999999999");
   });
 });

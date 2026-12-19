@@ -62,7 +62,7 @@ test("the empty page", async ({ page, fake }) => {
   }
 
   await expect(page.getByTestId("figure-chars")).toHaveText("0");
-  for (const name of ["time", "tokens", "speed"]) {
+  for (const name of ["time", "tokens", "speed", "cost"]) {
     await expect(page.getByTestId(`figure-${name}`)).toHaveText("not reported");
   }
   await expect(page.getByTestId("go")).toHaveText("Translate");
@@ -259,11 +259,31 @@ test("a figure without data says not reported also during a run", async ({ page,
   await type(page, SIXTY);
   await goOf(page).click();
   await expect(goOf(page)).toHaveText("Cancel");
-  for (const name of ["tokens", "speed"]) {
+  for (const name of ["tokens", "speed", "cost"]) {
     await expect(page.getByTestId(`figure-${name}`)).toHaveText("not reported");
   }
   server.release();
   await expect(resultOf(page)).toBeVisible();
+});
+
+// MUTATION: the Footer shows the Cost figure without the word "estimate" -> observed red
+test("the cost figure of a server with a price", async ({ page, fake }) => {
+  await fake("normal", { price: true });
+  await openPage(page);
+  await translate(page, SIXTY);
+  await expect(resultOf(page)).toBeVisible();
+  // 15 tokens in and 15 out at 150 and 600 nano-units: 11,250 nano-units.
+  const cost = page.getByTestId("figure-cost");
+  await expect(cost).toHaveText("0.00001125 USD estimate, price of 2026-09-10");
+  await expect(cost).toHaveAccessibleDescription(/not a bill/);
+});
+
+test("the cost figure of cache hits is 0 with no currency", async ({ page, fake }) => {
+  await fake("cacheHits", { price: true });
+  await openPage(page);
+  await translate(page, SIXTY);
+  await expect(resultOf(page)).toBeVisible();
+  await expect(page.getByTestId("figure-cost")).toHaveText("0 estimate, price of 2026-09-10");
 });
 
 test("figures without data say not reported", async ({ page, fake }) => {
@@ -274,6 +294,7 @@ test("figures without data say not reported", async ({ page, fake }) => {
   await expect(page.locator('[data-seg="0"]')).toHaveAttribute("data-st", "cache");
   await expect(page.getByTestId("figure-tokens")).toHaveText("not reported");
   await expect(page.getByTestId("figure-speed")).toHaveText("not reported");
+  await expect(page.getByTestId("figure-cost")).toHaveText("not reported");
 });
 
 test("html answers are shown as text", async ({ page, fake }) => {

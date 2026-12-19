@@ -1,6 +1,6 @@
 // The numbers of the footer, the plates of the pier and the memory of the speed of a model.
 import type { Piece, RunState } from "./runner";
-import type { PieceStatus } from "./types";
+import type { PieceStatus, Price } from "./types";
 
 /** A null figure was not reported. The page shows it as "not reported", never as 0. */
 export type Figures = {
@@ -26,6 +26,50 @@ function tokenSum(pieces: Piece[], field: "tokensIn" | "tokensOut"): number | nu
   );
   if (reporting.length === 0) return null;
   return reporting.reduce((sum, piece) => sum + (piece.stats?.[field] ?? 0), 0);
+}
+
+/**
+ * The Cost figure (docs/cost-headers.md, "The page"): the sum of `X-Translate-Cost` of the pieces
+ * with an answer, in whole nano-units, with the currency and the date of the price.
+ */
+export type CostFigure = { nano: bigint; currency: string | null; date: string | null };
+
+/**
+ * The cost of the pieces that have an answer. Null = not reported: no piece has an answer yet, one
+ * has no cost, a piece failed or was refused (its engine calls are not known), or two have
+ * different currencies. It is never 0 for a cost that is not known. A cost of 0 without a currency
+ * (a cache hit, a piece with no engine call) adds 0 and does not count for the currency. The date
+ * is that of the pieces when they agree, else that of `price` when no piece has one and the
+ * currencies agree. A piece that was tried again counts with its last answer only.
+ */
+export function costOf(pieces: Piece[], price: Price | null = null): CostFigure | null {
+  if (pieces.some((piece) => piece.status === "fail" || piece.why === "refused")) return null;
+  const answered = pieces.filter((piece) => piece.stats !== null);
+  if (answered.length === 0) return null;
+  let nano = 0n;
+  const currencies = new Set<string>();
+  const dates = new Set<string>();
+  for (const { stats } of answered) {
+    if (stats?.cost === undefined) return null;
+    nano += BigInt(stats.cost);
+    if (stats.costCurrency !== undefined) currencies.add(stats.costCurrency);
+    if (stats.costDate !== undefined) dates.add(stats.costDate);
+  }
+  if (currencies.size > 1) return null;
+  const currency = [...currencies][0] ?? null;
+  let date: string | null = dates.size === 1 ? ([...dates][0] ?? null) : null;
+  if (dates.size === 0 && price?.effective && (currency === null || currency === price.currency)) {
+    date = price.effective;
+  }
+  return { nano, currency, date };
+}
+
+/** A cost in nano-units as an exact decimal of the currency unit, with no trailing zeros. */
+export function fmtCost(nano: bigint): string {
+  const whole = nano / 1_000_000_000n;
+  const part = (nano % 1_000_000_000n).toString().padStart(9, "0").replace(/0+$/, "");
+  const wholeText = whole.toLocaleString("en-US");
+  return part === "" ? wholeText : `${wholeText}.${part}`;
 }
 
 /**
