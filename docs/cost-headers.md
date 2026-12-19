@@ -64,7 +64,8 @@ One nano-unit is 10^-9 of the currency unit. `X-Translate-Cost: 18010950` with
    same on a cache hit. A `X-Translate-Cost` without `X-Translate-Cost-Source` always has the
    value `0`. It means "no engine call, so no charge".
 7. **The cost is absent** in each of these cases. Rule 7 applies only to a run with one or more
-   engine calls. A run with no engine call always follows rule 6, with or without a price.
+   engine calls. A run that returns a result with no engine call always follows rule 6, with or
+   without a price. A run that raised follows exact value 7 (only the marker).
    - there is no price for the model id of the request (see "The price table").
    - one answer has no prompt count or no output count.
    - the price has a cached rate that is not equal to its input rate, and one answer has no
@@ -125,9 +126,10 @@ def cost_headers(
   `X-Translate-Cost` only when `cost` is `0`, and it sends no other header of the cost group
   (rule 6). `cost_headers(cost=0)` gives the two hit headers of the Gate.
 - When `source` is not `None`, the builder sends the cost group only when `cost`, `currency` and
-  `source` each have a valid form. It sends `X-Translate-Cost-Date` only with `source="config"`
-  and a date of a valid form. When one of these values fails its form, the builder omits the
-  whole cost group.
+  `source` each have a valid form. When one of these three values fails its form, the builder
+  omits the whole cost group. With `source="config"` the date is required: a `date` that is
+  `None` or of a bad form also makes the builder omit the whole cost group. With
+  `source="engine"` the builder ignores `date` and sends no `X-Translate-Cost-Date`.
 
 ## The cost
 
