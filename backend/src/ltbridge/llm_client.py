@@ -107,6 +107,13 @@ class Completion:
     unless the engine reported a non-negative integer. ``reasoning_stripped`` is
     True when a reasoning block was taken off the reply (``text`` is then shorter
     than the engine's ``content``).
+
+    ``cached_tokens`` (v0.6.0): the prompt tokens that the engine took from its prefix
+    cache, from ``usage.prompt_tokens_details.cached_tokens``, else
+    ``usage.prompt_cache_hit_tokens``; None when neither is a valid count or the count is
+    above the prompt count (``docs/cost-headers.md``, "The counts of one answer").
+    ``reasoning_tokens``: ``usage.completion_tokens_details.reasoning_tokens``; None when it
+    is not a valid count or is above the output count. An empty detail object is "not known".
     """
 
     text: str
@@ -114,6 +121,23 @@ class Completion:
     prompt_tokens: int | None
     completion_tokens: int | None
     reasoning_stripped: bool = False
+    cached_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class ModelInfo:
+    """One read of ``GET /v1/models``.
+
+    ``max_model_len``: of the row whose ``id`` is the client's model, else of the first row
+    (None when that row has no positive integer limit). ``pricing``: the raw ``pricing`` value
+    of the row whose ``id`` is ``model`` only (never of another row), None when there is no
+    such row or member. ``model``: the client's model id at the time of the read.
+    """
+
+    max_model_len: int | None
+    pricing: object
+    model: str
 
 
 @dataclass(frozen=True)
@@ -141,6 +165,19 @@ def _count(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return value
     return None
+
+
+def _detail(usage: dict[str, Any], details: str, field: str) -> int | None:
+    """``usage[details][field]`` when it is a valid count, else None (also for ``{}``/null)."""
+    obj = usage.get(details)
+    return _count(obj.get(field)) if isinstance(obj, dict) else None
+
+
+def _not_above(value: int | None, limit: int | None) -> int | None:
+    """``value``, or None when it or ``limit`` is not known or it is above ``limit``."""
+    if value is None or limit is None or value > limit:
+        return None
+    return value
 
 
 def _positive(value: object) -> int | None:
@@ -318,12 +355,21 @@ class LLMClient:
         content = choices[0]["message"]["content"]
         text = _strip_reasoning(content)
         usage = data.get("usage") or {}
+        prompt_tokens = _count(usage.get("prompt_tokens"))
+        completion_tokens = _count(usage.get("completion_tokens"))
+        # The first field in order with a valid value gives the cached count.
+        cached = _detail(usage, "prompt_tokens_details", "cached_tokens")
+        if cached is None:
+            cached = _count(usage.get("prompt_cache_hit_tokens"))
+        reasoning = _detail(usage, "completion_tokens_details", "reasoning_tokens")
         return Completion(
             text=text,
             finish_reason=choices[0].get("finish_reason"),
-            prompt_tokens=_count(usage.get("prompt_tokens")),
-            completion_tokens=_count(usage.get("completion_tokens")),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
             reasoning_stripped=text != content,
+            cached_tokens=_not_above(cached, prompt_tokens),
+            reasoning_tokens=_not_above(reasoning, completion_tokens),
         )
 
     async def tokenize(self, system: str, user: str, *, timeout_s: float) -> TokenCount:
@@ -377,6 +423,16 @@ class LLMClient:
             HelperCallError: as :meth:`tokenize`; also when ``data`` is not a
                 non-empty list of objects.
         """
+        return (await self.read_model_info(timeout_s=timeout_s)).max_model_len
+
+    async def read_model_info(self, *, timeout_s: float) -> ModelInfo:
+        """Read ``GET /v1/models`` once: the limit of :meth:`read_model_limit` and the raw
+        ``pricing`` of the row whose ``id`` is this client's model (no first-row fallback).
+
+        Raises:
+            HelperCallError: as :meth:`read_model_limit`.
+        """
+        model = self.model
         try:
             response = await self._client.get(
                 f"{self.url}/v1/models",
@@ -386,8 +442,13 @@ class LLMClient:
             rows = self._helper_json(response)["data"]
             if not isinstance(rows, list) or not rows:
                 raise HelperCallError(None)
-            row = next((r for r in rows if r.get("id") == self.model), rows[0])
-            return _positive(row.get("max_model_len"))
+            own = next((r for r in rows if r.get("id") == model), None)
+            row = rows[0] if own is None else own
+            return ModelInfo(
+                max_model_len=_positive(row.get("max_model_len")),
+                pricing=None if own is None else own.get("pricing"),
+                model=model,
+            )
         except HelperCallError:
             raise
         except Exception as exc:

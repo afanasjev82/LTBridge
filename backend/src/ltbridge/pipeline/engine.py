@@ -1,9 +1,15 @@
-"""What LTBridge knows about the engine: its context limit and whether ``/tokenize`` works.
+"""What LTBridge knows about the engine: its context limit, its price and whether
+``/tokenize`` works.
 
 :class:`EngineInfo` keeps the engine's ``max_model_len`` (read from ``GET /v1/models``)
 and remembers ``/tokenize`` failures, so that neither helper can fail a request or
 delay it beyond :data:`HELPER_TIMEOUT_S`. Helper failures of any type are absorbed:
 every method returns None instead of raising.
+
+v0.6.0: the same ``GET /v1/models`` read also gives the engine's price (the ``pricing`` of
+the row of the model id, ``docs/cost-headers.md``, "The engine's price"). The price has its
+own age (:data:`PRICE_MAX_AGE_S`): a limit from ``/tokenize`` refreshes only the limit
+(``_store_limit``), never the price.
 """
 
 from __future__ import annotations
@@ -11,11 +17,12 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
-from typing import TypeGuard
+from typing import TypeGuard, cast
 
 import httpx
 
-from ..llm_client import HelperCallError, LLMClient
+from ..core.prices import Price, engine_price
+from ..llm_client import HelperCallError, LLMClient, ModelInfo
 
 #: Own timeout of a helper call (``/tokenize``, ``GET /v1/models``), in seconds.
 HELPER_TIMEOUT_S = 2.0
@@ -24,6 +31,8 @@ HELPER_TIMEOUT_S = 2.0
 FIRST_READ_WAIT_S = 0.5
 #: A limit older than this is re-read in the background, in seconds.
 LIMIT_MAX_AGE_S = 60.0
+#: A price whose last read is older than this is re-read in the background, in seconds.
+PRICE_MAX_AGE_S = 60.0
 #: After a failed limit read, no new read starts for this long, in seconds.
 LIMIT_RETRY_HOLD_S = 5.0
 #: ``/tokenize`` is not called for this long after a 404 or 405, in seconds.
@@ -58,6 +67,11 @@ class EngineInfo:
         self._count_failures = 0
         #: Set by the runner once it has logged the "split budget too small" WARNING.
         self.small_budget_warned = False
+        #: The engine's price of ``_price_model`` from the last read that succeeded (None: no
+        #: usable price), and the clock time of that read (None: no read succeeded yet).
+        self._price: Price | None = None
+        self._price_model: str | None = None
+        self._price_at: float | None = None
 
     async def model_limit(self) -> int | None:
         """Return the engine's ``max_model_len``, or None when it is not known.
@@ -125,6 +139,38 @@ class EngineInfo:
             self._store_limit(max_model_len)
         return count
 
+    def engine_price(self, model_id: str) -> Price | None:
+        """Return the engine's price for ``model_id`` held now, or None; never waits.
+
+        Starts one background read of the model list when no read succeeded yet or the last
+        one is older than :data:`PRICE_MAX_AGE_S` (outside the hold after a failed read). A
+        price of another model id is never returned. Each call takes the price held at its
+        start.
+        """
+        now = self._clock()
+        if self._price_stale(now) and self._read is None and now >= self._limit_hold_until:
+            self._start_read()
+        return self._held_price(model_id)
+
+    async def price(self, model_id: str) -> Price | None:
+        """Return the engine's price for ``model_id``; wait for the first read as
+        :meth:`model_limit` does (at most :data:`FIRST_READ_WAIT_S`)."""
+        if self._price_at is not None and self._price_model == model_id:
+            return self.engine_price(model_id)
+        read = self._read
+        if read is None:
+            if self._clock() < self._limit_hold_until:
+                return self._held_price(model_id)
+            read = self._start_read()
+        await asyncio.wait([read], timeout=FIRST_READ_WAIT_S)
+        return self._held_price(model_id)
+
+    def _held_price(self, model_id: str) -> Price | None:
+        return self._price if self._price_model == model_id else None
+
+    def _price_stale(self, now: float) -> bool:
+        return self._price_at is None or now - self._price_at > PRICE_MAX_AGE_S
+
     def _store_limit(self, value: int) -> None:
         self._limit = value
         self._limit_at = self._clock()
@@ -145,17 +191,35 @@ class EngineInfo:
             task.exception()  # consumed: a read never fails a request
 
     async def _read_limit(self) -> None:
-        """Read the limit; a failure, or no limit reported, keeps the old value and holds."""
+        """Read the limit and the price.
+
+        A failure keeps the old limit and the old price, and holds. A read that succeeds
+        stores the price of the model id (None removes it); with no limit reported it keeps
+        the old limit and holds.
+        """
         try:
-            value = await asyncio.wait_for(
-                self._llm.read_model_limit(timeout_s=HELPER_TIMEOUT_S), HELPER_TIMEOUT_S
-            )
+            info = await asyncio.wait_for(self._read_info(), HELPER_TIMEOUT_S)
         except Exception:  # noqa: BLE001 - a helper never fails a request
-            value = None
-        if not _usable_limit(value):
+            info = None
+        if info is None:
             self._limit_hold_until = self._clock() + LIMIT_RETRY_HOLD_S
             return
-        self._store_limit(value)
+        self._price = engine_price(info.pricing)
+        self._price_model = info.model
+        self._price_at = self._clock()
+        if not _usable_limit(info.max_model_len):
+            self._limit_hold_until = self._clock() + LIMIT_RETRY_HOLD_S
+            return
+        self._store_limit(info.max_model_len)
+
+    async def _read_info(self) -> ModelInfo:
+        """One read of the model list. A client with only ``read_model_limit`` (an embedder's
+        or a test's) gives the limit and no price."""
+        read_info = getattr(self._llm, "read_model_info", None)
+        if read_info is not None:
+            return cast(ModelInfo, await read_info(timeout_s=HELPER_TIMEOUT_S))
+        limit = await self._llm.read_model_limit(timeout_s=HELPER_TIMEOUT_S)
+        return ModelInfo(max_model_len=limit, pricing=None, model=getattr(self._llm, "model", ""))
 
 
 def _usable_limit(value: object) -> TypeGuard[int]:
