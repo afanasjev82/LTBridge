@@ -61,15 +61,17 @@ One nano-unit is 10^-9 of the currency unit. `X-Translate-Cost: 18010950` with
 6. **A cost with no engine call.** A run can return a result with no chat completion call
    (`X-Translate-Calls: 0`, for example source and target are equal). The server then sends
    `X-Translate-Cost: 0` and no other header of the cost group. The worker's `Gate` does the
-   same on a cache hit. A
-   `X-Translate-Cost` without `X-Translate-Cost-Source` always has the value `0`. It means "no
-   engine call, so no charge".
-7. **The cost is absent** in each of these cases:
+   same on a cache hit. A `X-Translate-Cost` without `X-Translate-Cost-Source` always has the
+   value `0`. It means "no engine call, so no charge".
+7. **The cost is absent** in each of these cases. Rule 7 applies only to a run with one or more
+   engine calls. A run with no engine call always follows rule 6, with or without a price.
    - there is no price for the model id of the request (see "The price table").
    - one answer has no prompt count or no output count.
    - the price has a cached rate that is not equal to its input rate, and one answer has no
      cached count.
    - calls started, but no call returned an answer.
+   - two counted calls have prices with different currencies or different sources (see "The
+     engine's price").
    - the run raised, or the result came after the 360-second wait of protocol 1.
    - the rounded cost is above 999,999,999,999,999.
    - the configured price table is not valid (see "Configuration").
@@ -78,6 +80,9 @@ One nano-unit is 10^-9 of the currency unit. `X-Translate-Cost: 18010950` with
    for a worker with an older version.
 
 ### Exact values
+
+Each form matches the whole value (`re.fullmatch` in Python). A value with a CR or an LF at the
+end does not match.
 
 1. **`X-Translate-Cost-Protocol`** is exactly `1`. The regex is `1`.
 2. **The two token headers of this family** match `[0-9]{1,9}`, as the numbers of protocol 1. A sum above 999,999,999
@@ -94,6 +99,35 @@ One nano-unit is 10^-9 of the currency unit. `X-Translate-Cost: 18010950` with
    the header is absent with `X-Translate-Cost-Source: engine`.
 7. **A run that raised** sends only `X-Translate-Cost-Protocol` from this family.
 8. Each name of this family is in a response at most one time.
+
+### The builder
+
+`ltbridge.core.cost_headers` has this builder. Its name and its arguments are part of the
+contract, because the worker's Gate imports it.
+
+```python
+def cost_headers(
+    *,
+    cost: int | None = None,
+    currency: str | None = None,
+    source: str | None = None,
+    date: str | None = None,
+    tokens_in_cached: int | None = None,
+    tokens_reasoning: int | None = None,
+) -> dict[str, str]: ...
+```
+
+- The result always has `X-Translate-Cost-Protocol: 1`. `cost_headers()` with no argument gives
+  the headers of a run that raised (exact value 7).
+- The builder omits a token count that is `None`, not an `int`, a `bool`, negative or above
+  999,999,999. The caller gives a token count only when rules 3 and 4 permit it.
+- `cost` is a whole number of nano-units. When `source` is `None`, the builder sends
+  `X-Translate-Cost` only when `cost` is `0`, and it sends no other header of the cost group
+  (rule 6). `cost_headers(cost=0)` gives the two hit headers of the Gate.
+- When `source` is not `None`, the builder sends the cost group only when `cost`, `currency` and
+  `source` each have a valid form. It sends `X-Translate-Cost-Date` only with `source="config"`
+  and a date of a valid form. When one of these values fails its form, the builder omits the
+  whole cost group.
 
 ## The cost
 
@@ -176,8 +210,10 @@ The LTBridge tests must hold these cases. Rates are per 1,000,000 tokens.
 | weekend | the same price, a call that starts Saturday 02:00:00 UTC | base rates |
 | no band date | the same price with `noBandDates` `["2027-01-04"]`, a call that starts Monday 2027-01-04 02:00:00 UTC | base rates |
 | one answer without usage | 2 answers, one with no `usage` | the two token headers of protocol 1 absent, cost group absent |
-| no call | source equals target | `X-Translate-Cost-Protocol: 1`, `X-Translate-Cost: 0`, no other header of this family |
-| no price | a model id with no price | token headers of this family as rules 3 and 4, cost group absent |
+| no call | source equals target, a model id with a price | `X-Translate-Cost-Protocol: 1`, `X-Translate-Cost: 0`, no other header of this family |
+| no call, no price | source equals target, a model id with no price, or a configured table that is not valid | `X-Translate-Cost-Protocol: 1`, `X-Translate-Cost: 0`, no other header of this family |
+| no price | one or more calls, a model id with no price | token headers of this family as rules 3 and 4, cost group absent |
+| two currencies | 2 calls, the engine's price is `USD` at the start of the first call and `EUR` at the start of the second call | token headers of this family as rules 3 and 4, cost group absent |
 | free price | all three rates `0` | `X-Translate-Cost: 0` with `-Cost-Currency` and `-Cost-Source` |
 | too large | a rounded sum of 1,000,000,000,000,000 | cost group absent |
 
@@ -210,7 +246,8 @@ response has no cost. LTBridge never uses the price of another id.
 
 The setting is `--prices` (environment `LTBRIDGE_PRICES`). The default is empty: no configured
 price. The value is JSON text. A value that starts with `@` names a UTF-8 file: the rest of the
-value is the path, and the file holds the JSON text. LTBridge reads the value one time, at the
+value is the path, and the file holds the JSON text. A relative path is relative to the working
+directory of the process. LTBridge reads the value one time, at the
 start of the process. A change needs a restart.
 
 ```json
@@ -245,11 +282,14 @@ start of the process. A change needs a restart.
 | `cachedInput` | rate | cost of one prompt token that the engine took from its cache |
 | `output` | rate | cost of one output token (reasoning tokens included) |
 | `bands` | array, optional, can be empty | time bands with their own rates |
-| `noBandDates` | array of `YYYY-MM-DD`, optional | UTC dates on which no band applies (for example public holidays of the provider) |
+| `noBandDates` | array of `YYYY-MM-DD`, each a real calendar date, optional | UTC dates on which no band applies (for example public holidays of the provider) |
 | band `days` | array of distinct integers 1 to 7, not empty | ISO weekdays in UTC |
 | band `startHour` | integer 0 to 23 | first hour of the band, UTC |
 | band `endHour` | integer 1 to 24, above `startHour` | the band ends at the start of this hour, UTC |
 | band `input`, `cachedInput`, `output` | rate | the rates in the band |
+
+An **integer** in the table is a JSON number with no fraction and no exponent. A JSON `true` or
+`false` is not a valid integer (in Python a `bool` is an `int`, so the check must test for it).
 
 A **rate** is a JSON string that matches `[0-9]+(\.[0-9]+)?`, at most 32 characters. It is the
 price of 1,000,000 tokens in the currency of the price. A JSON number is not a valid rate,
@@ -262,11 +302,13 @@ LTBridge refuses the whole value when one of these is true:
   `cached_input` is an error).
 - two prices have the same `id`.
 - two bands of one price share a weekday and an hour.
-- a date in `noBandDates` is twice in the list.
+- a date in `noBandDates` is twice in the list, or is not a real calendar date (for example
+  `2027-02-30`).
 
 When LTBridge refuses the value, it logs one WARNING. The WARNING names the setting and the
 place of the first error (for example `models[0].bands[1].endHour`). Then LTBridge uses no price
-from either source, so no response has a cost. The server still starts. A table that LTBridge
+from either source, so no response has a cost from a price. A run with no engine call still
+sends `X-Translate-Cost: 0` (rule 6). The server still starts. A table that LTBridge
 reads only in part could give a wrong cost that nobody sees. A missing cost is visible.
 
 ### The engine's price
@@ -292,7 +334,8 @@ strings. OpenRouter uses the same field names.
 
 The object is usable only when all of these are true:
 
-- `prompt`, `completion` and `input_cache_read` are strings that match `[0-9]+(\.[0-9]+)?`.
+- `prompt`, `completion` and `input_cache_read` are strings that match `[0-9]+(\.[0-9]+)?`, each
+  with at most 32 characters, as a configured rate.
 - `currency` is a string that matches `[A-Z]{3}`.
 - each other member has the value `"0"` or `0`. A member with another value is a charge that
   LTBridge cannot compute (for example a charge per request). The object is then not usable.
@@ -312,7 +355,9 @@ does for `maxModelLen`. With the split off (`--no-split`), LTBridge reads no mod
 request, so only the configuration applies.
 
 Each call uses the price that LTBridge holds at the start of the call. A price that changes
-during a request applies to the calls that start after the change.
+during a request applies to the calls that start after the change. If two counted calls of one
+request have prices with different currencies or different sources, the cost group is absent
+(rule 7). A sum of costs in two currencies has no meaning.
 
 ## GET /bridge/info
 
@@ -328,8 +373,12 @@ for the model id of `model.id`, or when the configured table is not valid.
   "input": "0.15",
   "cachedInput": "0.003",
   "output": "0.60",
-  "bands": [{"days": [1, 2, 3, 4, 5], "startHour": 1, "endHour": 4,
-             "input": "0.30", "cachedInput": "0.006", "output": "1.20"}],
+  "bands": [
+    {"days": [1, 2, 3, 4, 5], "startHour": 1, "endHour": 4,
+     "input": "0.30", "cachedInput": "0.006", "output": "1.20"},
+    {"days": [1, 2, 3, 4, 5], "startHour": 6, "endHour": 10,
+     "input": "0.30", "cachedInput": "0.006", "output": "1.20"}
+  ],
   "noBandDates": []
 }
 ```
@@ -354,7 +403,9 @@ The footer of the page shows a "Cost" figure after the token figures. The figure
 `X-Translate-Cost` of all pieces, divided by 10^9, with the currency code. A piece that is a
 Gate cache hit adds 0. If one piece has no `X-Translate-Cost`, or two pieces have different
 currencies, the figure shows "not reported". It never shows 0 for a cost that is not known.
-When all pieces are cache hits, the figure shows 0. The page marks the figure as an estimate
+When all pieces are cache hits, the figure shows 0. A piece with `X-Translate-Cost: 0` and no
+currency does not count for the currency comparison. When no piece has a currency, the page
+shows 0 with no currency code. The page marks the figure as an estimate
 and shows the price date (`X-Translate-Cost-Date` or `price.effective`) when it has one. The
 design of the page is not part of this document.
 
@@ -371,9 +422,9 @@ worker proxy).
   `X-Translate-Cost-Protocol: 1` and `X-Translate-Cost: 0`, because nothing called the engine.
   It sends no other header of this family: no token header, no currency, no source and no date.
   It does not send the stored cost headers of the first request.
-- The Gate builds the two hit headers with the builder of `ltbridge.core.cost_headers`, as it
-  builds its protocol 1 headers with `ltbridge.core.stats_headers`. The Gate needs the LTBridge
-  release that has the family.
+- The Gate builds the two hit headers with `cost_headers(cost=0)` of `ltbridge.core.cost_headers`,
+  as it builds its protocol 1 headers with `stats_headers` of `ltbridge.core.stats_headers`. The
+  Gate needs the LTBridge release that has the family.
 - The Gate sends the hit headers under the conditions of its protocol 1 hit headers: its
   statistics switch is on and the request asked.
 
@@ -391,9 +442,10 @@ protocol 1. The rules of the check:
 3. The check tests `X-Translate-Tokens-In-Cached` and `X-Translate-Tokens-Reasoning` one by one.
    It drops a bad value alone.
 4. The check tests the cost group as one unit. If one present header of the group fails its form,
-   the check drops the four headers of the group. A cost without a valid currency must not
+   the check drops the four headers of the group. A cost with a currency of a bad form must not
    reach a client. The check does not test which headers of the group are present (the worker
-   owns that rule).
+   owns that rule). So a worker value `X-Translate-Cost: 5` with no currency and no source
+   reaches the client (see the sets of the examples file).
 5. Medusa sends the kept headers only on a `200` to a client that asked, with the headers of
    protocol 1, under its setting `MEDUSA_TRANSLATE_STATS`. There is no separate setting.
 6. Medusa adds no cost of its own and changes no value. The cost is that of the worker that
@@ -414,7 +466,7 @@ each hold a copy with the same content. A test in each project pins the SHA-256 
 file's content in its own constant:
 
 ```
-COST_EXAMPLES_SHA256 = "7d803732e54e84cfca4b5396383848a86a0570c6d55ce0f3e6c6ad4e13122e9f"
+COST_EXAMPLES_SHA256 = "dbe644a495d5be1fe88ca62511fe36abaca072599d018c8186ccdb529987d067"
 ```
 
 The value is the SHA-256 of `json.dumps(data, sort_keys=True, separators=(",", ":"),
@@ -471,6 +523,7 @@ The file content:
     {"name": "X-Translate-Cost", "value": "+5"},
     {"name": "X-Translate-Cost", "value": "18,010,950"},
     {"name": "X-Translate-Cost", "value": "١٢"},
+    {"name": "X-Translate-Cost", "value": "12\n"},
     {"name": "X-Translate-Cost-Currency", "value": ""},
     {"name": "X-Translate-Cost-Currency", "value": "usd"},
     {"name": "X-Translate-Cost-Currency", "value": "US"},
@@ -533,6 +586,11 @@ The file content:
       "about": "a Gate cache hit",
       "headers": {"X-Translate-Stats": "1", "X-Translate-Time-Ms": "3", "X-Translate-Cache": "hit", "X-Translate-Cost-Protocol": "1", "X-Translate-Cost": "0"},
       "kept": {"X-Translate-Cost-Protocol": "1", "X-Translate-Cost": "0"}
+    },
+    {
+      "about": "a cost with no currency and no source passes: the check does not test which group headers are present",
+      "headers": {"X-Translate-Stats": "1", "X-Translate-Cost-Protocol": "1", "X-Translate-Cost": "5"},
+      "kept": {"X-Translate-Cost-Protocol": "1", "X-Translate-Cost": "5"}
     },
     {
       "about": "a full set with a configured price",
@@ -673,13 +731,13 @@ document where the owner decisions are silent.
 | 12 | RULING | A missing cached or reasoning count is "not known". A cached count above the prompt count is not valid. | Some layers send empty detail objects. A 0 there would be a false value. |
 | 13 | RULING | An unknown cached count makes the cost absent only when the cached rate differs from the input rate. | The count is then not needed for an exact result. |
 | 14 | RULING | `prompt_tokens_details.cached_tokens` first, then `prompt_cache_hit_tokens`. | The first is the portable field. The second is the DeepSeek field. |
-| 15 | RULING | The band is the band at the start of the call, by the system clock in UTC. | The start is known before the answer. Providers do not state their rule. |
+| 15 | RULING | The band is the band at the start of the call, by the system clock in UTC. | LTBridge knows the start before the answer. Providers do not state their rule. |
 | 16 | RULING | Exact decimals, sum of exact call costs, one rounding half up at the end. | It gives the same whole number in each language and no rounding drift over many calls. |
 | 17 | RULING | Configuration is one JSON value in `--prices` / `LTBRIDGE_PRICES`, or `@path` to a file. Rates are decimal strings per 1,000,000 tokens. | A band table does not fit flat flags. Strings keep decimals exact. Per 1,000,000 is how providers publish prices. |
-| 18 | RULING | A configuration with any error is refused whole, with one WARNING. No source gives a cost then. The server starts. | A table read in part gives a wrong cost in silence. A missing cost is visible. |
+| 18 | RULING | LTBridge refuses a configuration with any error as a whole, with one WARNING. No source gives a cost then. The server starts. A run with no engine call still sends `X-Translate-Cost: 0`. | A table that LTBridge uses in part gives a wrong cost in silence. A missing cost is visible. |
 | 19 | RULING | Unknown fields in the configuration are errors. | A typo in a rate name must not give a wrong cost. |
 | 20 | RULING | `noBandDates` lists UTC dates on which no band applies. LTBridge has no built-in holiday list. | Providers publish no holiday list in a machine form. The operator can add the dates. |
-| 21 | RULING | `effective` is required, shown, and never compared with the clock. | The date tells how old the price is. A switch at a date would add a second price per id. |
+| 21 | RULING | The configuration must give `effective`. LTBridge shows it and never compares it with the clock. | The date tells how old the price is. A switch at a date would add a second price per id. |
 | 22 | RULING | A configured price wins over the engine's price for the same id, as a whole. | The operator's statement is explicit. The engine's price is a default. |
 | 23 | RULING | The key is the model id that LTBridge sends, as an exact string. The `model` of the answer is not compared. | It is the id that LTBridge knows before the call. A provider can answer with a version name. |
 | 24 | RULING | The engine's price comes from the same model-list read as `max_model_len`, refreshed after 60 seconds on its own age. No fallback to the first row. A failed read keeps the last price. | No new kind of engine call. The price of another model is never used. |
@@ -688,8 +746,13 @@ document where the owner decisions are silent.
 | 27 | RULING | `/bridge/info` always has `price`, `null` when there is no price. | A page can tell "no price" from an older server that has no field. |
 | 28 | RULING | The page shows "not reported" when one piece has no cost or the currencies differ. | A part sum shown as the whole is a false value. |
 | 29 | RULING | On a hit the Gate sends only the marker and `Cost: 0`. It does not send the stored cost. | The stored cost is that of the first request, not of this one. |
-| 30 | RULING | Medusa keeps the family only with both markers. Token headers are checked alone. The cost group is all or nothing on form. | A cost must not reach a client without its currency. The token counts do not depend on each other. |
+| 30 | RULING | Medusa keeps the family only with both markers. Medusa checks each token header alone. The cost group is all or nothing on form. Medusa does not test which headers of the group are present. | A cost with a currency of a bad form must not reach a client. The worker owns the rule of which headers are present. The token counts do not depend on each other. |
 | 31 | RULING | No separate switch in LTBridge, the Gate or Medusa. | The family follows the statistics switch. With no price, the cost is absent. |
-| 32 | RULING | Names of the modules: `ltbridge.core.cost_headers` and `medusa/manager/worker_cost.py`. Examples file `tests/fixtures/cost_headers_examples.json` with `COST_EXAMPLES_SHA256`. | The Gate imports the LTBridge module, so its name is part of the contract. |
+| 32 | RULING | Names of the modules: `ltbridge.core.cost_headers` and `medusa/manager/worker_cost.py`. The builder is `cost_headers(*, cost, currency, source, date, tokens_in_cached, tokens_reasoning)`. Examples file `tests/fixtures/cost_headers_examples.json` with `COST_EXAMPLES_SHA256`. | The Gate imports the LTBridge builder, so its name and its arguments are part of the contract. |
 | 33 | RULING | A run that raised sends only `X-Translate-Cost-Protocol` from this family. | Protocol 1 sends only its marker and the time there. The counts are not known. |
 | 34 | RULING | Medusa reports the cost of the worker that served. A failed attempt on another worker is not in it. | Medusa runs no engine and adds no cost of its own. |
+| 35 | RULING | A run with no engine call follows rule 6 (`X-Translate-Cost: 0`) with or without a price. Rule 7 applies only to a run with one or more calls. | No call means no charge, whatever the price table. |
+| 36 | RULING | Two counted calls of one request with prices of different currencies or different sources make the cost group absent. | A sum of costs in two currencies has no meaning. One source header cannot name two sources. |
+| 37 | RULING | An engine rate has the limit of a configured rate: at most 32 characters. | The engine is a remote input. The limit keeps the products and the sum exact at 60 digits. |
+| 38 | RULING | Each `noBandDates` entry is a real calendar date. A relative `@` path is relative to the working directory. A JSON boolean is not a valid integer. | The implementer makes no choice about these inputs. |
+| 39 | RULING | Each form matches the whole value (`re.fullmatch`). | A check with `$` accepts a value with an LF at the end. |
