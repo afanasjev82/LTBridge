@@ -44,6 +44,8 @@ class Reply:
     completion_tokens: int | None = None
     #: False: the answer has no ``usage`` object.
     usage: bool = True
+    #: More members of ``usage`` (detail objects of cost protocol 1, for example).
+    usage_extra: dict[str, Any] | None = None
 
 
 def unit_text(payload: dict[str, Any]) -> str:
@@ -88,6 +90,9 @@ class FakeEngine:
             yielding to the event loop; above 0 concurrent counts overlap, as with real I/O).
         tokenize_hang_after: None, or the number of ``/tokenize`` calls that answer; every
             later one hangs.
+        pricing: the ``pricing`` member of the model row of ``/v1/models`` (None: absent). A
+            test can change it between reads.
+        model_rows: more rows of ``/v1/models``, after the row of model ``m``.
     """
 
     def __init__(
@@ -100,7 +105,11 @@ class FakeEngine:
         timeout_early_s: float | None = None,
         tokenize_delay_s: float = 0.0,
         tokenize_hang_after: int | None = None,
+        pricing: Any = None,
+        model_rows: Sequence[dict[str, Any]] = (),
     ) -> None:
+        self.pricing = pricing
+        self.model_rows = list(model_rows)
         self.reply = reply
         self.max_model_len = max_model_len
         self.tokenize = tokenize
@@ -141,7 +150,9 @@ class FakeEngine:
         row: dict[str, Any] = {"id": "m"}
         if self.max_model_len is not None:
             row["max_model_len"] = self.max_model_len
-        return self._response("GET", url, 200, {"data": [row]})
+        if self.pricing is not None:
+            row["pricing"] = self.pricing
+        return self._response("GET", url, 200, {"data": [row, *self.model_rows]})
 
     async def _tokenize(self, url: str, payload: dict[str, Any]) -> httpx.Response:
         self.tokenize_calls += 1
@@ -205,6 +216,7 @@ class FakeEngine:
             usage: dict[str, Any] = {"prompt_tokens": prompt_tokens}
             if reply.completion_tokens is not None:
                 usage["completion_tokens"] = reply.completion_tokens
+            usage.update(reply.usage_extra or {})
             body["usage"] = usage
         return self._response("POST", url, 200, body)
 

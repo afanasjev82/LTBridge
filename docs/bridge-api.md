@@ -34,6 +34,16 @@ It needs no key. A page reads `keyRequired` here to know that it must ask for on
   "keyRequired": false,
   "limits": {"parallel": 16, "planBytes": 5000000, "requestBytes": 131072},
   "model": {"id": "hy-mt3-7b", "maxModelLen": 8192},
+  "price": {
+    "source": "engine",
+    "currency": "USD",
+    "effective": null,
+    "input": "0.15",
+    "cachedInput": "0.003",
+    "output": "0.6",
+    "bands": [],
+    "noBandDates": []
+  },
   "version": "0.5.0"
 }
 ```
@@ -48,7 +58,19 @@ It needs no key. A page reads `keyRequired` here to know that it must ask for on
 | `limits.requestBytes` | `--char-limit`: the largest text, in UTF-8 bytes, that `/translate` accepts. |
 | `model.id` | The name of the model, as the server knows it. An empty string when it is not known yet. |
 | `model.maxModelLen` | The context length that the engine reported, or `null` when the split is off or the engine did not report it. |
+| `price` | The price of the model `model.id` (v0.6.0), or `null` when there is no price for that id or when the configured table (`--prices`) is not valid. The field is always present: a page can tell "no price" from an older server. The rules are in `docs/cost-headers.md`. |
+| `price.source` | `config` (the `--prices` table) or `engine` (the `pricing` object of the model's row in the engine's `GET /v1/models`), as `X-Translate-Cost-Source`. A configured price wins over the engine's price for the same id. With the split off, only the configuration applies. |
+| `price.currency` | The currency of the price, 3 capital letters. LTBridge never converts it. |
+| `price.effective` | The configured date of the price (`YYYY-MM-DD`), or `null` for a price from the engine. |
+| `price.input`, `price.cachedInput`, `price.output` | The base rates per 1,000,000 tokens, as decimal strings: a prompt token that the engine did not take from its cache, a cached prompt token, an output token. A configured price shows its strings as the configuration writes them. A price from the engine shows its rates per token multiplied by 1,000,000, with no exponent and no trailing zeros. |
+| `price.bands` | The configured time bands (`days`, `startHour`, `endHour` in UTC, and their three rates), or `[]`. |
+| `price.noBandDates` | The configured UTC dates on which no band applies, or `[]`. |
 | `version` | The installed `ltbridge` version. |
+
+The price is an estimate to show to a person, not for accounting. The cost of a request comes in
+the response headers of `/translate` (`X-Translate-Cost` and its group, `docs/cost-headers.md`).
+`GET /bridge/info` waits for the first read of the engine's model list as it does for
+`maxModelLen`.
 
 ## POST /translate_plan
 

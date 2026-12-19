@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime
 import html
 import logging
 import time
@@ -36,7 +37,7 @@ from dataclasses import dataclass
 import httpx
 
 from ..config import Config
-from ..core import sizing
+from ..core import prices, sizing
 from ..core.checks import (
     CHECK_CUT,
     CHECK_HIDDEN,
@@ -93,6 +94,7 @@ from .optional import (
     defer,
     rendered,
 )
+from .pricing import Pricing
 
 #: After this many engine failures in one request (retries count), no new call starts.
 MAX_ENGINE_FAILURES = 3
@@ -288,11 +290,13 @@ class _Run:
         llm: LLMClient,
         engine: EngineInfo,
         started: float,
+        pricing: Pricing | None = None,
     ):
         self.job = job
         self.config = config
         self.llm = llm
         self.engine = engine
+        self.pricing = pricing
         self.semaphore = asyncio.Semaphore(max(1, config.split_parallel))
         self.max_calls = max(1, config.split_max_calls)
         self.max_counts = MAX_COUNTS_PER_REQUEST_FACTOR * self.max_calls
@@ -337,6 +341,8 @@ class _Run:
         self.completion_tokens = 0
         self.answers = 0
         self.usage_complete = True
+        #: Cost protocol 1 (v0.6.0): the token kinds and the cost of the same answers.
+        self.tally = prices.CostTally()
         #: Set at the first failed call of the optional phase: no later optional call starts.
         self.optional_stopped = False
         #: Set at the first exception of defer: later ones write no more WARNING lines.
@@ -372,14 +378,35 @@ class _Run:
             optional_kept_chars=self.optional_kept_chars,
             prompt_tokens=self._usage_sum(self.prompt_tokens),
             completion_tokens=self._usage_sum(self.completion_tokens),
+            cached_tokens=self.tally.cached_tokens,
+            reasoning_tokens=self.tally.reasoning_tokens,
+            cost=self.tally.cost,
         )
 
     def _usage_sum(self, total: int) -> int | None:
         """``total``, or None when no answer came or one answer lacked a count."""
         return total if self.answers and self.usage_complete else None
 
-    def _count_usage(self, done: Completion) -> None:
-        """Add the token counts of one engine answer to the request's sums."""
+    def _call_price(self) -> tuple[prices.Price | None, datetime.datetime]:
+        """The price held at the start of a call and the start in UTC (cost protocol 1)."""
+        start = prices.utc_now()
+        price = None if self.pricing is None else self.pricing.price_for(self.llm.model)
+        return price, start
+
+    def _count_usage(
+        self, done: Completion, at_start: tuple[prices.Price | None, datetime.datetime]
+    ) -> None:
+        """Add the token counts of one engine answer to the request's sums, and its cost at the
+        price held at the start of its call."""
+        price, start = at_start
+        self.tally.add(
+            price=price,
+            start=start,
+            prompt=done.prompt_tokens,
+            completion=done.completion_tokens,
+            cached=done.cached_tokens,
+            reasoning=done.reasoning_tokens,
+        )
         self.answers += 1
         if done.prompt_tokens is None or done.completion_tokens is None:
             self.usage_complete = False
@@ -973,8 +1000,9 @@ class _Run:
         if deadline is None:
             async with self._slot(held):
                 self._start(bounded=bounded)
+                at_start = self._call_price()
                 done = await self.llm.complete(prompt.system, prompt.user, cap)
-                self._count_usage(done)
+                self._count_usage(done, at_start)
                 return done
         running = False
         window = asyncio.timeout(self._left(deadline))
@@ -982,10 +1010,11 @@ class _Run:
             async with window, self._slot(held):
                 self._start(bounded=True)
                 running = True
+                at_start = self._call_price()
                 done = await self.llm.complete(
                     prompt.system, prompt.user, cap, timeout_s=self._left(deadline)
                 )
-                self._count_usage(done)
+                self._count_usage(done, at_start)
                 return done
         except TimeoutError:
             if not window.expired():
@@ -1078,6 +1107,7 @@ async def run_translation(
     engine: EngineInfo,
     observer: TranslateObserver | None = None,
     started: float | None = None,
+    pricing: Pricing | None = None,
 ) -> RunResult:
     """Translate ``job.q``: whole when it fits, else in counted units; check, repair, join.
 
@@ -1087,9 +1117,12 @@ async def run_translation(
     is ``q`` itself with the reason ``llm_timeout``. Cancelling it cancels every running
     engine call. Calls :func:`~.observer.publish` exactly once when it returns or raises,
     never when it is cancelled.
+
+    ``pricing`` gives the price of each call at its start (cost protocol 1); None: no call has
+    a price, so the stats have no cost.
     """
     started = time.monotonic() if started is None else started
-    run = _Run(job, config, llm, engine, started)
+    run = _Run(job, config, llm, engine, started, pricing)
     try:
         translated, fallback, untranslated = await run.execute()
     except Exception:  # a cancellation is a BaseException: never published

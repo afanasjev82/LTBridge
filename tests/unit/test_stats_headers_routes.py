@@ -118,6 +118,8 @@ async def test_asked_fast_text() -> None:
         "x-translate-repairs": "0",
         "x-translate-tokens-in": "11",
         "x-translate-tokens-out": "7",
+        # Cost protocol 1 (v0.6.0): the marker only, with no price and no detail counts.
+        "x-translate-cost-protocol": "1",
     }
     assert b"".join(chunks) == b"".join(plain)
 
@@ -150,6 +152,8 @@ async def test_asked_slow_text_is_one_response(monkeypatch: pytest.MonkeyPatch) 
         "x-translate-repairs": "0",
         "x-translate-tokens-in": "11",
         "x-translate-tokens-out": "7",
+        # Cost protocol 1 (v0.6.0): the marker only, with no price and no detail counts.
+        "x-translate-cost-protocol": "1",
     }
 
 
@@ -188,6 +192,7 @@ async def test_asked_with_the_split_off() -> None:
         "x-translate-calls",
         "x-translate-tokens-in",
         "x-translate-tokens-out",
+        "x-translate-cost-protocol",
     }
     assert got["x-translate-calls"] == "1"
     assert got["x-translate-tokens-in"] == "11"
@@ -205,7 +210,13 @@ async def test_asked_same_source_and_target() -> None:
     assert (status, streamed, chunks) == (200, False, [b'{"translatedText":"orig"}'])
     got = stats(h)
     assert _DIGITS.fullmatch(got.pop("x-translate-time-ms"))
-    assert got == {"x-translate-stats": "1", "x-translate-calls": "0"}
+    # Cost protocol 1, rule 6: no engine call, so the cost 0 and no other cost header.
+    assert got == {
+        "x-translate-stats": "1",
+        "x-translate-calls": "0",
+        "x-translate-cost-protocol": "1",
+        "x-translate-cost": "0",
+    }
     assert engine.chats == []
 
 
@@ -227,7 +238,10 @@ async def test_asked_slow_failure_is_the_fallback_body(
     assert status == 200 == plain_status
     assert streamed is False
     assert _body(chunks) == _body(plain)
-    assert set(stats(h)) == {"x-translate-stats", "x-translate-time-ms"}
+    # Cost protocol 1, exact value 7: a run that raised has only the marker of the family.
+    got = stats(h)
+    assert set(got) == {"x-translate-stats", "x-translate-time-ms", "x-translate-cost-protocol"}
+    assert got["x-translate-cost-protocol"] == "1"
 
 
 async def test_asked_fast_failure_is_the_error_of_today() -> None:
@@ -445,6 +459,7 @@ async def test_no_token_count_gives_no_token_header() -> None:
         "x-translate-calls",
         "x-translate-units",
         "x-translate-repairs",
+        "x-translate-cost-protocol",
     }
 
 

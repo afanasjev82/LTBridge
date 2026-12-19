@@ -15,6 +15,8 @@ from typing import Protocol
 
 from prometheus_client import CollectorRegistry, Counter
 
+from ..core.prices import Cost
+
 OUTCOME_OK = "ok"
 OUTCOME_MARKED = "marked"
 OUTCOME_RAISED = "raised"
@@ -60,6 +62,12 @@ class TranslateStats:
             (refused answers included); None when no call gave an answer or one answer had
             no prompt count or no output count.
         completion_tokens: the same sum of the output counts; None in the same cases.
+        cached_tokens: the sum of the cached prompt counts over the same answers; None when no
+            answer came or one answer had no cached count (v0.6.0, ``docs/cost-headers.md``).
+        reasoning_tokens: the same sum of the reasoning counts; None in the same cases.
+        cost: the cost of the counted calls; None when it is not known (rules 5 and 7). A
+            request with no engine call has the cost 0 by rule 6, which the server sends from
+            ``calls``.
     """
 
     fmt: str
@@ -85,6 +93,9 @@ class TranslateStats:
     optional_kept_chars: int = 0
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    cached_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    cost: Cost | None = None
 
 
 class TranslateObserver(Protocol):

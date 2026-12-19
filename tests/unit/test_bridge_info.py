@@ -33,6 +33,7 @@ def test_info_body() -> None:
         "keyRequired": False,
         "limits": {"parallel": 16, "planBytes": 5_000_000, "requestBytes": 131072},
         "model": {"id": "m", "maxModelLen": 8192},
+        "price": None,
         "version": metadata.version("ltbridge"),
     }
     config = _config(split_parallel=16, char_limit=131072)

@@ -12,6 +12,7 @@ pieces of a long text, and ``/bridge/info`` says what this server can do.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import logging
@@ -32,7 +33,7 @@ from litestar.status_codes import (
 )
 
 from ..config import Config
-from ..core import errors, stats_headers
+from ..core import cost_headers, errors, prices, stats_headers
 from ..core.formatting import improve_formatting
 from ..core.languages import LANGUAGES, DetectionResult, detect_language, get_language_by_code
 from ..core.prompt import PromptBuilder
@@ -41,6 +42,7 @@ from ..llm_client import Completion, LLMClient
 from ..pipeline.engine import EngineInfo
 from ..pipeline.observer import TranslateObserver, TranslateStats
 from ..pipeline.plan import Piece, Plan, Sizing, build_plan, size_plan
+from ..pipeline.pricing import Pricing
 from ..pipeline.runner import make_job, run_translation
 from .banner import _pkg_version
 from .plan_queue import RETRY_AFTER_S, PlanQueue
@@ -448,11 +450,22 @@ class _RunCounts:
     """The counts of one ``/translate`` run, filled by its ``work()`` (v0.4.0).
 
     ``stats``: the split runner's statistics (split on). ``completion``: the one engine call
-    (split off). Both stay None when the run raised.
+    (split off). Both stay None when the run raised. ``tally``: the token kinds and the cost of
+    ``completion`` (v0.6.0, cost protocol 1).
     """
 
     stats: TranslateStats | None = None
     completion: Completion | None = None
+    tally: prices.CostTally | None = None
+
+
+def _with_cost(p1: dict[str, str], **counts: Any) -> dict[str, str]:
+    """The protocol 1 headers ``p1`` and, after them, the cost headers of a run that returned a
+    result (``prices.cost_arguments`` of ``counts``). The two token kinds come only with the
+    token pair of ``p1``."""
+    tokens_pair = stats_headers.H_TOKENS_IN in p1 and stats_headers.H_TOKENS_OUT in p1
+    args = prices.cost_arguments(tokens_pair=tokens_pair, **counts)
+    return {**p1, **cost_headers.cost_headers(**args)}
 
 
 def create_router(
@@ -473,6 +486,8 @@ def create_router(
     switch off neither is used and ``/translate`` is v0.1.6 byte for byte.
     """
     engine = EngineInfo(llm_client) if config.split_enabled else None
+    # v0.6.0: the price table is read one time, here (docs/cost-headers.md, "Configuration").
+    pricing = Pricing(prices.read_price_setting(config.prices), engine)
     plans = PlanQueue()
     version = _pkg_version("ltbridge", "0.0.0")
 
@@ -640,7 +655,13 @@ def create_router(
                     content=_result_body(q),
                     status_code=HTTP_200_OK,
                     media_type="application/json",
-                    headers=stats_headers.stats_headers(time_ms=_elapsed_ms(), calls=0),
+                    headers=_with_cost(
+                        stats_headers.stats_headers(time_ms=_elapsed_ms(), calls=0),
+                        calls=0,
+                        cached_tokens=None,
+                        reasoning_tokens=None,
+                        cost=None,
+                    ),
                 )
             return Response(
                 content=_result_body(q), status_code=HTTP_200_OK, media_type="application/json"
@@ -662,8 +683,22 @@ def create_router(
 
                 async def work() -> dict[str, Any]:
                     # `complete` sends the engine request of `translate` and keeps the counts.
+                    # The price is the one held at the start of the call (configured only:
+                    # with the split off no model list is read for a request).
+                    start = prices.utc_now()
+                    price = pricing.price_for(llm_client.model)
                     done = await llm_client.complete(prompt.system, prompt.user, cap)
+                    tally = prices.CostTally()
+                    tally.add(
+                        price=price,
+                        start=start,
+                        prompt=done.prompt_tokens,
+                        completion=done.completion_tokens,
+                        cached=done.cached_tokens,
+                        reasoning=done.reasoning_tokens,
+                    )
                     counts.completion = done
+                    counts.tally = tally
                     return _result_body(done.text)
 
             else:
@@ -700,6 +735,7 @@ def create_router(
                     engine=split_engine,
                     observer=observer,
                     started=time.monotonic(),
+                    pricing=pricing,
                 )
                 counts.stats = result.stats
                 return _result_body(
@@ -752,26 +788,43 @@ def create_router(
             def headers_for(raised: bool) -> dict[str, str]:
                 # `llm_client.model` is read here, per request: an embedder can fill it in
                 # after `create_router`. Never `q` or the translation.
-                run, done = counts.stats, counts.completion
+                # The cost headers (v0.6.0, docs/cost-headers.md) follow the headers of
+                # protocol 1; a run that raised has only their marker.
+                run, done, tally = counts.stats, counts.completion, counts.tally
                 if not raised and run is not None:
-                    return stats_headers.stats_headers(
-                        time_ms=_elapsed_ms(),
-                        model=llm_client.model,
+                    return _with_cost(
+                        stats_headers.stats_headers(
+                            time_ms=_elapsed_ms(),
+                            model=llm_client.model,
+                            calls=run.calls,
+                            units=run.units_cut,
+                            repairs=run.repairs,
+                            tokens_in=run.prompt_tokens,
+                            tokens_out=run.completion_tokens,
+                        ),
                         calls=run.calls,
-                        units=run.units_cut,
-                        repairs=run.repairs,
-                        tokens_in=run.prompt_tokens,
-                        tokens_out=run.completion_tokens,
+                        cached_tokens=run.cached_tokens,
+                        reasoning_tokens=run.reasoning_tokens,
+                        cost=run.cost,
                     )
-                if not raised and done is not None:
-                    return stats_headers.stats_headers(
-                        time_ms=_elapsed_ms(),
-                        model=llm_client.model,
+                if not raised and done is not None and tally is not None:
+                    return _with_cost(
+                        stats_headers.stats_headers(
+                            time_ms=_elapsed_ms(),
+                            model=llm_client.model,
+                            calls=1,
+                            tokens_in=done.prompt_tokens,
+                            tokens_out=done.completion_tokens,
+                        ),
                         calls=1,
-                        tokens_in=done.prompt_tokens,
-                        tokens_out=done.completion_tokens,
+                        cached_tokens=tally.cached_tokens,
+                        reasoning_tokens=tally.reasoning_tokens,
+                        cost=tally.cost,
                     )
-                return stats_headers.stats_headers(time_ms=_elapsed_ms())
+                return {
+                    **stats_headers.stats_headers(time_ms=_elapsed_ms()),
+                    **cost_headers.cost_headers(),
+                }
 
             return await respond_with_stats(
                 work(),
@@ -890,6 +943,15 @@ def create_router(
     @get("/bridge/info", name="bridge_info")
     async def bridge_info() -> dict[str, Any]:
         # No key check: a page reads `keyRequired` here to know that it must ask for one.
+        # The limit and the price come from one read of the model list; the two waits for
+        # its first read run together, so the answer waits at most one FIRST_READ_WAIT_S.
+        model_id = llm_client.model or ""
+        if engine is None:
+            max_model_len, price = None, await pricing.info_price(model_id)
+        else:
+            max_model_len, price = await asyncio.gather(
+                engine.model_limit(), pricing.info_price(model_id)
+            )
         return {
             "features": {
                 "modelSelect": False,
@@ -904,9 +966,11 @@ def create_router(
             },
             "model": {
                 # An embedder can have a client with no model name yet (None).
-                "id": llm_client.model or "",
-                "maxModelLen": None if engine is None else await engine.model_limit(),
+                "id": model_id,
+                "maxModelLen": max_model_len,
             },
+            # v0.6.0: the price of the model id (docs/cost-headers.md, "GET /bridge/info").
+            "price": prices.price_info(price),
             "version": version,
         }
 
