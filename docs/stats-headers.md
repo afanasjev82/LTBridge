@@ -3,6 +3,7 @@
 This file states protocol version 1. LTBridge owns this text. Medusa's ADR-0056 links to it.
 The code of the protocol is `backend/src/ltbridge/core/stats_headers.py`. Medusa has a twin of
 the form check in `medusa/manager/worker_stats.py`. The two must change together.
+The cost headers (`docs/cost-headers.md`) are a separate family. They do not change protocol 1.
 
 ## Request
 
