@@ -338,12 +338,14 @@ The object is usable only when all of these are true:
 
 - `prompt`, `completion` and `input_cache_read` are strings that match `[0-9]+(\.[0-9]+)?`, each
   with at most 32 characters, as a configured rate.
-- `currency` is a string that matches `[A-Z]{3}`.
+- `currency` is absent, or it is a string that matches `[A-Z]{3}`.
 - each other member has the value `"0"` or `0`. A member with another value is a charge that
   LTBridge cannot compute (for example a charge per request). The object is then not usable.
 
-An object without `currency` is not usable. LTBridge does not take USD as a default. For a
-server that sends no currency, put the price in the configuration.
+An object without the member `currency` has the currency `USD`. OpenRouter sends no currency
+member, and its rates are in US dollars. A `currency` member that is present with another form
+(`null`, an empty string, lower case letters) makes the object not usable. For a server with
+prices in another currency and no currency member, put the price in the configuration.
 
 A price from the engine has no time bands and no date.
 
@@ -744,7 +746,7 @@ document where the owner decisions are silent.
 | 23 | RULING | The key is the model id that LTBridge sends, as an exact string. The `model` of the answer is not compared. | It is the id that LTBridge knows before the call. A provider can answer with a version name. |
 | 24 | RULING | The engine's price comes from the same model-list read as `max_model_len`, refreshed after 60 seconds on its own age. No fallback to the first row. A failed read keeps the last price. | No new kind of engine call. The price of another model is never used. |
 | 25 | RULING | With the split off there is no engine price. | That path reads no model list during a request. |
-| 26 | RULING | An engine object needs `currency`. A member with a non-zero value that LTBridge does not know makes the object not usable. | No default currency. A charge that LTBridge cannot compute must not give a low cost in silence. |
+| 26 | OWNER | An engine object without the member `currency` has the currency `USD`. A `currency` of a bad form, or a member with a non-zero value that LTBridge does not know, makes the object not usable. | OpenRouter sends no currency member and its rates are in US dollars (owner, 2026-12-19). A charge that LTBridge cannot compute must not give a low cost in silence. |
 | 27 | RULING | `/bridge/info` always has `price`, `null` when there is no price. | A page can tell "no price" from an older server that has no field. |
 | 28 | RULING | The page shows "not reported" when one piece has no cost or the currencies differ. | A part sum shown as the whole is a false value. |
 | 29 | RULING | On a hit the Gate sends only the marker and `Cost: 0`. It does not send the stored cost. | The stored cost is that of the first request, not of this one. |
