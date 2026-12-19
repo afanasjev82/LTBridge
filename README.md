@@ -367,6 +367,42 @@ embedder that wraps the handler can record the case itself.
 The switch is `--stats-headers` / `--no-stats-headers` (`LTBRIDGE_STATS_HEADERS`, default on).
 With the switch off, LTBridge ignores the request header.
 
+### Cost headers
+
+From v0.6.0 a statistics response also has the cost headers (cost protocol 1; the full text is
+[docs/cost-headers.md](docs/cost-headers.md)). The request header is the same
+`X-Translate-Stats: 1`, and the headers of protocol 1 do not change.
+
+| Header | Value |
+|---|---|
+| `X-Translate-Cost-Protocol` | `1`, in each statistics response |
+| `X-Translate-Tokens-In-Cached` | prompt tokens that the engine took from its cache |
+| `X-Translate-Tokens-Reasoning` | output tokens that the model used to think |
+| `X-Translate-Cost` | the estimated cost in whole nano-units (10^-9) of the currency |
+| `X-Translate-Cost-Currency` | the currency of the price, 3 capital letters |
+| `X-Translate-Cost-Source` | `config` (the `--prices` table) or `engine` (the engine's model list) |
+| `X-Translate-Cost-Date` | the date of a configured price, only with `config` |
+
+The cost is an estimate from the token counts and a price, not a bill. With no price, or with a
+count that is not known, the cost group is absent. A request with no engine call gets
+`X-Translate-Cost: 0` alone. LTBridge never converts a currency.
+
+The price comes from `--prices` (`LTBRIDGE_PRICES`): a JSON table, or `@` and a file path. Each
+row has the model id, the currency, the date, the three rates per 1,000,000 tokens as decimal
+strings, and optional time bands in UTC:
+
+```json
+{"models": [{"id": "deepseek-flash", "currency": "USD", "effective": "2026-09-10",
+             "input": "0.15", "cachedInput": "0.003", "output": "0.60"}]}
+```
+
+A table that is not valid gives no price of either source, and one `WARNING` names the setting
+and the place of the error, not the value. With no configured price for the model id, LTBridge
+uses the `pricing` object of that model's row in the engine's `GET /v1/models` (vLLM), read
+again after 60 s. `GET /bridge/info` shows the price in its `price` field
+([docs/bridge-api.md](docs/bridge-api.md)). The page shows the sum of its pieces as the Cost
+figure, marked as an estimate.
+
 ## Long texts for the page
 
 A client can cut a long text itself and send the pieces one by one. `POST /translate_plan`
@@ -430,6 +466,7 @@ compares it with a build in a container.
 | `--html-texts` / `--no-html-texts` | on | On HTML that is cut (a long text, or the repair of a failed short answer), also translate the text attributes of copied tags (`alt`, `title`, `placeholder`, ...), after all visible text, only when no visible part was filled, for at most 60 s. A piece that fails keeps its source text and gets no `fallback` mark; it is counted in the log line (`attr=`, `script=`, `kept_chars=`) and in the `ltbridge_translate_attr_*`, `ltbridge_translate_script_*` and `ltbridge_translate_optional_kept_chars` metrics. Off = these are copied as in v0.2.1. Also `LTBRIDGE_HTML_TEXTS`: on for `1`/`true`/`on`/`yes`, off for `0`/`false`/`off`/`no`, unset or empty is the default, any other value is off with one `WARNING`. See [HTML texts](#html-texts). |
 | `--html-script-texts` / `--no-html-script-texts` | off | With `--html-texts`, also translate the proven sentence-like strings of JavaScript and JSON-LD scripts. Off = each script keeps its source body. Also `LTBRIDGE_HTML_SCRIPT_TEXTS`, read like `LTBRIDGE_HTML_TEXTS`. |
 | `--stats-headers` / `--no-stats-headers` | on | A client that sends `X-Translate-Stats: 1` gets the numbers of its request as response headers (`docs/stats-headers.md`). Also `LTBRIDGE_STATS_HEADERS`, read fail-safe: off only for `0`/`false`/`off`/`no`, anything else is on. |
+| `--prices` | empty | The price table for the cost headers: JSON, or `@` and a file path (`docs/cost-headers.md`). Empty = no configured price. Also `LTBRIDGE_PRICES`. |
 | `--plan-char-limit` | `5000000` | Largest text in UTF-8 bytes that `POST /translate_plan` accepts; 0 = no limit. `/translate` keeps `--char-limit`. Also `LTBRIDGE_PLAN_CHAR_LIMIT`. |
 | `--workers` | `1` | Granian worker processes. **Warning:** `N>1` currently breaks `/metrics` — each worker is a separate process with its own metrics registry, so scraped counters are not aggregated and are not monotonically increasing. Leave at `1` for any deployment that scrapes `/metrics`; raise it only for a concurrency benchmark |
 | `--verbose`, `-v` | off | Verbose logging |

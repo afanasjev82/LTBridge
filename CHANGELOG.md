@@ -2,6 +2,15 @@
 
 Each release has one section. For versions before 0.4.1, read the messages of the git tags.
 
+## Unreleased
+
+### Added
+
+- **api:** cost headers, cost protocol 1 (`docs/cost-headers.md`). A request with `X-Translate-Stats: 1` also gets `X-Translate-Cost-Protocol: 1`, the cached and reasoning token counts, and the estimated cost with its currency, source and price date. The headers of protocol 1 do not change.
+- **config:** `--prices` / `LTBRIDGE_PRICES`, a price table per model id with optional time bands in UTC. A price from the engine's model list is used when the table has no price for the model.
+- **api:** `GET /bridge/info` has the field `price`.
+- **page:** the Cost figure in the footer: the sum of the pieces, marked as an estimate.
+
 ## 0.5.1 - 2026-12-19
 
 ### Added
