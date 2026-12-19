@@ -11,6 +11,21 @@ Each release has one section. For versions before 0.4.1, read the messages of th
 - **api:** `GET /bridge/info` has the field `price`.
 - **page:** the Cost figure in the footer: the sum of the pieces, marked as an estimate.
 
+## 0.6.0 - 2026-12-19
+
+### Added
+
+- Cost headers protocol 1 (`docs/cost-headers.md`). A request that sends `X-Translate-Stats: 1` now also gets
+  the cached and reasoning token counts and an estimated cost in whole nano-units, with its currency, source
+  and price date. Protocol 1 of the statistics headers does not change.
+- A price table: `--prices` or `LTBRIDGE_PRICES` (JSON, rates per 1,000,000 tokens, optional UTC time bands).
+  Without it, LTBridge uses the `pricing` object of the engine's `GET /v1/models` when the engine gives one
+  (vllm-serve v1.1.0 and later). An engine price with no currency is in USD.
+- The cost is computed for each engine call at the time of the call, with exact decimals, and rounded one time.
+  It is an estimate for display, not for accounting.
+- `GET /bridge/info` has a new field `price`: the price in use, or `null`.
+- The page shows a Cost figure in the footer after the token figures.
+
 ## 0.5.1 - 2026-12-19
 
 ### Added
