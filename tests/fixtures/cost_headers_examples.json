@@ -1,0 +1,122 @@
+{
+  "protocol": 1,
+  "pass": [
+    {"name": "X-Translate-Cost-Protocol", "value": "1"},
+    {"name": "X-Translate-Tokens-In-Cached", "value": "0"},
+    {"name": "X-Translate-Tokens-In-Cached", "value": "576"},
+    {"name": "X-Translate-Tokens-In-Cached", "value": "999999999"},
+    {"name": "X-Translate-Tokens-Reasoning", "value": "0"},
+    {"name": "X-Translate-Tokens-Reasoning", "value": "85754"},
+    {"name": "X-Translate-Cost", "value": "0"},
+    {"name": "X-Translate-Cost", "value": "365778"},
+    {"name": "X-Translate-Cost", "value": "18010950"},
+    {"name": "X-Translate-Cost", "value": "999999999999999"},
+    {"name": "X-Translate-Cost-Currency", "value": "USD"},
+    {"name": "X-Translate-Cost-Currency", "value": "CNY"},
+    {"name": "X-Translate-Cost-Currency", "value": "EUR"},
+    {"name": "X-Translate-Cost-Source", "value": "config"},
+    {"name": "X-Translate-Cost-Source", "value": "engine"},
+    {"name": "X-Translate-Cost-Date", "value": "2026-09-10"},
+    {"name": "X-Translate-Cost-Date", "value": "2026-12-31"},
+    {"name": "x-translate-cost", "value": "3"}
+  ],
+  "fail": [
+    {"name": "X-Translate-Cost-Protocol", "value": "2"},
+    {"name": "X-Translate-Cost-Protocol", "value": "true"},
+    {"name": "X-Translate-Cost-Protocol", "value": "1, 1"},
+    {"name": "X-Translate-Cost-Protocol", "value": ""},
+    {"name": "X-Translate-Tokens-In-Cached", "value": ""},
+    {"name": "X-Translate-Tokens-In-Cached", "value": "-1"},
+    {"name": "X-Translate-Tokens-In-Cached", "value": "1234567890"},
+    {"name": "X-Translate-Tokens-In-Cached", "value": "1.5"},
+    {"name": "X-Translate-Tokens-Reasoning", "value": "12 "},
+    {"name": "X-Translate-Tokens-Reasoning", "value": "null"},
+    {"name": "X-Translate-Cost", "value": ""},
+    {"name": "X-Translate-Cost", "value": "1000000000000000"},
+    {"name": "X-Translate-Cost", "value": "0.018"},
+    {"name": "X-Translate-Cost", "value": "1e9"},
+    {"name": "X-Translate-Cost", "value": "-5"},
+    {"name": "X-Translate-Cost", "value": "+5"},
+    {"name": "X-Translate-Cost", "value": "18,010,950"},
+    {"name": "X-Translate-Cost", "value": "١٢"},
+    {"name": "X-Translate-Cost", "value": "12\n"},
+    {"name": "X-Translate-Cost-Currency", "value": ""},
+    {"name": "X-Translate-Cost-Currency", "value": "usd"},
+    {"name": "X-Translate-Cost-Currency", "value": "US"},
+    {"name": "X-Translate-Cost-Currency", "value": "USDT"},
+    {"name": "X-Translate-Cost-Currency", "value": "$"},
+    {"name": "X-Translate-Cost-Currency", "value": "USD\r\nX-Evil: 1"},
+    {"name": "X-Translate-Cost-Source", "value": ""},
+    {"name": "X-Translate-Cost-Source", "value": "Config"},
+    {"name": "X-Translate-Cost-Source", "value": "provider"},
+    {"name": "X-Translate-Cost-Source", "value": "cache"},
+    {"name": "X-Translate-Cost-Date", "value": ""},
+    {"name": "X-Translate-Cost-Date", "value": "2026-9-10"},
+    {"name": "X-Translate-Cost-Date", "value": "2026-13-01"},
+    {"name": "X-Translate-Cost-Date", "value": "2026-12-32"},
+    {"name": "X-Translate-Cost-Date", "value": "20261210"},
+    {"name": "X-Translate-Cost-Date", "value": "2026-12-10T00:00Z"},
+    {"name": "X-Translate-Stats", "value": "1"},
+    {"name": "X-Translate-Tokens-In", "value": "603"},
+    {"name": "X-Translate-Price", "value": "1"},
+    {"name": "X-Translate-Cost-Usd", "value": "1"},
+    {"name": "Set-Cookie", "value": "a=b"}
+  ],
+  "sets": [
+    {
+      "about": "no protocol 1 marker: nothing is kept",
+      "headers": {"X-Translate-Cost-Protocol": "1", "X-Translate-Cost": "5", "X-Translate-Cost-Currency": "USD", "X-Translate-Cost-Source": "engine"},
+      "kept": {}
+    },
+    {
+      "about": "no family marker: nothing is kept",
+      "headers": {"X-Translate-Stats": "1", "X-Translate-Cost": "5", "X-Translate-Cost-Currency": "USD", "X-Translate-Cost-Source": "engine"},
+      "kept": {}
+    },
+    {
+      "about": "a family marker that is not 1: nothing is kept",
+      "headers": {"X-Translate-Stats": "1", "X-Translate-Cost-Protocol": "2", "X-Translate-Cost": "5"},
+      "kept": {}
+    },
+    {
+      "about": "names in lower case come back in the standard case",
+      "headers": {"x-translate-stats": "1", "x-translate-cost-protocol": "1", "x-translate-tokens-in-cached": "576", "x-translate-cost": "365778", "x-translate-cost-currency": "USD", "x-translate-cost-source": "engine"},
+      "kept": {"X-Translate-Cost-Protocol": "1", "X-Translate-Tokens-In-Cached": "576", "X-Translate-Cost": "365778", "X-Translate-Cost-Currency": "USD", "X-Translate-Cost-Source": "engine"}
+    },
+    {
+      "about": "a bad token value is dropped alone",
+      "headers": {"X-Translate-Stats": "1", "X-Translate-Cost-Protocol": "1", "X-Translate-Tokens-In-Cached": "x", "X-Translate-Tokens-Reasoning": "10", "X-Translate-Cost": "365778", "X-Translate-Cost-Currency": "USD", "X-Translate-Cost-Source": "engine"},
+      "kept": {"X-Translate-Cost-Protocol": "1", "X-Translate-Tokens-Reasoning": "10", "X-Translate-Cost": "365778", "X-Translate-Cost-Currency": "USD", "X-Translate-Cost-Source": "engine"}
+    },
+    {
+      "about": "a bad value in the cost group drops the four cost headers",
+      "headers": {"X-Translate-Stats": "1", "X-Translate-Cost-Protocol": "1", "X-Translate-Tokens-In-Cached": "576", "X-Translate-Cost": "365778", "X-Translate-Cost-Currency": "usd", "X-Translate-Cost-Source": "engine"},
+      "kept": {"X-Translate-Cost-Protocol": "1", "X-Translate-Tokens-In-Cached": "576"}
+    },
+    {
+      "about": "protocol 1 names and unknown names are not kept by this check",
+      "headers": {"X-Translate-Stats": "1", "X-Translate-Cost-Protocol": "1", "X-Translate-Time-Ms": "12", "X-Translate-Tokens-In": "603", "X-Translate-Price": "1", "Set-Cookie": "a=b"},
+      "kept": {"X-Translate-Cost-Protocol": "1"}
+    },
+    {
+      "about": "a Gate cache hit",
+      "headers": {"X-Translate-Stats": "1", "X-Translate-Time-Ms": "3", "X-Translate-Cache": "hit", "X-Translate-Cost-Protocol": "1", "X-Translate-Cost": "0"},
+      "kept": {"X-Translate-Cost-Protocol": "1", "X-Translate-Cost": "0"}
+    },
+    {
+      "about": "a cost with no currency and no source passes: the check does not test which group headers are present",
+      "headers": {"X-Translate-Stats": "1", "X-Translate-Cost-Protocol": "1", "X-Translate-Cost": "5"},
+      "kept": {"X-Translate-Cost-Protocol": "1", "X-Translate-Cost": "5"}
+    },
+    {
+      "about": "a full set with a configured price",
+      "headers": {"X-Translate-Stats": "1", "X-Translate-Time-Ms": "41250", "X-Translate-Model": "deepseek-flash", "X-Translate-Calls": "13", "X-Translate-Tokens-In": "5985", "X-Translate-Tokens-Out": "28522", "X-Translate-Cost-Protocol": "1", "X-Translate-Tokens-In-Cached": "0", "X-Translate-Tokens-Reasoning": "17113", "X-Translate-Cost": "18010950", "X-Translate-Cost-Currency": "USD", "X-Translate-Cost-Source": "config", "X-Translate-Cost-Date": "2026-09-10"},
+      "kept": {"X-Translate-Cost-Protocol": "1", "X-Translate-Tokens-In-Cached": "0", "X-Translate-Tokens-Reasoning": "17113", "X-Translate-Cost": "18010950", "X-Translate-Cost-Currency": "USD", "X-Translate-Cost-Source": "config", "X-Translate-Cost-Date": "2026-09-10"}
+    },
+    {
+      "about": "a full set with the price of the engine",
+      "headers": {"X-Translate-Stats": "1", "X-Translate-Time-Ms": "2310", "X-Translate-Model": "hy-mt3-7b", "X-Translate-Calls": "1", "X-Translate-Tokens-In": "603", "X-Translate-Tokens-Out": "600", "X-Translate-Cache": "miss", "X-Translate-Cost-Protocol": "1", "X-Translate-Tokens-In-Cached": "576", "X-Translate-Cost": "365778", "X-Translate-Cost-Currency": "USD", "X-Translate-Cost-Source": "engine"},
+      "kept": {"X-Translate-Cost-Protocol": "1", "X-Translate-Tokens-In-Cached": "576", "X-Translate-Cost": "365778", "X-Translate-Cost-Currency": "USD", "X-Translate-Cost-Source": "engine"}
+    }
+  ]
+}
