@@ -23,6 +23,7 @@ SPLIT_FIELDS = [
     "html_script_texts",
     "stats_headers",
     "plan_char_limit",
+    "prices",
 ]
 
 

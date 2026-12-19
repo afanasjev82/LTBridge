@@ -240,6 +240,17 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--prices",
+        default=os.environ.get("LTBRIDGE_PRICES", ""),
+        metavar="JSON|@FILE",
+        help=(
+            "The price table of the cost headers (docs/cost-headers.md): JSON text, or @ and "
+            "the path of a UTF-8 file with the JSON text. Read one time, at the start. A value "
+            "that is not valid gives one WARNING and no price. Also LTBRIDGE_PRICES "
+            "(default: empty, no configured price)"
+        ),
+    )
+    p.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -350,6 +361,7 @@ def _export_env(config: Config, resolved_model: str | None) -> None:
     os.environ["LTBRIDGE_HTML_SCRIPT_TEXTS"] = "1" if config.html_script_texts else "0"
     os.environ["LTBRIDGE_STATS_HEADERS"] = "1" if config.stats_headers else "0"
     os.environ["LTBRIDGE_PLAN_CHAR_LIMIT"] = str(config.plan_char_limit)
+    os.environ["LTBRIDGE_PRICES"] = config.prices
 
 
 def main() -> None:
@@ -384,6 +396,7 @@ def main() -> None:
         html_script_texts=args.html_script_texts,
         stats_headers=args.stats_headers,
         plan_char_limit=args.plan_char_limit,
+        prices=args.prices,
     )
 
     # Fail fast, before Granian spawns anything — matches the Rust reference's

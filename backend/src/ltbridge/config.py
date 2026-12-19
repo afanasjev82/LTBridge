@@ -125,6 +125,10 @@ class Config:
     # Largest text in UTF-8 bytes that `POST /translate_plan` accepts; 0 = no limit.
     # `/translate` keeps `char_limit`. Appended last.
     plan_char_limit: int = 5_000_000
+    # v0.6.0: the configured price table of the cost headers (docs/cost-headers.md): JSON
+    # text, or "@path" of a UTF-8 file; empty = no configured price. Read one time, when the
+    # router is made. Appended last.
+    prices: str = ""
 
     def __post_init__(self) -> None:
         """Normalise the loss-proof settings and ``plan_char_limit``; nothing raises.
@@ -182,4 +186,5 @@ class Config:
             html_script_texts=html_flag("LTBRIDGE_HTML_SCRIPT_TEXTS", False),
             stats_headers=split_flag("LTBRIDGE_STATS_HEADERS"),
             plan_char_limit=split_number("LTBRIDGE_PLAN_CHAR_LIMIT", 5_000_000, int),
+            prices=os.environ.get("LTBRIDGE_PRICES", ""),
         )
