@@ -419,13 +419,12 @@ The Gate is the response cache in front of LTBridge on a worker (`proxy/src/gate
 worker proxy).
 
 - **On a miss** the Gate passes each response header of LTBridge through with no change. The
-  cost headers reach the client with no change in the Gate. The Gate stores them with the body,
-  as it stores the other headers.
+  cost headers reach the client with no change in the Gate. The cache keeps the body, the status
+  and the media type only. It keeps no response header.
 - **On a cache hit** of a request that asked, the Gate sends its three headers of protocol 1
   (`X-Translate-Stats`, `X-Translate-Cache: hit`, `X-Translate-Time-Ms`). It also sends
   `X-Translate-Cost-Protocol: 1` and `X-Translate-Cost: 0`, because nothing called the engine.
   It sends no other header of this family: no token header, no currency, no source and no date.
-  It does not send the stored cost headers of the first request.
 - The Gate builds the two hit headers with `cost_headers(cost=0)` of `ltbridge.core.cost_headers`,
   as it builds its protocol 1 headers with `stats_headers` of `ltbridge.core.stats_headers`. The
   Gate needs the LTBridge release that has the family.
