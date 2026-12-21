@@ -15,7 +15,7 @@ Each release has one section. For versions before 0.4.1, read the messages of th
 
 ### Fixed
 
-- **core:** an answer no longer keeps the prompt's own last line. For a text that is already in the target language, a model can answer with the text and the label of the prompt (`English:`, `Русский:`). The label line is removed. When a translation follows it, the translation is the answer.
+- **core:** an answer no longer keeps the prompt's own last line. For a text that is already in the target language, a model can answer with the text and the label of the prompt (`English:`, `Русский:`). The label is removed, and the word `Text:` before the text too. When the answer repeats the source and a translation follows the label, the translation is the answer. No part of a long text is lost.
 
 ## 0.6.0 - 2026-12-19
 

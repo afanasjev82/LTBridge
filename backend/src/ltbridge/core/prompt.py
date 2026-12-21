@@ -18,8 +18,8 @@ _OWN_NAMES: dict[str, tuple[str, ...]] = {
     "French": ("Français",),
     "German": ("Deutsch",),
     "Italian": ("Italiano",),
-    "Latvian": ("Latviešu", "Latviešu valoda", "Latviešu valodā"),
-    "Lithuanian": ("Lietuvių", "Lietuvių kalba"),
+    "Latvian": ("Latviešu", "Latviešu valoda", "Latviešu valodā", "Latviski"),
+    "Lithuanian": ("Lietuvių", "Lietuvių kalba", "Lietuviškai"),
     "Polish": ("Polski",),
     "Russian": ("Русский",),
     "Spanish": ("Español",),
@@ -43,10 +43,13 @@ class Prompt:
         prompt: the text, the label, then sometimes the translation. When the part above the
         label repeats the source, the part under it is the answer. In every other case only the
         label goes, so no text is lost. A label counts at the start of the answer or of a line.
+        The prompt's ``Text:`` at the start of the answer goes too.
         A source text that has such a label itself is left as it is.
         """
         if not self.target:
             return answer
+        if _TEXT_WORD.match(answer) and not _TEXT_WORD.match(self.text):
+            answer = _TEXT_WORD.sub("", answer)
         names = sorted((self.target, *_OWN_NAMES.get(self.target, ())), key=len, reverse=True)
         label = re.compile(
             rf"(?:(?:^|[ \t\r]*\n)\s*)(?:{'|'.join(map(re.escape, names))}):(?P<rest>[ \t\r]*\n?)",
@@ -56,8 +59,8 @@ class Prompt:
         if found is None or label.search(self.text):
             return answer
         after = answer[found.end() :].strip()
-        whole = "\n" in found["rest"] and not label.search(after)
-        if after and whole and _repeats(answer[: found.start()], self.text):
+        echo = answer[: found.start()]
+        if after and echo and not label.search(after) and _repeats(echo, self.text):
             return after
 
         def gap(m: re.Match[str]) -> str:
@@ -66,7 +69,13 @@ class Prompt:
                 return ""
             return "\n"
 
-        return label.sub(gap, answer).strip()
+        clean = label.sub(gap, answer).strip()
+        # The text is the name of the language ("English"): only the colon goes.
+        return clean or (answer.strip().rstrip(":") if _repeats(answer, self.text) else "")
+
+
+#: The word before the text in the prompt of an auto source, as it is or translated.
+_TEXT_WORD = re.compile(r"^\s*(?:Text|Текст|Tekst|Tekstas|Teksts|Teksti)\s*:\s*", re.IGNORECASE)
 
 
 def _repeats(part: str, source: str) -> bool:

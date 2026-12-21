@@ -89,3 +89,19 @@ def test_clean_loses_no_part_of_a_long_text() -> None:
     text = "One two three.\nFour five six."
     answer = "One two three.\n\nEnglish:\nFour five six.\n\nEnglish:"
     assert _prompt(text).clean(answer) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "target", "answer", "expected"),
+    [
+        ("Original", "English", "Text: Original", "Original"),
+        ("None", "Latvian", "Teksts: Nav\n\nLatviski:", "Nav"),
+        ("Text: a", "English", "Text: a", "Text: a"),
+        ("English", "English", "English:", "English"),
+        ("Bag Zipper", "Lithuanian", "Bag Zipper\n\nLietuvių: Rankinė", "Rankinė"),
+    ],
+)
+def test_clean_knows_the_other_words_of_the_prompt(
+    text: str, target: str, answer: str, expected: str
+) -> None:
+    assert _prompt(text, target).clean(answer) == expected
