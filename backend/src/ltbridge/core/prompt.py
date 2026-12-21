@@ -46,7 +46,8 @@ class Prompt:
         The prompt's ``Text:`` at the start of the answer goes too.
         A source text that has such a label itself is left as it is.
         """
-        if not self.target:
+        # A label always adds a colon: `Inglise: jah` is `English: yes`.
+        if not self.target or answer.count(":") <= self.text.count(":"):
             return answer
         if _TEXT_WORD.match(answer) and not _TEXT_WORD.match(self.text):
             answer = _TEXT_WORD.sub("", answer)

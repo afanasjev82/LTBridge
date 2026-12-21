@@ -98,6 +98,7 @@ def test_clean_loses_no_part_of_a_long_text() -> None:
         ("None", "Latvian", "Teksts: Nav\n\nLatviski:", "Nav"),
         ("Text: a", "English", "Text: a", "Text: a"),
         ("English", "English", "English:", "English"),
+        ("Inglise: jah", "English", "English: yes", "English: yes"),
         ("Bag Zipper", "Lithuanian", "Bag Zipper\n\nLietuvių: Rankinė", "Rankinė"),
     ],
 )
