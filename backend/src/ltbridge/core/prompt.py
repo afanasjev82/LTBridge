@@ -9,7 +9,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-
 #: A model also writes the label in the target language itself. The forms of Estonian, Finnish,
 #: Latvian, Lithuanian and Russian were read in saved translations (21 Dec 2026).
 _OWN_NAMES: dict[str, tuple[str, ...]] = {
