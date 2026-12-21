@@ -32,7 +32,7 @@ import time
 from builtins import BaseExceptionGroup  # 3.11+; named so ruff's default target sees it
 from collections import Counter
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import httpx
 
@@ -1003,7 +1003,7 @@ class _Run:
                 at_start = self._call_price()
                 done = await self.llm.complete(prompt.system, prompt.user, cap)
                 self._count_usage(done, at_start)
-                return done
+                return replace(done, text=prompt.clean(done.text))
         running = False
         window = asyncio.timeout(self._left(deadline))
         try:
@@ -1015,7 +1015,7 @@ class _Run:
                     prompt.system, prompt.user, cap, timeout_s=self._left(deadline)
                 )
                 self._count_usage(done, at_start)
-                return done
+                return replace(done, text=prompt.clean(done.text))
         except TimeoutError:
             if not window.expired():
                 raise

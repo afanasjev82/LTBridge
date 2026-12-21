@@ -6,13 +6,36 @@ that the Rust implementation sends to the LLM.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 
 
 @dataclass
 class Prompt:
     system: str
     user: str
+    #: The text and the target language name that the user prompt holds (for :meth:`clean`).
+    text: str = field(default="", compare=False)
+    target: str = field(default="", compare=False)
+
+    def clean(self, answer: str) -> str:
+        """``answer`` without an echo of the prompt's own last lines.
+
+        The user prompt ends with ``<text>``, an empty line and ``<target language>:``. For a
+        text that is already in the target language a model can answer with that end of the
+        prompt: the text, then the label, then sometimes the translation. The part after the
+        label is the answer. When nothing is after it, the part before it is. A source text
+        that has such a line itself, and an answer without one, are left as they are.
+        """
+        if not self.target:
+            return answer
+        label = re.compile(
+            rf"^[ \t]*{re.escape(self.target)}:[ \t\r]*$", re.IGNORECASE | re.MULTILINE
+        )
+        found = label.search(answer)
+        if found is None or label.search(self.text):
+            return answer
+        return answer[found.end() :].strip() or answer[: found.start()].rstrip()
 
 
 _SYSTEM_TEXT = (
@@ -60,9 +83,7 @@ class PromptBuilder:
 
         if self._source == "auto":
             user = (
-                f"Translate the text below to {self._target}.\n\n"
-                f"Text: {text}\n\n"
-                f"{self._target}:\n"
+                f"Translate the text below to {self._target}.\n\nText: {text}\n\n{self._target}:\n"
             )
         else:
             user = (
@@ -71,4 +92,4 @@ class PromptBuilder:
                 f"{self._target}:\n"
             )
 
-        return Prompt(system=system, user=user)
+        return Prompt(system=system, user=user, text=text, target=self._target)

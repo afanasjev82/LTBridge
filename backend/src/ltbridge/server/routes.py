@@ -699,14 +699,14 @@ def create_router(
                     )
                     counts.completion = done
                     counts.tally = tally
-                    return _result_body(done.text)
+                    return _result_body(prompt.clean(done.text))
 
             else:
                 # A request that did not ask: the call of v0.3.0, unchanged (an embedder
                 # can override `translate`).
                 async def work() -> dict[str, Any]:
                     raw = await llm_client.translate(prompt.system, prompt.user, max_tokens=cap)
-                    return _result_body(raw)
+                    return _result_body(prompt.clean(raw))
 
             fallback_body = _result_body(q)
         else:

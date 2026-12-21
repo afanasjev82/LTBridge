@@ -1,4 +1,5 @@
-from ltbridge.core.prompt import PromptBuilder
+import pytest
+from ltbridge.core.prompt import Prompt, PromptBuilder
 
 SYSTEM_TEXT = (
     "You are an expert linguist, specializing in translation. "
@@ -11,9 +12,18 @@ SYSTEM_TEXT = (
 
 
 def test_explicit_source_user_prompt() -> None:
-    p = PromptBuilder().set_source_language("English").set_target_language("Russian").set_format("text").build("Hello")
+    p = (
+        PromptBuilder()
+        .set_source_language("English")
+        .set_target_language("Russian")
+        .set_format("text")
+        .build("Hello")
+    )
     assert p.system == SYSTEM_TEXT
-    assert p.user == "Translate the text below from English to Russian.\n\nEnglish: Hello\n\nRussian:\n"
+    assert (
+        p.user
+        == "Translate the text below from English to Russian.\n\nEnglish: Hello\n\nRussian:\n"
+    )
 
 
 def test_auto_source_user_prompt() -> None:
@@ -25,3 +35,34 @@ def test_html_system_prompt_has_tag_sentence() -> None:
     p = PromptBuilder().set_format("html").set_target_language("French").build("<b>x</b>")
     assert "You must preserve all HTML tags and elements in the translation. " in p.system
     assert p.system.endswith("You always answer with the translated text and nothing else.")
+
+
+def _prompt(text: str, target: str = "English") -> Prompt:
+    return PromptBuilder().set_source_language("auto").set_target_language(target).build(text)
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("Foot Warmer\n\nEnglish:\n", "Foot Warmer"),
+        ("Foot Warmer\n\nEnglish:", "Foot Warmer"),
+        ("BBZ154UF\n\nENGLISH:\nBBZ154UF", "BBZ154UF"),
+        ("Fusswaermer\n\nEnglish:\nFoot warmer\n", "Foot warmer"),
+        ("English:\nFoot warmer", "Foot warmer"),
+        ("Foot Warmer\r\n\r\nEnglish:\r\nFoot warmer", "Foot warmer"),
+        ("Foot warmer", "Foot warmer"),
+        ("Language, English: yes", "Language, English: yes"),
+        ("Foot\n\nRussian:\n", "Foot\n\nRussian:\n"),
+    ],
+)
+def test_clean_removes_the_echo_of_the_label(answer: str, expected: str) -> None:
+    assert _prompt("Foot Warmer").clean(answer) == expected
+
+
+def test_clean_keeps_a_label_line_of_the_source() -> None:
+    text = "Manual\nEnglish:\npage 4"
+    assert _prompt(text).clean(text) == text
+
+
+def test_clean_changes_nothing_without_a_target() -> None:
+    assert Prompt(system="s", user="u").clean("a\n\nEnglish:") == "a\n\nEnglish:"

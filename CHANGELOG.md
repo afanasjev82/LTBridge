@@ -11,6 +11,12 @@ Each release has one section. For versions before 0.4.1, read the messages of th
 - **api:** `GET /bridge/info` has the field `price`.
 - **page:** the Cost figure in the footer: the sum of the pieces, marked as an estimate.
 
+## 0.6.1 - 2026-12-21
+
+### Fixed
+
+- **core:** an answer no longer keeps the prompt's own last line. For a text that is already in the target language, a model can answer with the text and the label of the prompt (`English:`). The label line is removed. When a translation follows it, the translation is the answer.
+
 ## 0.6.0 - 2026-12-19
 
 ### Added
