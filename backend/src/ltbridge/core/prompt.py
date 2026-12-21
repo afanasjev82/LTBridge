@@ -37,22 +37,42 @@ class Prompt:
     target: str = field(default="", compare=False)
 
     def clean(self, answer: str) -> str:
-        """``answer`` without an echo of the prompt's own last lines.
+        """``answer`` without an echo of the prompt's own last line, ``<target language>:``.
 
-        The user prompt ends with ``<text>``, an empty line and ``<target language>:``. For a
-        text that is already in the target language a model can answer with that end of the
-        prompt: the text, then the label, then sometimes the translation. The part after the
-        label is the answer. When nothing is after it, the part before it is. A source text
-        that has such a line itself, and an answer without one, are left as they are.
+        For a text that is already in the target language a model can answer with the end of the
+        prompt: the text, the label, then sometimes the translation. When the part above the
+        label repeats the source, the part under it is the answer. In every other case only the
+        label goes, so no text is lost. A label counts at the start of the answer or of a line.
+        A source text that has such a label itself is left as it is.
         """
         if not self.target:
             return answer
-        names = "|".join(re.escape(n) for n in (self.target, *_OWN_NAMES.get(self.target, ())))
-        label = re.compile(rf"^[ \t]*(?:{names}):[ \t\r]*$", re.IGNORECASE | re.MULTILINE)
+        names = sorted((self.target, *_OWN_NAMES.get(self.target, ())), key=len, reverse=True)
+        label = re.compile(
+            rf"(?:(?:^|[ \t\r]*\n)\s*)(?:{'|'.join(map(re.escape, names))}):(?P<rest>[ \t\r]*\n?)",
+            re.IGNORECASE,
+        )
         found = label.search(answer)
         if found is None or label.search(self.text):
             return answer
-        return answer[found.end() :].strip() or answer[: found.start()].rstrip()
+        after = answer[found.end() :].strip()
+        whole = "\n" in found["rest"] and not label.search(after)
+        if after and whole and _repeats(answer[: found.start()], self.text):
+            return after
+
+        def gap(m: re.Match[str]) -> str:
+            left, right = answer[: m.start()], answer[m.end() :]
+            if not left.strip() or not right.strip() or left.endswith(">") or right.startswith("<"):
+                return ""
+            return "\n"
+
+        return label.sub(gap, answer).strip()
+
+
+def _repeats(part: str, source: str) -> bool:
+    """True when ``part`` has mostly the words of ``source``."""
+    a, b = (set(re.findall(r"\w+", re.sub(r"<[^<>]*>", " ", t).casefold())) for t in (part, source))
+    return bool(a) and len(a & b) >= 0.6 * len(a | b)
 
 
 _SYSTEM_TEXT = (

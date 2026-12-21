@@ -46,8 +46,8 @@ def _prompt(text: str, target: str = "English") -> Prompt:
     [
         ("Foot Warmer\n\nEnglish:\n", "Foot Warmer"),
         ("Foot Warmer\n\nEnglish:", "Foot Warmer"),
-        ("BBZ154UF\n\nENGLISH:\nBBZ154UF", "BBZ154UF"),
-        ("Fusswaermer\n\nEnglish:\nFoot warmer\n", "Foot warmer"),
+        ("Foot Warmer\n\nENGLISH:\nFOOT WARMER", "FOOT WARMER"),
+        ("Foot Warmer\n\nEnglish:\nWarmer for feet\n", "Warmer for feet"),
         ("English:\nFoot warmer", "Foot warmer"),
         ("Foot Warmer\r\n\r\nEnglish:\r\nFoot warmer", "Foot warmer"),
         ("Foot warmer", "Foot warmer"),
@@ -81,3 +81,11 @@ def test_clean_changes_nothing_without_a_target() -> None:
 def test_clean_knows_the_label_in_the_target_language(target: str, label: str) -> None:
     assert _prompt("60", target).clean(f"60\n\n{label}:\n") == "60"
     assert _prompt("60").clean(f"60\n\n{label}:\n") == f"60\n\n{label}:\n"
+
+
+def test_clean_loses_no_part_of_a_long_text() -> None:
+    text = "Best cases<br>RACK server cases are strong"
+    assert _prompt(text).clean("Best cases<br>\n\nEnglish:RACK server cases are strong") == text
+    text = "One two three.\nFour five six."
+    answer = "One two three.\n\nEnglish:\nFour five six.\n\nEnglish:"
+    assert _prompt(text).clean(answer) == text
