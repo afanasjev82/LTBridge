@@ -66,3 +66,18 @@ def test_clean_keeps_a_label_line_of_the_source() -> None:
 
 def test_clean_changes_nothing_without_a_target() -> None:
     assert Prompt(system="s", user="u").clean("a\n\nEnglish:") == "a\n\nEnglish:"
+
+
+@pytest.mark.parametrize(
+    ("target", "label"),
+    [
+        ("Russian", "РУССКИЙ"),
+        ("Estonian", "Eesti keel"),
+        ("Lithuanian", "Lietuvių kalba"),
+        ("Latvian", "Latviešu"),
+        ("Finnish", "Suomi"),
+    ],
+)
+def test_clean_knows_the_label_in_the_target_language(target: str, label: str) -> None:
+    assert _prompt("60", target).clean(f"60\n\n{label}:\n") == "60"
+    assert _prompt("60").clean(f"60\n\n{label}:\n") == f"60\n\n{label}:\n"
