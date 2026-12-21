@@ -10,6 +10,25 @@ import re
 from dataclasses import dataclass, field
 
 
+#: A model also writes the label in the target language itself. The forms of Estonian, Finnish,
+#: Latvian, Lithuanian and Russian were read in saved translations (21 Dec 2026).
+_OWN_NAMES: dict[str, tuple[str, ...]] = {
+    "Dutch": ("Nederlands",),
+    "Estonian": ("Eesti keel", "Eesti keeles", "Eesti"),
+    "Finnish": ("Suomi", "Suomeksi", "Finniksi"),
+    "French": ("Français",),
+    "German": ("Deutsch",),
+    "Italian": ("Italiano",),
+    "Latvian": ("Latviešu", "Latviešu valoda", "Latviešu valodā"),
+    "Lithuanian": ("Lietuvių", "Lietuvių kalba"),
+    "Polish": ("Polski",),
+    "Russian": ("Русский",),
+    "Spanish": ("Español",),
+    "Swedish": ("Svenska",),
+    "Ukrainian": ("Українська",),
+}
+
+
 @dataclass
 class Prompt:
     system: str
@@ -29,9 +48,8 @@ class Prompt:
         """
         if not self.target:
             return answer
-        label = re.compile(
-            rf"^[ \t]*{re.escape(self.target)}:[ \t\r]*$", re.IGNORECASE | re.MULTILINE
-        )
+        names = "|".join(re.escape(n) for n in (self.target, *_OWN_NAMES.get(self.target, ())))
+        label = re.compile(rf"^[ \t]*(?:{names}):[ \t\r]*$", re.IGNORECASE | re.MULTILINE)
         found = label.search(answer)
         if found is None or label.search(self.text):
             return answer
