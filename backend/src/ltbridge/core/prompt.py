@@ -7,6 +7,7 @@ that the Rust implementation sends to the LLM.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 
 #: A model also writes the label in the target language itself. The forms of Estonian, Finnish,
@@ -37,52 +38,96 @@ class Prompt:
     target: str = field(default="", compare=False)
 
     def clean(self, answer: str) -> str:
-        """``answer`` without an echo of the prompt's own last line, ``<target language>:``.
+        """``answer`` without the label that ends the prompt, ``<target language>:``.
 
         For a text that is already in the target language a model can answer with the end of the
-        prompt: the text, the label, then sometimes the translation. When the part above the
-        label repeats the source, the part under it is the answer. In every other case only the
-        label goes, so no text is lost. A label counts at the start of the answer or of a line.
-        The prompt's ``Text:`` at the start of the answer goes too.
-        A source text that has such a label itself is left as it is.
+        prompt: the text, the label, then sometimes the translation. The later checks see only
+        what this method returns, so it must not lose text. When it is not sure, it keeps the
+        label. It removes:
+
+        - each label, when the rest is the source text word for word;
+        - the part above the first label, when that part is the source text word for word and the
+          part under the label is long enough to be the full translation;
+        - a label that is alone on its line, when the answer has that many lines more than the
+          source. A label with text after it can be a real word (``Eesti: 3 päeva``) and stays;
+        - a label before the first tag, when the source starts with a tag;
+        - the prompt's ``Text:`` at the start, when the source does not start with that word.
+
+        A source that has such a label itself, or as many colons and dashes as the answer, is
+        left as it is: there the label can be the translation of a word of the source.
         """
-        # A label always adds a colon: `Inglise: jah` is `English: yes`.
-        if not self.target or answer.count(":") <= self.text.count(":"):
+        if not self.target or _count(_SEPARATOR, answer) <= _count(_SEPARATOR, self.text):
             return answer
-        if _TEXT_WORD.match(answer) and not _TEXT_WORD.match(self.text):
-            answer = _TEXT_WORD.sub("", answer)
+        if not _TEXT_WORD.match(self.text):
+            answer = _TEXT_LABEL.sub("", answer)
         names = sorted((self.target, *_OWN_NAMES.get(self.target, ())), key=len, reverse=True)
+        # A model can also write a full stop after a label that ends the answer.
         label = re.compile(
-            rf"(?:(?:^|[ \t\r]*\n)\s*)(?:{'|'.join(map(re.escape, names))}):(?P<rest>[ \t\r]*\n?)",
-            re.IGNORECASE,
+            rf"^[ \t\r]*(?:{'|'.join(map(re.escape, names))}):(?:[ \t\r]*\.(?=\s*\Z))?[ \t\r]*",
+            re.IGNORECASE | re.MULTILINE,
         )
-        found = label.search(answer)
-        if found is None or label.search(self.text):
+        if label.search(self.text):
             return answer
-        after = answer[found.end() :].strip()
-        echo = answer[: found.start()]
-        if after and echo and not label.search(after) and _repeats(echo, self.text):
-            return after
+        if self.text.lstrip().startswith("<") and (m := label.match(answer.lstrip())):
+            tail = answer.lstrip()[m.end() :].lstrip()
+            answer = tail if tail.startswith("<") else answer
+        labels = list(label.finditer(answer))
+        if not labels:
+            return answer
+        source = _words(self.text)
+        bare = self._without(answer, labels)
+        if not bare:
+            # The text is the name of the language ("English"): only the colon goes.
+            return answer.strip().rstrip(":") if _words(answer) == source else ""
+        if _words(bare) == source:
+            return bare
+        alone = [m for m in labels if answer[m.end() : m.end() + 1] in ("", "\n")]
+        first, rest = labels[0], labels[1:]
+        if _words(answer[: first.start()]) == source and all(m in alone for m in rest):
+            after = self._without(answer, rest, first.end())
+            if self._is_full(after):
+                return after
+        if len(alone) <= _count(_LINE, answer) - _count(_LINE, self.text):
+            return self._without(answer, alone)
+        return answer
 
-        def gap(m: re.Match[str]) -> str:
-            left, right = answer[: m.start()], answer[m.end() :]
-            if not left.strip() or not right.strip() or left.endswith(">") or right.startswith("<"):
-                return ""
-            return "\n"
+    def _without(self, answer: str, labels: list[re.Match[str]], start: int = 0) -> str:
+        """``answer`` from ``start`` without ``labels``; the parts keep a line or paragraph break."""
+        gap = "\n\n" if _PARAGRAPH.search(self.text) else "\n"
+        begins = [start, *(m.end() for m in labels)]
+        ends = [*(m.start() for m in labels), len(answer)]
+        out = ""
+        for begin, end in zip(begins, ends, strict=True):
+            part = answer[begin:end].strip()
+            if out and part and not out.endswith(">") and not part.startswith("<"):
+                out += gap
+            out += part
+        return out
 
-        clean = label.sub(gap, answer).strip()
-        # The text is the name of the language ("English"): only the colon goes.
-        return clean or (answer.strip().rstrip(":") if _repeats(answer, self.text) else "")
+    def _is_full(self, answer: str) -> bool:
+        """False when ``answer`` is too short for the source, or is only a part of its words."""
+        words, source = _words(answer), _words(self.text)
+        long_enough = 2 * sum(map(len, words)) >= sum(map(len, source))
+        return long_enough and not Counter(words) < Counter(source)
 
 
 #: The word before the text in the prompt of an auto source, as it is or translated.
-_TEXT_WORD = re.compile(r"^\s*(?:Text|Текст|Tekst|Tekstas|Teksts|Teksti)\s*:\s*", re.IGNORECASE)
+_TEXT_WORD = re.compile(r"\s*(?:Text|Текст|Tekst|Tekstas|Teksts|Teksti)\b", re.IGNORECASE)
+_TEXT_LABEL = re.compile(rf"\A{_TEXT_WORD.pattern}\s*:\s*", re.IGNORECASE)
+#: A colon or a dash between two words. A translation can write one for the other. A colon
+#: between two digits is a time or a ratio.
+_SEPARATOR = re.compile(r"(?<!\d):|:(?!\d)|[\uff1a\ufe55\u2013\u2014]|(?<=\s)-(?=\s)")
+_LINE = re.compile(r"^.*\S", re.MULTILINE)
+_PARAGRAPH = re.compile(r"\n[ \t\r]*\n")
 
 
-def _repeats(part: str, source: str) -> bool:
-    """True when ``part`` has mostly the words of ``source``."""
-    a, b = (set(re.findall(r"\w+", re.sub(r"<[^<>]*>", " ", t).casefold())) for t in (part, source))
-    return bool(a) and len(a & b) >= 0.6 * len(a | b)
+def _count(pattern: re.Pattern[str], text: str) -> int:
+    return sum(1 for _ in pattern.finditer(text))
+
+
+def _words(text: str) -> list[str]:
+    """The words of ``text`` in order, without tags and without case."""
+    return re.findall(r"\w+", re.sub(r"<[^<>]*>", " ", text).casefold())
 
 
 _SYSTEM_TEXT = (

@@ -4,18 +4,15 @@ Each release has one section. For versions before 0.4.1, read the messages of th
 
 ## Unreleased
 
-### Added
+### Fixed
 
-- **api:** cost headers, cost protocol 1 (`docs/cost-headers.md`). A request with `X-Translate-Stats: 1` also gets `X-Translate-Cost-Protocol: 1`, the cached and reasoning token counts, and the estimated cost with its currency, source and price date. The headers of protocol 1 do not change.
-- **config:** `--prices` / `LTBRIDGE_PRICES`, a price table per model id with optional time bands in UTC. A price from the engine's model list is used when the table has no price for the model.
-- **api:** `GET /bridge/info` has the field `price`.
-- **page:** the Cost figure in the footer: the sum of the pieces, marked as an estimate.
+- **core:** the removal of the prompt's own label (new in 0.6.1) could remove text. When the model wrote the label inside a text, only the part under the label was kept. A word of the translation that is equal to the label (`English: Yes`, `Eesti: 3 päeva`) was removed too. In both cases the answer had no `fallback` mark. Now the text above the label goes only when it is the complete source text and a full translation follows. A label goes only when it cannot be a word of the translation. When this is not sure, the label stays in the answer.
 
 ## 0.6.1 - 2026-12-21
 
 ### Fixed
 
-- **core:** an answer no longer keeps the prompt's own last line. For a text that is already in the target language, a model can answer with the text and the label of the prompt (`English:`, `Русский:`). The label is removed, and the word `Text:` before the text too. When the answer repeats the source and a translation follows the label, the translation is the answer. No part of a long text is lost.
+- **core:** an answer no longer keeps the prompt's own last line. For a text that is already in the target language, a model can answer with the text and the label of the prompt (`English:`, `Русский:`). The label is removed, and the word `Text:` before the text too. When the answer repeats the source and a translation follows the label, the translation is the answer. (This version can lose text, see the next version.)
 
 ## 0.6.0 - 2026-12-19
 
