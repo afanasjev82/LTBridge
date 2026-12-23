@@ -8,6 +8,7 @@ Each release has one section. For versions before 0.4.1, read the messages of th
 
 - **core:** a price table (`--prices`) with the same key twice in one JSON object is refused, and the WARNING names the place of the key. The last value was used before, with no message.
 - **core:** the price of a row with no id in the model list of the engine is no longer used when LTBridge has no model id.
+- **page:** the Cost figure uses only the groups of cost headers that a server sends (`docs/cost-headers.md`). Any other group, for example a cost with no currency, shows "not reported".
 
 ## 0.6.2 - 2026-12-23
 

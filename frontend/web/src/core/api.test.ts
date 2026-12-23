@@ -418,8 +418,34 @@ describe("readCost", () => {
     expect(readCost(headers)).toStrictEqual({ costProtocol: 1 });
   });
 
-  it("a cost that is not 0 without a source is no cost", () => {
-    const headers = new Headers({ "X-Translate-Cost-Protocol": "1", "X-Translate-Cost": "12" });
+  it("a price of the engine has no date", () => {
+    const headers = new Headers({ "X-Translate-Cost-Protocol": "1", ...COST_GROUP });
+    headers.set("X-Translate-Cost-Source", "engine");
+    headers.delete("X-Translate-Cost-Date");
+    expect(readCost(headers)).toStrictEqual({
+      costProtocol: 1,
+      cost: 365778,
+      costCurrency: "USD",
+      costSource: "engine",
+    });
+  });
+
+  // MUTATION: the group with a source needs only the forms of its present headers -> observed red
+  // (the last three rows)
+  // MUTATION: a cost with no source is taken when its number is 0 -> observed red (rows 2 to 4)
+  it.each([
+    ["12 with no source", "12", null, null, null],
+    ["00 with no source", "00", null, null, null],
+    ["0 with a currency and no source", "0", "USD", null, null],
+    ["0 with a date and no source", "0", null, null, "2026-09-10"],
+    ["no currency", "12", null, "engine", null],
+    ["source config with no date", "12", "USD", "config", null],
+    ["source engine with a date", "12", "USD", "engine", "2026-09-10"],
+  ])("a group that no server sends is no cost: %s", (_, cost, currency, source, date) => {
+    const headers = new Headers({ "X-Translate-Cost-Protocol": "1", "X-Translate-Cost": cost });
+    if (currency !== null) headers.set("X-Translate-Cost-Currency", currency);
+    if (source !== null) headers.set("X-Translate-Cost-Source", source);
+    if (date !== null) headers.set("X-Translate-Cost-Date", date);
     expect(readCost(headers)).toStrictEqual({ costProtocol: 1 });
   });
 

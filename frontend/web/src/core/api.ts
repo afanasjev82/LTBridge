@@ -85,8 +85,9 @@ const isCostSource = (v: string): v is "config" | "engine" => v === "config" || 
 
 /**
  * The cost headers (docs/cost-headers.md), only beside `X-Translate-Cost-Protocol: 1`. A bad token
- * value counts as absent alone. The cost group is one unit: one bad value in it drops all four. A
- * cost that is not 0 and has no source breaks the rule of the family, so it counts as absent.
+ * value counts as absent alone. The cost group is one unit, and only the forms that the builder
+ * sends are a cost: cost, currency and source together, with a date for `config` and none for
+ * `engine`, or exactly 0 alone (no engine call). Any other group counts as absent.
  */
 export function readCost(headers: Headers): Stats {
   const stats: Stats = {};
@@ -97,21 +98,20 @@ export function readCost(headers: Headers): Stats {
   const reasoning = headers.get("X-Translate-Tokens-Reasoning") ?? "";
   if (/^[0-9]{1,9}$/.test(reasoning)) stats.tokensReasoning = Number(reasoning);
 
-  const cost = headers.get("X-Translate-Cost");
+  const cost = headers.get("X-Translate-Cost") ?? "";
   const currency = headers.get("X-Translate-Cost-Currency");
   const source = headers.get("X-Translate-Cost-Source");
   const date = headers.get("X-Translate-Cost-Date");
-  const good =
-    cost !== null &&
-    /^[0-9]{1,15}$/.test(cost) &&
-    (currency === null || /^[A-Z]{3}$/.test(currency)) &&
-    (source === null || isCostSource(source)) &&
-    (date === null || COST_DATE.test(date)) &&
-    (source !== null || Number(cost) === 0);
-  if (!good) return stats;
+  if (source === null) {
+    if (cost === "0" && currency === null && date === null) stats.cost = 0;
+    return stats;
+  }
+  if (!/^[0-9]{1,15}$/.test(cost) || !isCostSource(source)) return stats;
+  if (currency === null || !/^[A-Z]{3}$/.test(currency)) return stats;
+  if (source === "config" ? !COST_DATE.test(date ?? "") : date !== null) return stats;
   stats.cost = Number(cost);
-  if (currency !== null) stats.costCurrency = currency;
-  if (source !== null && isCostSource(source)) stats.costSource = source;
+  stats.costCurrency = currency;
+  stats.costSource = source;
   if (date !== null) stats.costDate = date;
   return stats;
 }
