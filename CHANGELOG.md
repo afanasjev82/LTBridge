@@ -2,7 +2,7 @@
 
 Each release has one section. For versions before 0.4.1, read the messages of the git tags.
 
-## Unreleased
+## 0.6.2 - 2026-12-23
 
 ### Fixed
 

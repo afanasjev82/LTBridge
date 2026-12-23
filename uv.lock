@@ -458,7 +458,7 @@ wheels = [
 
 [[package]]
 name = "ltbridge"
-version = "0.6.1"
+version = "0.6.2"
 source = { editable = "backend" }
 dependencies = [
     { name = "granian", extra = ["uvloop"] },
@@ -501,7 +501,7 @@ dev = [
 
 [[package]]
 name = "ltbridge-frontend"
-version = "0.6.1"
+version = "0.6.2"
 source = { editable = "frontend" }
 
 [[package]]
