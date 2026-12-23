@@ -139,7 +139,9 @@ def repair_text(
 
     When no level gives two spans with letters, the lines without letters (``~``, ``---``,
     ``12``) before and after the one line with letters are copied, and that line is the one
-    unit: an engine that drops such a line gives a good answer to the rest.
+    unit: an engine that drops such a line gives a good answer to the rest. Known limit: for
+    :data:`KIND_TEXT` a line of numeric character references only (``&#1055;&#1088;``) has no
+    letters, as in :func:`cut_text`, so it is copied too.
 
     Invariant: ``"".join(s.text for s in result) == text``; edge whitespace and separators are
     copy segments. Returns None when no level gives two spans with letters and there is no line

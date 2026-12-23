@@ -281,6 +281,17 @@ def _shrinks(segment: Segment, parts: list[Segment] | None) -> list[Segment] | N
     return parts
 
 
+def _repair_lines(text: str, kind: str) -> list[Segment] | None:
+    """:func:`~ltbridge.core.text_cut.repair_text` for an html text without a tag. When only the
+    lines without letters are taken off, the one sentence that is left goes on as a text run
+    (repair step 2): it cannot be cut, and one more html request for each such sentence brings a
+    long list to the call limit."""
+    parts = repair_text(text, kind)
+    if parts is None or sum(s.send for s in parts) > 1:
+        return parts
+    return [replace(s, kind=KIND_RUN) if s.send else s for s in parts]
+
+
 class _Run:
     """The state of one request: budget, counters and the units' shared limits."""
 
@@ -915,10 +926,12 @@ class _Run:
             finally:
                 first = False
             failed = self._check(text, done, rules)
-            if failed and rules.html and CHECK_CUT not in failed:
+            if failed and rules.html and CHECK_CUT not in failed and count_lines(text) < 2:
                 # The answer may be good but for formatting tags that it added to a text
                 # without markup. Without them it must pass the same checks; else the answer
-                # is refused as it came, under the names of its own failed checks.
+                # is refused as it came, under the names of its own failed checks. A text of
+                # more lines goes to the repair, which sends its lines on their own: the line
+                # breaks beside the added tags could hide a line that the answer dropped.
                 bare = drop_added_tags(text, done.text)
                 if bare is not None:
                     untagged = replace(done, text=bare)
@@ -1092,14 +1105,14 @@ class _Run:
 
         HTML: repair step 1, else step 2 (its text runs; the unit is not sent again). Between
         the two, a unit of a piece without a tag is cut at its paragraphs or lines, as a text
-        is. A cut whose send parts are not all strictly shorter than the unit is no repair
-        (None).
+        is (:func:`_repair_lines`). A cut whose send parts are not all strictly shorter than
+        the unit is no repair (None).
         """
         parts: list[Segment] | None
         if segment.kind == KIND_HTML:
             parts = repair_html(segment.text)
             if parts is None and self.count_piece_lines and count_lines(segment.text) >= 2:
-                parts = self._by_stretch(segment, repair_text)
+                parts = self._by_stretch(segment, _repair_lines)
             parts = parts or html_text_runs(segment.text)
         else:
             parts = self._by_stretch(segment, repair_text)

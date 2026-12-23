@@ -7,6 +7,7 @@ Texts are written or generated here; none is client text.
 from __future__ import annotations
 
 import random
+import time
 from html.parser import HTMLParser
 
 import pytest
@@ -41,6 +42,11 @@ def test_a_list_made_of_a_text_that_lost_its_brackets_becomes_lines() -> None:
 
 
 # --- allowed names ----------------------------------------------------------------------------
+
+
+def test_only_these_names_are_allowed() -> None:
+    assert frozenset(INLINE) == added_tags.INLINE_TAGS
+    assert frozenset(BLOCK) == added_tags.BLOCK_TAGS
 
 
 @pytest.mark.parametrize("name", INLINE)
@@ -174,6 +180,15 @@ def test_one_token_that_is_not_allowed_refuses_the_answer(bad: str) -> None:
     assert drop_added_tags(PLAIN, bad) is None
     assert drop_added_tags(PLAIN, f"<b>one</b> {bad}") is None
     assert drop_added_tags(PLAIN, f"{bad} <b>one</b>") is None
+
+
+def test_a_long_run_of_white_space_in_a_tag_takes_linear_time() -> None:
+    """MUTATION: the end of a tag without possessive quantifiers -> observed red (seconds)."""
+    spaces = " " * 100_000
+    t0 = time.perf_counter()
+    assert drop_added_tags(PLAIN, f"<b{spaces}x>two</b>") is None
+    assert drop_added_tags(PLAIN, f"<b{spaces}/{spaces}>two</b>") == "two"
+    assert time.perf_counter() - t0 < 1.0
 
 
 @pytest.mark.parametrize("bad", ["< Back", "5 < 10", "two <", "two <b", "<<b>script>", "</ two>"])

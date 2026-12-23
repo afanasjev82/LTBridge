@@ -8,10 +8,12 @@ written here; none is client text.
 from __future__ import annotations
 
 import logging
+import random
 from collections.abc import Callable
 from typing import Any
 
 import pytest
+from ltbridge.core.prompt import PromptBuilder
 from ltbridge.pipeline import runner
 from ltbridge.pipeline.observer import TranslateStats
 
@@ -24,6 +26,7 @@ FEATURES_ANSWER = (
     "<b>Omadused:</b>\n<ul>\n  <li>Vaike suurus, mahub igasse kotti;</li>\n"
     "  <li>Pika elueaga aku;</li>\n</ul>"
 )
+_HTML_SYSTEM = PromptBuilder().set_format("html").build("x").system
 #: One sentence of more than 200 characters: no cut can repair it.
 LONG_SENTENCE = "One long sentence about a lantern " + "and a river " * 20 + "ends here."
 
@@ -35,6 +38,11 @@ def _always(content: str, **fields: Any) -> FakeEngine:
 def _answers(table: dict[str, str]) -> FakeEngine:
     """The answer of each unit of ``table``; every other unit is a test error."""
     return FakeEngine(reply=lambda unit, payload: Reply(content=table[unit]))
+
+
+def _is_html(payload: dict[str, Any]) -> bool:
+    """The request has the system prompt for html, not the one for a text."""
+    return bool(payload["messages"][0]["content"] == _HTML_SYSTEM)
 
 
 def _record(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
@@ -158,6 +166,119 @@ async def test_a_cleaned_answer_that_lost_a_line_goes_to_the_repair(piece: bool)
     assert res.stats.untagged_answers == 0
 
 
+def _with_letters(text: str) -> str:
+    """``text`` without its lines that hold no letter."""
+    return "\n".join(line for line in text.split("\n") if any(ch.isalpha() for ch in line))
+
+
+@pytest.mark.parametrize("piece", [False, True])
+@pytest.mark.parametrize(
+    ("q", "answer"),
+    [
+        # The removal of a block tag makes the line that is missing.
+        (
+            "Small size. Long life battery.\n15,99",
+            "<ul><li>Vaike suurus.</li><li>Pika elueaga aku.</li></ul>",
+        ),
+        ("1.\nChoose it today, not later.", "Vali see tana,<br>mitte hiljem."),
+        (
+            "Small size.\nLong life battery.\nFits any bag.",
+            "<b>Vaike suurus.</b>\nPika elueaga<br>aku.",
+        ),
+        # The engine makes it, between two blocks or inside a line.
+        (
+            "Small size. Long life battery.\n\n4 990",
+            "<p>Vaike suurus.</p>\n\n<p>Pika elueaga aku.</p>",
+        ),
+        ("2024\nConnector: HDMI\nColor: Black", "<b>Pistik:</b>\nHDMI\nVarv: must"),
+        ("Nice cable\nConnector: HDMI\nColor: Black", "<b>Pistik:</b>\nHDMI\nVarv: must"),
+        # The number of the lost line is also in another line.
+        ("16\nHDMI 16\nBlack", "<b>HDMI</b> 16\nMust\nvarv"),
+    ],
+)
+async def test_a_line_that_a_tagged_answer_dropped_is_not_lost(
+    q: str, answer: str, piece: bool
+) -> None:
+    """The engine adds tags to the whole text and drops a line. The answer without its tags has
+    as many lines as the source, so the counts of the checks do not see the loss: a text of
+    more than one line is repaired, and each line comes back.
+
+    MUTATION: the removal for a text of more than one line -> observed red."""
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content=answer if unit == q else fake_translate(_with_letters(unit)))
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply), piece=piece)
+    assert res.translated == fake_translate(q)
+    assert res.fallback is None
+    assert res.untranslated_chars == 0
+    assert res.stats.untagged_answers == 0
+    assert len(fake.chats) > 1
+
+
+async def test_a_unit_of_two_lines_of_a_document_with_tags_is_not_cleaned() -> None:
+    """The line counts do not apply in a document with tags, so nothing else would see that
+    the first answer to the unit lost the number."""
+    first = "Alpha one is here.\n2024"
+    q = f"{first}\n<div>Beta two is here.</div>"
+    answers = {
+        q: ["Alfa on siin."],
+        first: ["<b>Alfa</b> on siin.", "Alfa on siin.\n2024"],
+        "<div>Beta two is here.</div>": ["<div>Beeta on siin.</div>"],
+    }
+    engine = FakeEngine(reply=lambda unit, payload: Reply(content=answers[unit].pop(0)))
+    res, fake = await run(q, fmt="html", engine=engine)
+    assert res.translated == "Alfa on siin.\n2024\n<div>Beeta on siin.</div>"
+    assert res.fallback is None
+    assert fake.units.count(first) == 2
+    assert res.stats.untagged_answers == 0
+
+
+_LINES = [
+    *("15,99", "4 990", "2024", "1.", "~", "Small size is here.", "Fits bag 7, or bag 8."),
+    *("Long life. Good battery 12.", "Color: Black", "Alpha 3, beta 4. Gamma 5."),
+]
+
+
+def _tagging_engine(seed: int) -> FakeEngine:
+    """An engine that drops lines and adds allowed tags, always the same for one unit. It makes
+    a new line only with a tag, or between two tags."""
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        rng = random.Random(f"{seed} {unit}")
+        lines = [line for line in unit.split("\n") if line.strip()]
+        if rng.random() < 0.5:
+            lines = _with_letters(unit).split("\n")
+        if len(lines) > 1 and rng.random() < 0.2:
+            lines.pop(rng.randrange(len(lines)))
+        out = fake_translate("\n".join(lines))
+        if rng.random() < 0.7:
+            for mark in (". ", ", ", ": "):
+                tag = rng.choice(["<br>", "</li><li>", "</li>\n<li>", "</p>\n\n<p>", " "])
+                out = out.replace(mark, mark.strip() + tag)
+            form = rng.choice(["<b>{0}</b>", "<p>{0}</p>", "<ul>\n<li>{0}</li>\n</ul>"])
+            out = form.format(out)
+        return Reply(content=out)
+
+    return FakeEngine(reply=reply)
+
+
+@pytest.mark.parametrize("piece", [False, True])
+async def test_no_number_is_lost_without_a_mark(piece: bool) -> None:
+    """MUTATION: the removal for a text of more than one line -> observed red."""
+    cleaned = 0
+    for case in range(400):
+        rng = random.Random(case)
+        lines = [rng.choice(_LINES) for _ in range(rng.randint(1, 5))]
+        q = rng.choice(["\n", "\n", "\n\n"]).join(lines)
+        res, _ = await run(q, fmt="html", engine=_tagging_engine(case), piece=piece)
+        cleaned += res.stats.untagged_answers
+        if res.fallback is None:
+            digits = [ch for ch in res.translated if ch.isdigit()]
+            assert digits == [ch for ch in q if ch.isdigit()], case
+    assert cleaned > 100
+
+
 async def test_a_tag_that_the_source_shows_is_not_removed() -> None:
     q = "Use the &lt;b&gt; tag"
     res, fake = await run(q, fmt="html", engine=_always("Kasuta <b> silti"))
@@ -239,6 +360,31 @@ async def test_a_dropped_line_without_letters_is_copied(
     assert fake.units == [q, "Choose it today."]
     assert res.stats.repairs == 1
     assert res.stats.retries == res.stats.filled_units == 0
+
+
+@pytest.mark.parametrize("rule", ["", "~\n"])
+async def test_a_numbered_list_with_refused_tags_costs_no_more_calls(rule: str) -> None:
+    """An html piece without a tag: the engine puts each html answer in an ``ol``, whose
+    numbers a browser shows, so no tag is removed. A failed item goes on as a text run at once.
+    One more html request for each item would reach the call limit, and the rest of the list
+    would be filled.
+
+    MUTATION: the sentence of an item stays an html unit -> observed red."""
+    items = [f"{n + 1}.\n{rule}The item number {chr(98 + n)} is here." for n in range(24)]
+    q = "\n".join(items)
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        text = fake_translate(unit)
+        return Reply(content=f"<ol>{text}</ol>" if _is_html(payload) else text)
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply), piece=True)
+    assert res.fallback is None
+    assert res.translated == fake_translate(q)
+    assert res.untranslated_chars == res.stats.filled_units == 0
+    # As before the letterless lines were copied: 37 html requests and 24 text runs.
+    assert len(fake.chats) == 61
+    assert sum(_is_html(chat) for chat in fake.chats) == 37
+    assert res.stats.repairs == 37
 
 
 async def test_a_dropped_last_line_after_two_paragraphs_is_copied() -> None:

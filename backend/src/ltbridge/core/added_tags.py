@@ -4,7 +4,9 @@ An engine that is asked for HTML can add ``<b>`` or ``<ul>`` to a good translati
 that has no tag. Rule T (:func:`~ltbridge.core.checks.check_structure`) refuses such an answer,
 and a text of one sentence cannot be cut, so the reader would get the source text.
 :func:`drop_added_tags` gives the answer without these tags; the caller checks the result as it
-checks an answer.
+checks an answer. The caller must not use it for a text of more than one line: a removed block
+tag leaves a line break, which can stand for a line that the answer dropped, and then the line
+counts do not see the loss.
 """
 
 from __future__ import annotations
@@ -25,8 +27,9 @@ BLOCK_TAGS: frozenset[str] = frozenset(
     {"p", "div", "br", "ul", "li", "h1", "h2", "h3", "h4", "h5", "h6"}
 )
 
-#: What may follow the name of a tag without attributes: HTML whitespace and one ``/``.
-_BARE_END = re.compile(r"[ \t\n\f\r]*/?[ \t\n\f\r]*>")
+#: What may follow the name of a tag without attributes: HTML whitespace and one ``/``. The
+#: quantifiers are possessive, so a long run of whitespace is read one time only.
+_BARE_END = re.compile(r"[ \t\n\f\r]*+/?+[ \t\n\f\r]*+>")
 _LINE_BREAK = re.compile(r"(\r\n|\r|\n)")
 
 #: Stands for a removed tag until the white space is done. It cannot be in the text around it:
@@ -56,9 +59,9 @@ def drop_added_tags(source: str, answer: str) -> str | None:
     line break. The indentation before a removed tag at the start of a line is removed.
     Everything else, a blank line of the answer too, stays as it is.
 
-    Known limit: a source can name a tag and show no ``<`` (``Use the b tag``, or a reference
-    escaped twice, ``&amp;lt;b&amp;gt;``). When the engine writes ``<b>`` for that name, the
-    name is removed with the tag.
+    Known limit: a source can name a tag and show no ``<`` (``Use the b tag``, a reference
+    escaped twice, ``&amp;lt;b&amp;gt;``, or a character that only looks like ``<``, such as
+    U+FF1C). When the engine writes ``<b>`` for that name, the name is removed with the tag.
     """
     # html.unescape keeps a "<" of the text itself, so this one test sees both forms.
     if "<" in html.unescape(source):

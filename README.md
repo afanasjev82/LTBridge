@@ -174,17 +174,22 @@ was not cut off), LTBridge removes these tags and checks the answer again. It is
 served when it passes every check; else the repair starts as usual. LTBridge does
 this only when:
 
+- the source text is one line. In a longer text a line break beside a removed tag could
+  hide a line that the engine dropped, so the repair sends its lines on their own, and
+  this rule applies to each of them;
 - the source text can show no `<` (also not as `&lt;`): in a text that shows one, a
   tag of the answer can be a visible part of the text;
 - each tag of the answer is a start or end tag without attributes of `b`, `strong`,
   `i`, `em`, `u`, `span`, `p`, `div`, `br`, `ul`, `li` or `h1` to `h6`, and the
-  answer holds no other markup and no other `<`.
+  answer holds no other markup and no other `<`;
+- the removal joins no character reference (`&<b>lt;</b>`).
 
 A removed block tag between two words leaves a line break. The counter
 `ltbridge_translate_untagged_answers_total` counts these answers, and each request
 with one or more of them logs one `INFO` line with counts only.
-Known limit: when a text names a tag without brackets (`Use the b tag`) and the
-engine writes `<b>` for that name, the name is removed with the tag.
+Known limits: when a text names a tag without brackets (`Use the b tag`) and the
+engine writes `<b>` for that name, the name is removed with the tag. As for an answer
+without tags, a short answer is refused only for a text of 200 characters or more.
 
 ## HTML texts
 

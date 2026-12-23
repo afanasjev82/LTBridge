@@ -639,6 +639,9 @@ def test_repair_text_uncuttable_returns_none() -> None:
     assert repair_text("x" * 500) is None
     assert repair_text("  One long sentence without an end \n") is None
     assert repair_text("~ 12 ~ One long sentence without an end") is None  # one line
+    # A sentence end is no line end: what is before or after it stays in the unit.
+    assert repair_text("12. Choose it today") is None
+    assert repair_text("Choose it today. ~") is None
     assert repair_text("~\n\n12345") is None  # no line with letters
     assert repair_text("One sentence.\n\n~", max_parts=1) is None
 
