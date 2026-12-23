@@ -106,3 +106,13 @@ async def test_read_model_info_takes_the_pricing_of_the_own_row_only() -> None:
     # The limit keeps its first-row fallback; the price never takes another row.
     assert got == ModelInfo(4096, None, "zz")
     assert await _llm(_Engine(rows=rows), model="zz").read_model_limit(timeout_s=1.0) == 4096
+
+
+@pytest.mark.parametrize("bad", [{}, {"id": None}])
+async def test_a_row_without_a_string_id_is_no_row_of_the_model(bad: dict[str, Any]) -> None:
+    """``resolve_model`` leaves the client with the model None when the first id is ``null``.
+
+    MUTATION: the ``isinstance`` test of the row id removed -> observed red (2 cases)."""
+    llm = _llm(_Engine(rows=[{**bad, "max_model_len": 4096, "pricing": {"prompt": "1"}}]))
+    llm.model = None  # type: ignore[assignment]
+    assert (await llm.read_model_info(timeout_s=1.0)).pricing is None

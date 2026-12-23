@@ -442,7 +442,8 @@ class LLMClient:
             rows = self._helper_json(response)["data"]
             if not isinstance(rows, list) or not rows:
                 raise HelperCallError(None)
-            own = next((r for r in rows if r.get("id") == model), None)
+            # A row without a string id is no row of the model, also when the model is None.
+            own = next((r for r in rows if isinstance(r.get("id"), str) and r["id"] == model), None)
             row = rows[0] if own is None else own
             return ModelInfo(
                 max_model_len=_positive(row.get("max_model_len")),
