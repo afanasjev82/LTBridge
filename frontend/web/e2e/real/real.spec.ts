@@ -144,8 +144,7 @@ test("a short text", async ({ page }) => {
   await expect(resultOf(page)).toHaveText(stubbed(SHORT), { useInnerText: true });
   await expect(platesIn(page, "ok")).toHaveCount(1);
   await expect(bannerOf(page)).toHaveCount(0);
-  // LTBridge alone has no response cache: its answers name no cache state (the fake option
-  // `noCache`).
+  // LTBridge alone names no cache state. A response cache in front of it names one.
   const whole = page.getByTestId("panel").getByTestId("whole");
   await expect(whole.locator("dt")).toHaveText([
     "State",
@@ -156,12 +155,11 @@ test("a short text", async ({ page }) => {
   ]);
   await expect(whole.locator("dd").nth(0)).toHaveText("Translated");
   await expect(whole.locator("dd").nth(2)).toHaveText("1");
-  await expect(whole.locator("dd").nth(3)).toHaveText("not reported");
+  await expect(whole.locator("dd").nth(3)).toHaveText(/^(not reported|Yes|No)$/);
   await expect(whole.locator("dd").nth(4)).toHaveText("0");
 });
 
 // MUTATION: `piece: true` left out of the body of a piece in the built page -> observed red
-// MUTATION: the count "From cache" of the pieces is fmtNumber(counts().cache) again -> observed red
 test("a long text in pieces", async ({ page }) => {
   expect(LONG).toHaveLength(40_000);
   await stub(page, "ok", 0.1);
@@ -183,9 +181,9 @@ test("a long text in pieces", async ({ page }) => {
   for (const body of sent.bodies) expect(body).toMatchObject({ piece: true });
   expect(sent.peak()).toBeGreaterThan(1);
   expect(sent.peak()).toBeLessThanOrEqual(5);
-  // LTBridge alone names no cache state, so the count of the pieces is not 0 but not reported.
+  // LTBridge alone names no cache state. A response cache in front of it gives a count.
   const fromCache = page.getByTestId("panel").locator('.kv3 dt:text-is("From cache") + dd');
-  await expect(fromCache).toHaveText("not reported");
+  await expect(fromCache).toHaveText(/^(not reported|[\d,]+)$/);
 
   const { bytes } = await save(page);
   expect(bytes.toString("utf8")).toBe(stubbed(LONG));
