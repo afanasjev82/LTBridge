@@ -38,6 +38,7 @@ import httpx
 
 from ..config import Config
 from ..core import prices, sizing
+from ..core.added_tags import drop_added_tags
 from ..core.checks import (
     CHECK_CUT,
     CHECK_HIDDEN,
@@ -349,6 +350,8 @@ class _Run:
         self.defer_failed = False
         self.first_failure: BaseException | None = None
         self.filled_by_engine = False
+        #: Answers accepted without the tags that they added (see _solve).
+        self.untagged_answers = 0
         self.passed = False
 
     def stats(
@@ -381,6 +384,7 @@ class _Run:
             cached_tokens=self.tally.cached_tokens,
             reasoning_tokens=self.tally.reasoning_tokens,
             cost=self.tally.cost,
+            untagged_answers=self.untagged_answers,
         )
 
     def _usage_sum(self, total: int) -> int | None:
@@ -910,16 +914,17 @@ class _Run:
                 continue
             finally:
                 first = False
-            failed = check_answer(text, done.text, done.finish_reason, rules)
-            failed = (*failed, *self._lost_lines(text, done.text))
-            if done.reasoning_stripped and CHECK_CUT not in failed and _holds_think_close(text):
-                # The client dropped the answer up to the unit's own </think> (or one the
-                # engine decoded from its references): what is left cannot be checked, so
-                # the answer counts as cut off.
-                failed = (*failed, CHECK_CUT)
-            if self.job.piece and rules.html and ends_open(done.text):
-                # No check follows the client's join of the pieces, so an open end fails here.
-                failed = (*failed, CHECK_HIDDEN)
+            failed = self._check(text, done, rules)
+            if failed and rules.html and CHECK_CUT not in failed:
+                # The answer may be good but for formatting tags that it added to a text
+                # without markup. Without them it must pass the same checks; else the answer
+                # is refused as it came, under the names of its own failed checks.
+                bare = drop_added_tags(text, done.text)
+                if bare is not None:
+                    untagged = replace(done, text=bare)
+                    if not self._check(text, untagged, rules):
+                        self.untagged_answers += 1
+                        done, failed = untagged, ()
             # A cut of the runner copies the scripts; a whole text or a piece can hold one.
             scripts = whole or (self.job.piece and rules.html)
             if not failed and scripts and self.job.fmt == "html" and not self.structure:
@@ -971,6 +976,21 @@ class _Run:
                 return self._fill(segment, by_engine=False)
             resent = True
             self.retries += 1
+
+    def _check(self, text: str, done: Completion, rules: CheckRules) -> tuple[str, ...]:
+        """The names of the checks that the answer ``done`` to the unit ``text`` fails, but for
+        the proof of the scripts (see :meth:`_solve`); ``()`` when it passes."""
+        failed = check_answer(text, done.text, done.finish_reason, rules)
+        failed = (*failed, *self._lost_lines(text, done.text))
+        if done.reasoning_stripped and CHECK_CUT not in failed and _holds_think_close(text):
+            # The client dropped the answer up to the unit's own </think> (or one the
+            # engine decoded from its references): what is left cannot be checked, so
+            # the answer counts as cut off.
+            failed = (*failed, CHECK_CUT)
+        if self.job.piece and rules.html and ends_open(done.text):
+            # No check follows the client's join of the pieces, so an open end fails here.
+            failed = (*failed, CHECK_HIDDEN)
+        return failed
 
     def _stop(self, *, bounded: bool) -> _NoCall | None:
         """Why no new call may start (engine failures, call limit, deadline), or None.

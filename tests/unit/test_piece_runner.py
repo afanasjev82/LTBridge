@@ -216,14 +216,27 @@ async def test_piece_without_a_tag_keeps_all_paragraphs(
 
 async def test_html_piece_that_stays_short_is_marked() -> None:
     """An engine that never gives the second line: the loss is marked, not silent."""
-    q = "The small tool opens the settings panel.\n12345"
+    q = "\n".join(_SENTENCES[:2])
+
+    def first_line(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content="" if unit == _SENTENCES[1] else fake_translate(unit.split("\n")[0]))
+
+    result, _ = await run(q, fmt="html", engine=FakeEngine(reply=first_line), piece=True)
+    assert result.fallback == "incomplete"
+    assert result.translated == f"{fake_translate(_SENTENCES[0])}\n{_SENTENCES[1]}"
+    assert result.untranslated_chars == len(_SENTENCES[1])
+
+
+async def test_html_piece_gets_a_dropped_line_of_digits_back() -> None:
+    """The dropped line has no letters: the repair copies it, so nothing is lost or marked."""
+    q = f"{_SENTENCES[0]}\n12345"
 
     def first_line(unit: str, payload: dict[str, Any]) -> Reply:
         return Reply(content=fake_translate(unit.split("\n")[0]))
 
     result, _ = await run(q, fmt="html", engine=FakeEngine(reply=first_line), piece=True)
-    assert result.fallback == "incomplete"
-    assert "12345" in result.translated
+    assert result.fallback is None
+    assert result.translated == f"{fake_translate(_SENTENCES[0])}\n12345"
 
 
 async def test_html_piece_format_in_the_prompt() -> None:

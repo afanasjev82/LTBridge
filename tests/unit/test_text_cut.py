@@ -637,7 +637,84 @@ def test_repair_text_two_paragraphs_two_parts() -> None:
 def test_repair_text_uncuttable_returns_none() -> None:
     assert repair_text("One long sentence without an end") is None
     assert repair_text("x" * 500) is None
-    assert repair_text("Words only.\n\n12345") is None  # one part with letters
+    assert repair_text("  One long sentence without an end \n") is None
+    assert repair_text("~ 12 ~ One long sentence without an end") is None  # one line
+    assert repair_text("~\n\n12345") is None  # no line with letters
+    assert repair_text("One sentence.\n\n~", max_parts=1) is None
+
+
+@pytest.mark.parametrize("kind", [KIND_TEXT, KIND_RUN, KIND_HTML])
+@pytest.mark.parametrize(
+    ("lead", "trail"),
+    [
+        ("", "\n\n~"),
+        ("", "\n~"),
+        ("~\n\n", ""),
+        ("* * *\n", "\n---"),
+        ("", "\n\n    \n  \n\n~"),
+        ("", "\n\n~\n\n~\n~"),
+        ("1.\n\n---\n", "\n\n~\n12"),
+        ("", "\n\n12345"),
+        ("", "\r\n\r\n~\r\n"),
+        ("", "\r~"),
+        (" \n~\n  ", "  \n ~ \n"),
+    ],
+)
+def test_repair_text_copies_the_lines_without_letters_around_one_sentence(
+    kind: str, lead: str, trail: str
+) -> None:
+    text = f"{lead}Choose it today.{trail}"
+    segs = repair_text(text, kind)
+    assert segs is not None
+    assert "".join(s.text for s in segs) == text
+    assert _sends(segs) == ["Choose it today."]
+    assert [s.kind for s in segs if s.send] == [kind]
+    assert all(s.text for s in segs)
+
+
+def test_repair_text_reads_letters_as_the_kind_does() -> None:
+    """A reference is a character in a text run and in html, and letters in a plain text; a
+    tag has no letters in html."""
+    text = "Choose it today.\n&nbsp;"
+    for kind in (KIND_RUN, KIND_HTML):
+        assert repair_text(text, kind) == [
+            Segment("Choose it today.", True, kind),
+            copy("\n&nbsp;"),
+        ]
+    segs = repair_text(text, KIND_TEXT)
+    assert segs is not None and _sends(segs) == ["Choose it today.", "&nbsp;"]
+    assert repair_text("Choose it today.\n<hr>", KIND_HTML) == [
+        Segment("Choose it today.", True, KIND_HTML),
+        copy("\n<hr>"),
+    ]
+
+
+def test_repair_text_keeps_a_line_without_letters_in_a_text_of_two_sentences() -> None:
+    """Two spans with letters: the line without letters rides with a span, as before."""
+    segs = repair_text("Choose it today. Pay it later.\n\n~")
+    assert segs is not None and _sends(segs) == ["Choose it today.", "Pay it later.\n\n~"]
+    segs = repair_text("~\nChoose it today.\n\nPay it later.")
+    assert segs is not None and _sends(segs) == ["~\nChoose it today.", "Pay it later."]
+
+
+def test_repair_text_join_invariant_on_lines_without_letters() -> None:
+    rng = random.Random(23)
+    lines = ["~", "---", "12", "", "  ", "One word", "Two words. And more.", " Three ", "\u5b57"]
+    cut = 0
+    for case in range(3000):
+        kind = rng.choice([KIND_TEXT, KIND_RUN, KIND_HTML])
+        seps = ["\n", "\n\n", "\r\n", "\r", " "]
+        text = "".join(rng.choice(lines) + rng.choice(seps) for _ in range(rng.randint(1, 6)))
+        segs = repair_text(text, kind)
+        if segs is None:
+            continue
+        cut += 1
+        assert "".join(s.text for s in segs) == text, case
+        for seg in segs:
+            assert seg.send == has_letters(seg.text, seg.kind), case
+            assert not seg.send or (seg.kind == kind and seg.text == seg.text.strip()), case
+            assert len(seg.text) < len(text), case
+    assert cut > 1500
 
 
 def test_repair_text_max_parts() -> None:

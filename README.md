@@ -144,17 +144,21 @@ See [Request statistics](#request-statistics).
 
 From v0.2.0 every `/translate` answer is checked before it is served. An engine
 answer fails when it was cut off (`finish_reason` other than `stop`), is empty or
-far too short, lost paragraphs or lines of the source, or lost HTML tags. A text
-too long for the engine's context (`max_model_len` from `/v1/models` or
-`/tokenize`, bounded by `--split-max-tokens`) is cut into pieces sent in parallel.
+far too short, lost paragraphs or lines of the source, or lost or added HTML
+tags. A text too long for the engine's context (`max_model_len` from `/v1/models`
+or `/tokenize`, bounded by `--split-max-tokens`) is cut into pieces sent in
+parallel.
 A failed piece is repaired: retried once with a larger output limit when it was
 cut off, else cut into smaller pieces at paragraph, line or sentence (HTML: block
-or text-run) boundaries. A piece that still fails is **filled** with its source
+or text-run) boundaries. When a piece is one sentence with lines without letters
+before or after it (`~`, `---`, `12`), these lines are copied and only the sentence
+is sent again. A piece that still fails is **filled** with its source
 text, and the body is then marked with two extra keys, after the usual ones:
 `"fallback"` (`incomplete`, `llm_error` or `llm_timeout`) and `"untranslatedChars"`
 (the characters of `q` left untranslated). An answer that passed carries neither
-key and is byte-identical to v0.1.6. A failure after the 1 s grace (the echo of
-`q`) is always marked this way while the feature is on. Limits per request:
+key and is byte-identical to v0.1.6 (but for the removed tags below). A failure
+after the 1 s grace (the echo of `q`) is always marked this way while the feature
+is on. Limits per request:
 `--split-parallel`, `--split-max-calls`, `--split-deadline-s` (see CLI Options).
 On a long HTML text that had to be cut, the attribute texts of copied tags (and,
 when you turn it on, the strings of scripts) are translated as optional pieces
@@ -163,6 +167,24 @@ from v0.3.0 (see [HTML texts](#html-texts)); they are never counted in
 `--no-split` (`LTBRIDGE_SPLIT=0`) restores v0.1.6 exactly; **it is not a
 rollback**: it removes the protection, sending long texts whole and serving
 cut-off answers unchecked.
+
+**Added formatting tags.** With `format=html` an engine can add formatting tags to
+a good translation of a text without markup. When such an answer fails a check (and
+was not cut off), LTBridge removes these tags and checks the answer again. It is
+served when it passes every check; else the repair starts as usual. LTBridge does
+this only when:
+
+- the source text can show no `<` (also not as `&lt;`): in a text that shows one, a
+  tag of the answer can be a visible part of the text;
+- each tag of the answer is a start or end tag without attributes of `b`, `strong`,
+  `i`, `em`, `u`, `span`, `p`, `div`, `br`, `ul`, `li` or `h1` to `h6`, and the
+  answer holds no other markup and no other `<`.
+
+A removed block tag between two words leaves a line break. The counter
+`ltbridge_translate_untagged_answers_total` counts these answers, and each request
+with one or more of them logs one `INFO` line with counts only.
+Known limit: when a text names a tag without brackets (`Use the b tag`) and the
+engine writes `<b>` for that name, the name is removed with the tag.
 
 ## HTML texts
 

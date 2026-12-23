@@ -2,7 +2,8 @@
 
 :class:`TranslateStats` carries sizes and counts only, never client text. :func:`publish`
 writes one INFO line for a request that needed more than one engine call or filled a
-unit, then hands the stats to an optional :class:`TranslateObserver`;
+unit, and one for a request with an answer that was accepted without the tags that it added,
+then hands the stats to an optional :class:`TranslateObserver`;
 :class:`PrometheusTranslateObserver` is the observer LTBridge's own ``/metrics`` uses.
 """
 
@@ -29,6 +30,7 @@ _LOG_FORMAT = (
     "q_chars=%d fmt=%s src=%s tgt=%s "
     "outcome=%s fallback=%s seconds=%.1f)"
 )
+_UNTAGGED_FORMAT = "translate added tags removed (answers=%d calls=%d q_chars=%d)"
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,10 @@ class TranslateStats:
         cost: the cost of the counted calls; None when it is not known (rules 5 and 7). A
             request with no engine call has the cost 0 by rule 6, which the server sends from
             ``calls``.
+        untagged_answers: answers that failed a check and were accepted after the removal of
+            the formatting tags that they added to a text without markup
+            (:func:`~ltbridge.core.added_tags.drop_added_tags`). They are not in
+            ``failed_checks``.
     """
 
     fmt: str
@@ -96,6 +102,7 @@ class TranslateStats:
     cached_tokens: int | None = None
     reasoning_tokens: int | None = None
     cost: Cost | None = None
+    untagged_answers: int = 0
 
 
 class TranslateObserver(Protocol):
@@ -135,6 +142,9 @@ class PrometheusTranslateObserver:
         self._optional_kept_chars = counter(
             "optional_kept_chars", "Characters of attribute values and scripts kept as source"
         )
+        self._untagged_answers = counter(
+            "untagged_answers", "Answers accepted after the removal of tags that they added"
+        )
 
     def on_translate(self, stats: TranslateStats) -> None:
         """Add one request's counts."""
@@ -155,6 +165,7 @@ class PrometheusTranslateObserver:
         self._script_texts.inc(stats.script_texts)
         self._script_kept.inc(stats.script_kept)
         self._optional_kept_chars.inc(stats.optional_kept_chars)
+        self._untagged_answers.inc(stats.untagged_answers)
 
 
 def _render_checks(failed_checks: Mapping[str, int]) -> str:
@@ -164,7 +175,8 @@ def _render_checks(failed_checks: Mapping[str, int]) -> str:
 
 
 def publish(stats: TranslateStats, observer: TranslateObserver | None) -> None:
-    """Log the request line when the request was not a single passing call, then notify.
+    """Log the request line when the request was not a single passing call, and the line of
+    the removed tags when an answer was accepted without them, then notify.
 
     An observer that raises is logged at ERROR with its exception class name only and
     never fails the request.
@@ -194,6 +206,8 @@ def publish(stats: TranslateStats, observer: TranslateObserver | None) -> None:
             stats.fallback,
             stats.seconds,
         )
+    if stats.untagged_answers > 0:
+        _log.info(_UNTAGGED_FORMAT, stats.untagged_answers, stats.calls, stats.q_chars)
     if observer is None:
         return
     try:

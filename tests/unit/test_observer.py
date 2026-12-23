@@ -136,6 +136,35 @@ def test_the_prometheus_observer_adds_the_optional_piece_counts() -> None:
     assert value("ltbridge_translate_optional_kept_chars_total") == 65.0
 
 
+def test_the_prometheus_observer_adds_the_untagged_answers() -> None:
+    registry = CollectorRegistry()
+    observer = PrometheusTranslateObserver(registry)
+    name = "ltbridge_translate_untagged_answers_total"
+    observer.on_translate(_stats())
+    assert registry.get_sample_value(name, {}) == 0.0
+    observer.on_translate(_stats(untagged_answers=2))
+    observer.on_translate(_stats(untagged_answers=1))
+    assert registry.get_sample_value(name, {}) == 3.0
+
+
+def test_the_untagged_answers_have_their_own_log_line(caplog: pytest.LogCaptureFixture) -> None:
+    """The request line keeps its format, and a single passing call still writes none."""
+    caplog.set_level(logging.INFO, logger="ltbridge.split")
+    publish(_stats(untagged_answers=1), None)
+    line = "translate added tags removed (answers=1 calls=1 q_chars=4000)"
+    assert [r.getMessage() for r in _split_records(caplog)] == [line]
+    assert [r.levelno for r in _split_records(caplog)] == [logging.INFO]
+    caplog.clear()
+    publish(_stats(calls=2), None)
+    plain = [r.getMessage() for r in _split_records(caplog)]
+    caplog.clear()
+    publish(_stats(calls=2, untagged_answers=1), None)
+    assert [r.getMessage() for r in _split_records(caplog)] == [
+        *plain,
+        "translate added tags removed (answers=1 calls=2 q_chars=4000)",
+    ]
+
+
 def test_publish_logs_dash_for_no_failed_checks(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="ltbridge.split")
     publish(_stats(filled_units=1, untranslated_chars=300), None)

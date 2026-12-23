@@ -5,7 +5,8 @@ it cuts ``q`` into balanced, heading-aware pieces of at most ``target_chars`` ch
 the proxy it never gives up: a run without whitespace longer than the target is cut at character
 boundaries, and a text whose content-free blocks have no room beside a neighbour is still cut.
 :func:`repair_text` cuts a failed unit at its coarsest structural boundary into a few balanced
-parts; :func:`halve_text` cuts one in two near the middle.
+parts, or takes the lines without letters off a unit of one sentence; :func:`halve_text` cuts
+one in two near the middle.
 
 Every function returns :class:`~ltbridge.core.segments.Segment` lists whose texts join back to
 the input exactly: whitespace at the edges and between pieces is copied, never sent, and a piece
@@ -136,8 +137,13 @@ def repair_text(
     leads), so every part holds a letter. The spans are grouped into
     ``min(max_parts, number of spans)`` parts that keep the largest part as small as possible.
 
+    When no level gives two spans with letters, the lines without letters (``~``, ``---``,
+    ``12``) before and after the one line with letters are copied, and that line is the one
+    unit: an engine that drops such a line gives a good answer to the rest.
+
     Invariant: ``"".join(s.text for s in result) == text``; edge whitespace and separators are
-    copy segments. Returns None when no level gives two spans with letters, or ``max_parts < 2``.
+    copy segments. Returns None when no level gives two spans with letters and there is no line
+    without letters around the one with letters, or ``max_parts < 2``.
     """
     start = len(text) - len(text.lstrip())
     end = len(text.rstrip())
@@ -149,13 +155,32 @@ def repair_text(
         if len(units) >= 2:
             break
     else:
-        return None
+        return _copy_letterless_lines(text, gaps, start, end, kind)
     k = min(max_parts, len(units))
     every = [True] * len(units)
     cuts = _cuts_within(units, len(text), k, every, _next_content(units, None), None)
     if cuts is None:  # unreachable: every unit holds a letter and k <= len(units)
         return None
     return _segments(text, units, cuts, kind)
+
+
+def _copy_letterless_lines(
+    text: str, gaps: list[_Gap], start: int, end: int, kind: str
+) -> list[Segment] | None:
+    """``text`` (its gaps are ``gaps``) as one unit from its first to its last line with
+    letters, with the lines before and after them copied; None when there is no such line to
+    copy, or no line has letters."""
+    line_gaps = [g for g in gaps if g[2] <= _LINE]
+    starts = [start, *(g_end for _, g_end, _ in line_gaps)]
+    ends = [*(g_start for g_start, _, _ in line_gaps), end]
+    lines = [(s, e) for s, e in zip(starts, ends, strict=True) if has_letters(text[s:e], kind)]
+    if not lines:
+        return None
+    first, last = lines[0][0], lines[-1][1]
+    if (first, last) == (start, end):
+        return None
+    segments = [copy(text[:first]), unit(text[first:last], kind), copy(text[last:])]
+    return [seg for seg in segments if seg.text]
 
 
 def halve_text(text: str, kind: str = KIND_TEXT, *, html: bool = False) -> list[Segment] | None:
