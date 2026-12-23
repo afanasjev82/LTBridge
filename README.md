@@ -174,9 +174,11 @@ was not cut off), LTBridge removes these tags and checks the answer again. It is
 served when it passes every check; else the repair starts as usual. LTBridge does
 this only when:
 
-- the source text is one line. In a longer text a line break beside a removed tag could
-  hide a line that the engine dropped, so the repair sends its lines on their own, and
-  this rule applies to each of them;
+- the source text is one sentence. In a longer text the removal could hide a line or a
+  sentence that the engine dropped, so such a text is repaired as before. A text without
+  tags is then cut into its lines or sentences, and this rule applies to each of them. A
+  text between the tags of a document can go on as a text run, where the rule does not
+  apply;
 - the source text can show no `<` (also not as `&lt;`): in a text that shows one, a
   tag of the answer can be a visible part of the text;
 - each tag of the answer is a start or end tag without attributes of `b`, `strong`,
@@ -189,7 +191,8 @@ A removed block tag between two words leaves a line break. The counter
 with one or more of them logs one `INFO` line with counts only.
 Known limits: when a text names a tag without brackets (`Use the b tag`) and the
 engine writes `<b>` for that name, the name is removed with the tag. As for an answer
-without tags, a short answer is refused only for a text of 200 characters or more.
+without tags, a short answer is refused only for a text of 200 characters or more, so
+missing words of a shorter sentence are not seen.
 
 ## HTML texts
 

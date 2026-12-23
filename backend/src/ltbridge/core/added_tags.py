@@ -4,9 +4,9 @@ An engine that is asked for HTML can add ``<b>`` or ``<ul>`` to a good translati
 that has no tag. Rule T (:func:`~ltbridge.core.checks.check_structure`) refuses such an answer,
 and a text of one sentence cannot be cut, so the reader would get the source text.
 :func:`drop_added_tags` gives the answer without these tags; the caller checks the result as it
-checks an answer. The caller must not use it for a text of more than one line: a removed block
-tag leaves a line break, which can stand for a line that the answer dropped, and then the line
-counts do not see the loss.
+checks an answer. The caller must not use it for a text of more than one line or sentence
+(:func:`~ltbridge.core.text_cut.is_one_sentence`): a removed block tag leaves a line break, which
+can stand for a line that the answer dropped, and no check counts the sentences of a short text.
 """
 
 from __future__ import annotations

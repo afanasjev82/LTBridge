@@ -216,6 +216,49 @@ async def test_a_line_that_a_tagged_answer_dropped_is_not_lost(
     assert len(fake.chats) > 1
 
 
+@pytest.mark.parametrize("piece", [False, True])
+@pytest.mark.parametrize(
+    ("q", "answer"),
+    [
+        (
+            "Small size. Long life battery. 15,99",
+            "<ul><li>Vaike suurus.</li><li>Pika elueaga aku.</li></ul>",
+        ),
+        (
+            " ".join(f"The part number {n} is red." for n in range(1, 8)),
+            "<p>Osa number 1 on punane.</p><p>Osa number 7 on punane.</p>",
+        ),
+    ],
+)
+async def test_a_sentence_that_a_tagged_answer_dropped_is_not_lost(
+    q: str, answer: str, piece: bool
+) -> None:
+    """No check counts the sentences of a short text, so a text of more than one sentence is
+    repaired, and each sentence comes back. A piece of one line goes on as one text run.
+
+    MUTATION: the removal for each text of one line -> observed red."""
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        tagged = unit == q and _is_html(payload)
+        return Reply(content=answer if tagged else fake_translate(unit))
+
+    res, fake = await run(q, fmt="html", engine=FakeEngine(reply=reply), piece=piece)
+    assert res.translated == fake_translate(q)
+    assert res.fallback is None
+    assert res.stats.untagged_answers == 0
+    assert len(fake.chats) > 1
+
+
+async def test_a_number_after_the_only_sentence_is_not_lost_without_a_mark() -> None:
+    """The repair cannot cut this text, because the number holds no letter. The answer dropped
+    the number, so it stays refused and the request is marked."""
+    q = "Long life battery. 15,99"
+    res, _ = await run(q, fmt="html", engine=_always("<b>Pika elueaga aku.</b>"))
+    assert res.translated == q
+    assert res.fallback == "incomplete"
+    assert res.stats.untagged_answers == 0
+
+
 async def test_a_unit_of_two_lines_of_a_document_with_tags_is_not_cleaned() -> None:
     """The line counts do not apply in a document with tags, so nothing else would see that
     the first answer to the unit lost the number."""

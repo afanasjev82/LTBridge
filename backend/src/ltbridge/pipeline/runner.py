@@ -72,7 +72,7 @@ from ..core.segments import (
     render_answer,
     sent_text,
 )
-from ..core.text_cut import halve_text, repair_text
+from ..core.text_cut import halve_text, is_one_sentence, repair_text
 from ..core.token_budget import output_cap
 from ..llm_client import Completion, LLMClient
 from .cut import Cutter, by_stretch, first_cut, structure_applies
@@ -926,12 +926,13 @@ class _Run:
             finally:
                 first = False
             failed = self._check(text, done, rules)
-            if failed and rules.html and CHECK_CUT not in failed and count_lines(text) < 2:
+            if failed and rules.html and CHECK_CUT not in failed and is_one_sentence(text):
                 # The answer may be good but for formatting tags that it added to a text
                 # without markup. Without them it must pass the same checks; else the answer
                 # is refused as it came, under the names of its own failed checks. A text of
-                # more lines goes to the repair, which sends its lines on their own: the line
-                # breaks beside the added tags could hide a line that the answer dropped.
+                # more lines or sentences goes to the repair, as before: no check sees that a
+                # short answer dropped a sentence, and the line breaks beside the added tags
+                # could hide a dropped line.
                 bare = drop_added_tags(text, done.text)
                 if bare is not None:
                     untagged = replace(done, text=bare)

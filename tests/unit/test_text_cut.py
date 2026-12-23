@@ -26,6 +26,7 @@ from ltbridge.core.text_cut import (
     MAX_REPAIR_PARTS,
     cut_text,
     halve_text,
+    is_one_sentence,
     repair_text,
 )
 
@@ -1024,3 +1025,23 @@ def test_html_character_cuts_never_split_a_reference_sweep() -> None:
         if halves is not None:
             assert "".join(s.text for s in halves) == q
             assert not any(_inside_reference(q, b) for b in _boundaries(halves)), q
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Connector: HDMI female u003c-u003e USB-C male Color: Black", True),
+        ("  Length 1.8 m, black.  ", True),
+        ("Battery", True),
+        ("", True),
+        ("Long life battery. 15,99", False),
+        ("Small size! Fits any bag", False),
+        ("Small size.\nBlack", False),
+        ("Small size\rBlack", False),
+        ("Small size\n~", False),
+        ("Small size\n\nBlack", False),
+        ("\u5c0f\u3002\u9ed2", False),
+    ],
+)
+def test_is_one_sentence(text: str, expected: bool) -> None:
+    assert is_one_sentence(text) is expected

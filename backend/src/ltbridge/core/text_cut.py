@@ -166,6 +166,14 @@ def repair_text(
     return _segments(text, units, cuts, kind)
 
 
+def is_one_sentence(text: str) -> bool:
+    """True when ``text`` has no paragraph break, no line break and no sentence end before its
+    last word: nothing in it can be missing from an answer as a whole line or sentence."""
+    start = len(text) - len(text.lstrip())
+    end = len(text.rstrip())
+    return not any(level <= _SENTENCE for _, _, level in _text_gaps(text, start, end))
+
+
 def _copy_letterless_lines(
     text: str, gaps: list[_Gap], start: int, end: int, kind: str
 ) -> list[Segment] | None:
