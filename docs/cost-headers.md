@@ -302,6 +302,7 @@ LTBridge refuses the whole value when one of these is true:
 - the text is not JSON, or the `@` file cannot be read.
 - a field is missing, has the wrong form, or is not in the table above (a typo such as
   `cached_input` is an error).
+- one JSON object has the same key twice.
 - two prices have the same `id`.
 - two bands of one price share a weekday and an hour.
 - a date in `noBandDates` is twice in the list, or is not a real calendar date (for example

@@ -209,6 +209,28 @@ def test_a_bad_top_level_refuses_the_table(text: str, place: str) -> None:
     assert raised.value.place == place
 
 
+@pytest.mark.parametrize(
+    ("old", "new", "place"),
+    [
+        ('{"models": [', '{"models": [], "models": [', "models (duplicate key)"),
+        ('"id": ', '"id": "other", "id": ', "models[0].id (duplicate key)"),
+        ('"output": "0.60"', '"output": "0.60", "output": "9"', "models[0].output (duplicate key)"),
+        (
+            '"endHour": 10',
+            '"endHour": 10, "endHour": 10',
+            "models[0].bands[1].endHour (duplicate key)",
+        ),
+    ],
+)
+def test_a_key_that_is_twice_in_an_object_refuses_the_table(old: str, new: str, place: str) -> None:
+    """MUTATION: ``object_pairs_hook`` removed from ``json.loads`` -> observed red (4 cases)."""
+    text = table(DEEPSEEK)
+    assert text.count(old) == 1
+    with pytest.raises(PriceTableError) as raised:
+        parse_price_table(text.replace(old, new))
+    assert raised.value.place == place
+
+
 def test_two_prices_with_the_same_id_refuse_the_table() -> None:
     with pytest.raises(PriceTableError) as raised:
         parse_price_table(table(DEEPSEEK, DEEPSEEK))

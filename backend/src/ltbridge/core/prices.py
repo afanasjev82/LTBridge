@@ -303,6 +303,18 @@ def _price(raw: object, place: str) -> Price:
     )
 
 
+def _members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """The members of one JSON object of the setting.
+
+    A key that is there twice gets a name that no object of the table permits, so
+    :func:`_object` refuses it with its place (``json`` alone keeps the last value in silence).
+    """
+    members: dict[str, Any] = {}
+    for key, value in pairs:
+        members[f"{key} (duplicate key)" if key in members else key] = value
+    return members
+
+
 def parse_price_table(text: str) -> PriceTable:
     """Parse the JSON text of the setting into a table.
 
@@ -311,7 +323,7 @@ def parse_price_table(text: str) -> PriceTable:
             ``models[0].bands[1].endHour``). The whole value is refused.
     """
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_members)
     except (ValueError, RecursionError):
         raise PriceTableError("(not JSON)") from None
     top = _object(data, "", ("models",))

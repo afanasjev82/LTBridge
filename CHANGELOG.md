@@ -2,6 +2,12 @@
 
 Each release has one section. For versions before 0.4.1, read the messages of the git tags.
 
+## Unreleased
+
+### Fixed
+
+- **core:** a price table (`--prices`) with the same key twice in one JSON object is refused, and the WARNING names the place of the key. The last value was used before, with no message.
+
 ## 0.6.2 - 2026-12-23
 
 ### Fixed
