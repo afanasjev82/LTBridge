@@ -110,6 +110,15 @@ RU = "Стойка вмещает десять серверов. Гаранти�
             "English",
             "Red cable, one metre. Blue cable, two metre.\n\nEnglish:\nRed cable, two metre.",
         ),
+        # The part above the label is not complete, the part under it is long.
+        (
+            "Стойка вмещает десять серверов и два коммутатора. Гарантия пять лет.",
+            "English",
+            (
+                "Стойка вмещает десять серверов и два коммутатора.\n\nEnglish:\n"
+                "The warranty period for this product is five years."
+            ),
+        ),
         # The source is complete above the label, the part under it is not a full translation.
         (RU, "English", f"{RU}\n\nEnglish:\nThe rack holds."),
         (" ".join(RACK), "English", f"{' '.join(RACK)}\n\nEnglish:\n{RACK[0]} {RACK[1]}"),
@@ -128,6 +137,11 @@ def test_clean_drops_no_text_around_a_label(text: str, target: str, answer: str)
     [
         ("Estonia – 3 days\nFinland – 5 days", "Estonian", "Eesti: 3 päeva\nSoome: 5 päeva"),
         ("Estonia - 3 days", "Estonian", "Eesti:\n3 päeva"),
+        ("Estonia\n3 days", "Estonian", "Eesti:\n3 päeva"),
+        ("Estonia - 9.00", "Estonian", "Eesti:\n9:00"),
+        ("Manual\nEnglish:\npage 4 of 9", "English", "Manual\nEnglish:\npage: 4\nof 9"),
+        ("Keyboard, English", "English", "  Keyboard\nEnglish: yes \n"),
+        ("🇬🇧 ✓", "English", "English: Yes"),
         ("Finland, free delivery", "Finnish", "Suomi: ilmainen toimitus"),
         ("Estonia 9.00–17.00", "Estonian", "Eesti: 9:00–17:00"),
         ("英语：有", "English", "English: Yes"),
@@ -160,9 +174,16 @@ def test_clean_keeps_a_real_word_that_equals_a_label(text: str, target: str, ans
             "Foot Warmer\n\nEnglish:\nFoot warmer\n\nEnglish:",
             "Foot warmer",
         ),
+        # The last line can be a word of the translation, so the copy above it stays too.
+        (
+            "Foot Warmer",
+            "English",
+            "Foot Warmer\n\nEnglish:\nFoot warmer\nEnglish: yes",
+            "Foot Warmer\nFoot warmer\nEnglish: yes",
+        ),
         ("A a.\n\nB b.", "English", "A a.\n\nEnglish:\nB b.", "A a.\n\nB b."),
         (RU, "English", f"{RU}\n\nEnglish:\nIt holds ten servers. Warranty is five years.", None),
-        ("<p>Tere</p>\n<p>a</p>", "Estonian", "Eesti:\t<p>Tere</p><p>a</p>", "<p>Tere</p><p>a</p>"),
+        ("<p>Hi</p>\n<p>a</p>", "Estonian", "Eesti:\t<p>Tere</p><p>a</p>", "<p>Tere</p><p>a</p>"),
         ("Tooteinfo", "Finnish", "Tuotetiedot\n\nSuomi:.", "Tuotetiedot"),
         ("Hammer", "English", "English:", ""),
     ],
@@ -175,6 +196,15 @@ def test_clean_removes_only_the_label(
     if expected is None:
         expected = answer.rpartition("\n")[2]
     assert _prompt(text, target).clean(answer) == expected
+
+
+def test_clean_knows_the_source_label_before_a_copy() -> None:
+    # MUTATION: a copy test without the source label turns this red.
+    builder = PromptBuilder().set_source_language("Russian").set_target_language("English")
+    prompt = builder.build("Стальной стеллаж")
+    assert prompt.clean("Russian: Стальной стеллаж\n\nEnglish:\nSteel rack") == "Steel rack"
+    # No full copy: the word can be a part of the translation.
+    assert prompt.clean("Russian: steel rack") == "Russian: steel rack"
 
 
 def test_clean_keeps_every_word_wherever_the_label_is() -> None:

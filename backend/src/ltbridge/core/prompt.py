@@ -33,9 +33,11 @@ _OWN_NAMES: dict[str, tuple[str, ...]] = {
 class Prompt:
     system: str
     user: str
-    #: The text and the target language name that the user prompt holds (for :meth:`clean`).
+    #: The text and the language names that the user prompt holds (for :meth:`clean`). ``source``
+    #: is empty for an auto source.
     text: str = field(default="", compare=False)
     target: str = field(default="", compare=False)
+    source: str = field(default="", compare=False)
 
     def clean(self, answer: str) -> str:
         """``answer`` without the label that ends the prompt, ``<target language>:``.
@@ -46,8 +48,9 @@ class Prompt:
         label. It removes:
 
         - each label, when the rest is the source text word for word;
-        - the part above the first label, when that part is the source text word for word and the
-          part under the label is long enough to be the full translation;
+        - the part above the first label, when that part is the source text word for word (with or
+          without the prompt's source label) and the part under the label is long enough to be the
+          full translation;
         - a label that is alone on its line, when the answer has that many lines more than the
           source. A label with text after it can be a real word (``Eesti: 3 päeva``) and stays;
         - a label before the first tag, when the source starts with a tag;
@@ -68,13 +71,13 @@ class Prompt:
         )
         if label.search(self.text):
             return answer
-        if self.text.lstrip().startswith("<") and (m := label.match(answer.lstrip())):
-            tail = answer.lstrip()[m.end() :].lstrip()
+        if self.text.lstrip().startswith("<") and (m := label.match(start := answer.lstrip())):
+            tail = start[m.end() :].lstrip()
             answer = tail if tail.startswith("<") else answer
         labels = list(label.finditer(answer))
-        if not labels:
-            return answer
         source = _words(self.text)
+        if not labels or not source:
+            return answer
         bare = self._without(answer, labels)
         if not bare:
             # The text is the name of the language ("English"): only the colon goes.
@@ -83,11 +86,12 @@ class Prompt:
             return bare
         alone = [m for m in labels if answer[m.end() : m.end() + 1] in ("", "\n")]
         first, rest = labels[0], labels[1:]
-        if _words(answer[: first.start()]) == source and all(m in alone for m in rest):
+        copy = _words(answer[: first.start()])
+        if copy in (source, _words(self.source) + source) and set(rest) <= set(alone):
             after = self._without(answer, rest, first.end())
-            if self._is_full(after):
+            if _is_full(_words(after), source):
                 return after
-        if len(alone) <= _count(_LINE, answer) - _count(_LINE, self.text):
+        if alone and len(alone) <= _count(_LINE, answer) - _count(_LINE, self.text):
             return self._without(answer, alone)
         return answer
 
@@ -104,12 +108,6 @@ class Prompt:
             out += part
         return out
 
-    def _is_full(self, answer: str) -> bool:
-        """False when ``answer`` is too short for the source, or is only a part of its words."""
-        words, source = _words(answer), _words(self.text)
-        long_enough = 2 * sum(map(len, words)) >= sum(map(len, source))
-        return long_enough and not Counter(words) < Counter(source)
-
 
 #: The word before the text in the prompt of an auto source, as it is or translated.
 _TEXT_WORD = re.compile(r"\s*(?:Text|Текст|Tekst|Tekstas|Teksts|Teksti)\b", re.IGNORECASE)
@@ -119,6 +117,12 @@ _TEXT_LABEL = re.compile(rf"\A{_TEXT_WORD.pattern}\s*:\s*", re.IGNORECASE)
 _SEPARATOR = re.compile(r"(?<!\d):|:(?!\d)|[\uff1a\ufe55\u2013\u2014]|(?<=\s)-(?=\s)")
 _LINE = re.compile(r"^.*\S", re.MULTILINE)
 _PARAGRAPH = re.compile(r"\n[ \t\r]*\n")
+
+
+def _is_full(words: list[str], source: list[str]) -> bool:
+    """False when ``words`` are too short for ``source``, or are only a part of its words."""
+    long_enough = 2 * sum(map(len, words)) >= sum(map(len, source))
+    return long_enough and not Counter(words) < Counter(source)
 
 
 def _count(pattern: re.Pattern[str], text: str) -> int:
@@ -184,4 +188,5 @@ class PromptBuilder:
                 f"{self._target}:\n"
             )
 
-        return Prompt(system=system, user=user, text=text, target=self._target)
+        source = "" if self._source == "auto" else self._source
+        return Prompt(system=system, user=user, text=text, target=self._target, source=source)
