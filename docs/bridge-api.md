@@ -105,7 +105,7 @@ Answer, 200:
 | `bytes` | The length of `q` in UTF-8 bytes. |
 | `requestBytes` | `--char-limit`. Each piece to send fits into it. |
 | `pieceChars` | The target size of the first cut, in code points. It equals `chars` when the text is sent whole. |
-| `detectedLanguage` | Only for `source: "auto"`. The detection reads at most the first 100,000 characters, so for a longer text it can differ from the one of `/translate`. |
+| `detectedLanguage` | Only for `source: "auto"`. The detection reads at most the first 100,000 characters, so for a longer text it can differ from the one of `/translate`. For `html` it reads the visible text, not the markup (from v0.7.0), as `/translate` does. |
 | `keptAttributeTexts`, `keptScriptTexts` | See "Known differences". |
 | `mode` | How the piece size was chosen. See below. |
 | `offsetUnit` | Always `utf16`. |
@@ -187,10 +187,11 @@ longer text".
   types give strings, so a form cannot ask: `piece=true` in a form changes nothing.
 - Without the field, or with the split off, `/translate` does exactly what it did
   before. The field is ignored like any other unknown field.
-- Why it exists: `/translate` polishes each answer (it corrects the last punctuation mark
-  and the case of the first letter, to follow the source). That is right once for a whole
-  text. For a piece it does damage (an HTML piece that ends with `&quot;` can come back
-  with a broken `&quot.`).
+- Why it exists: a piece needs the rules of a part, not those of a whole text (the list
+  below). With `--copy-source-style` (always on before v0.7.0) `/translate` also polishes
+  each answer: the last punctuation mark and the case of the letters follow the source. For
+  a piece that does damage (an HTML piece that ends with `&quot;` can come back with a
+  broken `&quot.`).
 
 With `piece: true` the server handles the text as the runner handles one unit of a cut
 text:
@@ -203,7 +204,8 @@ text:
   cost: when the engine joins the lines of a long text node, the server sends those lines
   again in smaller parts. With very many lines it can reach the call limit and mark the
   piece;
-- the answer is not polished, on any path (result, identity, fallback echo);
+- the answer is never polished, also with `--copy-source-style`, on any path (result,
+  identity, fallback echo);
 - the check of a script in an `html` piece also runs: code in a script inside a sent
   piece is checked and kept;
 - **one stricter check:** the answer to an `html` piece fails if it ends inside a tag or
@@ -258,9 +260,9 @@ request. A later one gives a marked 200.
    optional phase (attributes of tags that a repair copies inside the piece), so the
    counts can be a little too high. They do not depend on the number of sent pieces. A
    client shows them only when it sends pieces.
-2. **Edges of the text.** In the plan way the last punctuation mark and the case of the
-   first letter stay as the engine wrote them. One request corrects them to follow the
-   source. The plan way keeps the outer whitespace of the source. One request removes it.
+2. **Edges of the text.** The plan way keeps the outer whitespace of the source. One request
+   removes it. With `--copy-source-style` one request also corrects the last punctuation
+   mark and the case of the letters to follow the source. The plan way never does.
 3. **Markup escapes in broken HTML.** When a source piece ends inside an open tag or
    comment, the repair escapes text (`<` becomes `&lt;`, for example). So for broken HTML
    the joined pieces can differ from `q` in such escapes, also where nothing was
