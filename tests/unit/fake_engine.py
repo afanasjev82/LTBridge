@@ -49,8 +49,7 @@ class Reply:
 
 
 def unit_text(payload: dict[str, Any]) -> str:
-    """The text inside LTBridge's user template (``"Text: {t}\\n\\n"`` or
-    ``"{source}: {t}\\n\\n"``)."""
+    """The text inside LTBridge's user template (``"Text: {t}\\n\\n"``)."""
     user = cast(str, payload["messages"][1]["content"])
     body = user.split("\n\n", 1)[1].rsplit("\n\n", 1)[0]
     return body.split(": ", 1)[1]

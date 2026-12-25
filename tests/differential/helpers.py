@@ -98,3 +98,18 @@ def last_payload(handle) -> dict:
     reqs = handle.mock.requests()
     assert reqs, "no chat-completions request recorded"
     return reqs[-1]
+
+
+def with_text_label(rust_payload: dict, source: str) -> dict:
+    """The payload of the Rust program with the label of LTBridge before the text.
+
+    This is the one decided difference of the prompt. For a named source the Rust program writes
+    the name of the language before the text (``English: ...``), LTBridge writes ``Text: ...``.
+    The function changes only that label. Compare all other parts, and each request with an auto
+    source, as they are.
+    """
+    system, user = rust_payload["messages"]
+    order, label, rest = user["content"].partition(f"\n\n{source}: ")
+    assert order.startswith(f"Translate the text below from {source} to ") and label
+    content = f"{order}\n\nText: {rest}"
+    return {**rust_payload, "messages": [system, {**user, "content": content}]}

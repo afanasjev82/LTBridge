@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from .helpers import assert_parity, fire_both, last_payload
+from .helpers import assert_parity, fire_both, last_payload, with_text_label
 
 
 def test_piece_field_is_ignored_like_any_unknown_field(pair) -> None:
@@ -27,7 +27,7 @@ def test_piece_field_is_ignored_like_any_unknown_field(pair) -> None:
     )
     assert_parity(rust, py)
     assert json.loads(py.body) == {"translatedText": "MOCK_TRANSLATION."}
-    assert last_payload(pair.rust) == last_payload(pair.py)
+    assert with_text_label(last_payload(pair.rust), "English") == last_payload(pair.py)
 
 
 def test_translate_plan_is_a_decided_difference(pair) -> None:

@@ -833,7 +833,7 @@ async def test_observer_receives_stats_once() -> None:
     assert stats.outcome == "raised"
 
 
-def test_unit_text_reads_both_template_forms() -> None:
+def test_unit_text_reads_the_text_of_an_auto_and_a_named_source() -> None:
     for source in ("auto", "English"):
         prompt = PromptBuilder().set_source_language(source).build("a: b\n\nc")
         payload = {"messages": [{"content": prompt.system}, {"content": prompt.user}]}

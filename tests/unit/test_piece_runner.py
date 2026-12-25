@@ -170,7 +170,7 @@ async def test_piece_uses_the_unit_prompt_and_cap() -> None:
     count = token_count(_system(chat) + _user(chat))
     assert chat["max_tokens"] == sizing.unit_cap(count, 8192, 3.5, 64, 0)
     assert _user(chat).startswith("Translate the text below from English to Russian.")
-    assert f"English: {q}" in _user(chat)
+    assert f"\n\nText: {q}\n\n" in _user(chat)
     assert "auto" not in _user(chat)
 
 

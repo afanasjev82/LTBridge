@@ -6,6 +6,10 @@ version must send the same requests first, in the same order. A request after th
 be a plain-text request (an optional piece such as an attribute or a script string), never a
 changed request for visible text.
 
+One difference is decided: since v0.7.0 the label before the text is ``Text:`` and not the name of
+the source language. :func:`_with_text_label` makes this one change in the recorded requests, and
+the output limit that the runner computes from the shorter prompt.
+
 The fixture is the proof "equal to v0.2.1", so its content is pinned by the sha256 of its
 decompressed bytes (ruling 24, CT-4), and ``scripts/dump_split_requests.py`` refuses to write
 over it without ``--force`` and refuses a package version other than 0.2.1. Regenerate it only
@@ -20,6 +24,7 @@ import gzip
 import hashlib
 import importlib.util
 import json
+import math
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -28,7 +33,7 @@ import pytest
 from ltbridge.core.prompt import PromptBuilder
 from ltbridge.core.script_text import fix_scripts
 
-from tests.unit.fake_engine import fake_translate
+from tests.unit.fake_engine import fake_translate, token_count
 from tests.unit.split_request_corpus import CASES, recorded_chats
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "split_requests_v021.json.gz"
@@ -44,7 +49,33 @@ def _load() -> dict[str, Any]:
         return json.load(fh)  # type: ignore[no-any-return]
 
 
+def _output_limit(messages: list[dict[str, str]]) -> int:
+    """The limit of a request in the recording: 3.5 tokens for each prompt token, at least 64,
+    within the 8192 tokens of the fake engine."""
+    count = token_count("".join(m["content"] for m in messages))
+    return min(max(math.ceil(3.5 * count), 64), 8192 - count)
+
+
+def _with_text_label(chat: str) -> str:
+    """The recorded request with ``Text:`` in place of ``English:`` before the text."""
+    payload = json.loads(chat)
+    user = payload["messages"][1]
+    limited = "max_tokens" in payload
+    if limited:
+        assert payload["max_tokens"] == _output_limit(payload["messages"])
+    order, label, rest = user["content"].partition(" to Estonian.\n\nEnglish: ")
+    assert order == "Translate the text below from English" and label
+    user["content"] = f"{order} to Estonian.\n\nText: {rest}"
+    if limited:
+        payload["max_tokens"] = _output_limit(payload["messages"])
+    return json.dumps(payload, sort_keys=True)
+
+
 _GOLDEN = _load()
+_GOLDEN["chats"] = {
+    case_id: [_with_text_label(chat) for chat in chats]
+    for case_id, chats in _GOLDEN["chats"].items()
+}
 _TEXT_SYSTEM = PromptBuilder().set_format("text").build("x").system
 
 #: The cases whose one whole answer from the fake engine changes the code of two scripts with
