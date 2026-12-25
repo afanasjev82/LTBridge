@@ -1,7 +1,7 @@
-"""Translation output post-processing.
+"""The last step of an answer: strip it, or copy the style of the source to it.
 
-Extracted from app.py's ``_improve_formatting`` (pure cut-paste, renamed to
-drop the leading underscore now that it lives in its own public module).
+``improve_formatting`` was extracted from app.py's ``_improve_formatting`` (pure cut-paste,
+renamed to drop the leading underscore now that it lives in its own public module).
 """
 
 from __future__ import annotations
@@ -43,3 +43,17 @@ def improve_formatting(source: str, translation: str) -> str:
             t = t[0].upper() + t[1:]
 
     return t.strip()
+
+
+def finish(source: str, translation: str, *, copy_style: bool) -> str:
+    """The text that a client gets for ``translation``, the answer to the whole text ``source``.
+
+    Without ``copy_style`` it is the answer as the engine wrote it, stripped at both ends. With
+    it, :func:`improve_formatting` copies the last mark and the case of ``source``. Both give
+    ``""`` for an empty source, and the source as it came for an empty answer.
+    """
+    if copy_style:
+        return improve_formatting(source, translation)
+    if not source:
+        return ""
+    return translation.strip() or source

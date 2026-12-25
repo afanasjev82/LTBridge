@@ -28,6 +28,8 @@ _HTML_POLISHED = "Er sagte &quot;go&quot."
 
 
 def _config(**overrides: Any) -> Config:
+    """The style of the source is on: a whole text is polished, and a piece must not be."""
+    overrides.setdefault("copy_source_style", True)
     return Config(llm_url="http://e", llm_model="m", **overrides)
 
 
@@ -188,6 +190,11 @@ async def test_identity_piece_is_not_polished() -> None:
     engine = FakeEngine()
     assert await _post(engine, {**payload, "piece": True}) == (200, b'{"translatedText":"abc. "}')
     assert await _post(engine, payload) == (200, b'{"translatedText":"abc"}')
+    # Without the style of the source a whole text is stripped, and a piece is not.
+    plain = _config(copy_source_style=False)
+    for extra, text in (({"piece": True}, b"abc. "), ({}, b"abc.")):
+        answer = await _post(engine, {**payload, **extra}, config=plain)
+        assert answer == (200, b'{"translatedText":"%s"}' % text)
     assert engine.chats == []
 
 

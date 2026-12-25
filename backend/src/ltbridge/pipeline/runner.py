@@ -58,7 +58,7 @@ from ..core.errors import (
     fallback_reason,
     is_request_fault,
 )
-from ..core.formatting import improve_formatting
+from ..core.formatting import finish
 from ..core.html_cut import halve_html, html_text_runs, repair_html
 from ..core.html_tree import ends_open
 from ..core.languages import DetectionResult, Language, get_language_by_code
@@ -163,8 +163,8 @@ class TranslateJob:
 class RunResult:
     """The outcome of :func:`run_translation`.
 
-    ``translated`` is the raw joined text (``improve_formatting`` is applied by the caller,
-    not to the answer of a piece); ``fallback`` is the marked reason or None;
+    ``translated`` is the raw joined text (:func:`~ltbridge.core.formatting.finish` is applied
+    by the caller, not to the answer of a piece); ``fallback`` is the marked reason or None;
     ``untranslated_chars`` counts source characters left in ``translated``.
     """
 
@@ -529,7 +529,8 @@ class _Run:
         """The join check of the joined ``translated`` and its ``parts``, on the text as it is
         served: a piece is not polished."""
         q = self.job.q
-        served = translated if self.job.piece else improve_formatting(q, translated)
+        copy_style = self.config.copy_source_style
+        served = translated if self.job.piece else finish(q, translated, copy_style=copy_style)
         failed = check_structure(q, served, rules, joined=True)
         if self.job.fmt == "html" and hidden_at_join(parts, translated):
             # Text visible in the parts became markup once they were joined.

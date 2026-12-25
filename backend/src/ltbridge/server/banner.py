@@ -156,6 +156,8 @@ def _runtime_rows(
         # Python-specific: --html-texts and --html-script-texts have no Rust equivalent
         ("html texts", "on" if config.html_texts else "off"),
         ("html script texts", _script_texts_row(config)),
+        # Python-specific: the Rust program always copies the style of the source
+        ("copy source style", "on" if config.copy_source_style else "off"),
         ("workers", str(workers)),  # Python-specific: --workers has no Rust equivalent
     ]
 

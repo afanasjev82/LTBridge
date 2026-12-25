@@ -124,9 +124,11 @@ def _py_env() -> dict[str, str]:
     passes 7/7 with this scrub and fails its two slow-failure tests without it
     (the same two that go red when the flag is defaulted on).
     The suite pins the loss-proof feature off (v0.2.0): off equals v0.1.6 equals the Rust original.
+    It pins the style of the source on (v0.7.0): the Rust program always copies the last mark and
+    the case of ``q`` to the answer, and the default of LTBridge does not.
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith("LTBRIDGE_")}
-    return {**env, "LTBRIDGE_SPLIT": "0"}
+    return {**env, "LTBRIDGE_SPLIT": "0", "LTBRIDGE_COPY_SOURCE_STYLE": "1"}
 
 
 def _launch_py(mock_url: str, extra_flags: list[str]) -> ServerHandle:

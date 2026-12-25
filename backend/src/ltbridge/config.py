@@ -62,13 +62,14 @@ def split_flag(name: str = "LTBRIDGE_SPLIT") -> bool:
 
 
 def html_flag(name: str, default: bool) -> bool:
-    """Read one of the two HTML text switches (``LTBRIDGE_HTML_TEXTS``,
-    ``LTBRIDGE_HTML_SCRIPT_TEXTS``), failing to off.
+    """Read one of the switches ``LTBRIDGE_HTML_TEXTS``, ``LTBRIDGE_HTML_SCRIPT_TEXTS`` and
+    ``LTBRIDGE_COPY_SOURCE_STYLE``, failing to off.
 
     On for ``1``, ``true``, ``on``, ``yes``; off for ``0``, ``false``, ``off``, ``no``
     (case-insensitive, surrounding whitespace ignored). Unset or empty gives ``default``. Any
-    other value gives off and one WARNING that names the variable, never its value: off is the
-    source text of v0.2.1, so a typo in a roll-back switch never leaves the feature on.
+    other value gives off and one WARNING that names the variable, never its value: off of an
+    HTML switch is the source text of v0.2.1, so a typo in a roll-back switch never leaves the
+    feature on, and off of the style switch is the answer of the engine.
     """
     raw = os.environ.get(name)
     if raw is None:
@@ -129,6 +130,10 @@ class Config:
     # text, or "@path" of a UTF-8 file; empty = no configured price. Read one time, when the
     # router is made. Appended last.
     prices: str = ""
+    # v0.7.0: copy the last punctuation mark and the case of the source text to the answer, as
+    # the Rust program does. Off = the answer as the engine wrote it, stripped at both ends.
+    # Appended last.
+    copy_source_style: bool = False
 
     def __post_init__(self) -> None:
         """Normalise the loss-proof settings and ``plan_char_limit``; nothing raises.
@@ -187,4 +192,5 @@ class Config:
             stats_headers=split_flag("LTBRIDGE_STATS_HEADERS"),
             plan_char_limit=split_number("LTBRIDGE_PLAN_CHAR_LIMIT", 5_000_000, int),
             prices=os.environ.get("LTBRIDGE_PRICES", ""),
+            copy_source_style=html_flag("LTBRIDGE_COPY_SOURCE_STYLE", False),
         )

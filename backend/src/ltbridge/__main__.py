@@ -251,6 +251,18 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--copy-source-style",
+        action=argparse.BooleanOptionalAction,
+        default=html_flag("LTBRIDGE_COPY_SOURCE_STYLE", False),
+        help=(
+            "Copy the last punctuation mark and the case of the source text to the answer, as "
+            "the Rust reference does. Off = the answer as the engine wrote it, without outer "
+            "white space. Also LTBRIDGE_COPY_SOURCE_STYLE: on for 1/true/on/yes, off for "
+            "0/false/off/no, unset or empty is the default, anything else is off with a warning "
+            "(default: off)"
+        ),
+    )
+    p.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -362,6 +374,7 @@ def _export_env(config: Config, resolved_model: str | None) -> None:
     os.environ["LTBRIDGE_STATS_HEADERS"] = "1" if config.stats_headers else "0"
     os.environ["LTBRIDGE_PLAN_CHAR_LIMIT"] = str(config.plan_char_limit)
     os.environ["LTBRIDGE_PRICES"] = config.prices
+    os.environ["LTBRIDGE_COPY_SOURCE_STYLE"] = "1" if config.copy_source_style else "0"
 
 
 def main() -> None:
@@ -397,6 +410,7 @@ def main() -> None:
         stats_headers=args.stats_headers,
         plan_char_limit=args.plan_char_limit,
         prices=args.prices,
+        copy_source_style=args.copy_source_style,
     )
 
     # Fail fast, before Granian spawns anything — matches the Rust reference's

@@ -34,7 +34,7 @@ from litestar.status_codes import (
 
 from ..config import Config
 from ..core import cost_headers, errors, prices, stats_headers
-from ..core.formatting import improve_formatting
+from ..core.formatting import finish
 from ..core.languages import LANGUAGES, DetectionResult, detect_language, get_language_by_code
 from ..core.prompt import PromptBuilder
 from ..core.token_budget import output_cap
@@ -391,6 +391,7 @@ def _translate_response_body(
     fallback: str | None = None,
     untranslated_chars: int | None = None,
     polish: bool = True,
+    copy_style: bool = False,
 ) -> dict[str, Any]:
     """Port of main.rs's ``translate_response_json``. Single source of truth
     for EVERY ``/translate`` 200 body — identity, fast success, and the
@@ -420,7 +421,9 @@ def _translate_response_body(
     passes it only together with ``fallback``.
 
     ``polish`` False serves ``translated_text`` unchanged: the text is one piece of a longer
-    text (the request field ``piece``), and the polish is right only for a whole text.
+    text (the request field ``piece``), and the polish is right only for a whole text. The
+    polish is :func:`~ltbridge.core.formatting.finish` with ``copy_style`` (v0.7.0, the setting
+    ``copy_source_style``); only with it are the bytes those of Rust.
     """
     body: dict[str, Any] = {}
 
@@ -433,7 +436,9 @@ def _translate_response_body(
     if fallback is not None:
         body["fallback"] = fallback
 
-    body["translatedText"] = improve_formatting(q, translated_text) if polish else translated_text
+    if polish:
+        translated_text = finish(q, translated_text, copy_style=copy_style)
+    body["translatedText"] = translated_text
 
     if untranslated_chars is not None:
         body["untranslatedChars"] = untranslated_chars
@@ -616,7 +621,8 @@ def create_router(
         # Rust builds EVERY /translate 200 body — identity, fast success, and
         # the slow-failure fallback alike — through one function,
         # `translate_response_json(q, translated_text, source, alternatives)`,
-        # which applies `improve_formatting` itself. Mirroring that single
+        # which applies `improve_formatting` itself (here: `finish`, which
+        # calls it only with `copy_source_style` on). Mirroring that single
         # builder here is what guarantees the streamed fallback body cannot
         # drift from the success body (oracle-verified: a slow failure with
         # source="auto" still carries `detectedLanguage`, and `alternatives`
@@ -642,12 +648,13 @@ def create_router(
                 fallback=fallback,
                 untranslated_chars=untranslated_chars,
                 polish=not piece,
+                copy_style=config.copy_source_style,
             )
 
         # Identity path: no LLM call, so no grace machinery — Rust returns here
-        # before the race is even set up. The formatting pass still runs
-        # (`improve_formatting(&q, &q)`), so the response is not the raw
-        # untouched q; it trims and re-applies q's own whitespace rules.
+        # before the race is even set up. The last step still runs
+        # (`improve_formatting(&q, &q)` in Rust), so the response is not the
+        # raw untouched q: its outer white space goes.
         # A piece is the exception: its q is served as it came.
         if source == target:
             if asked:

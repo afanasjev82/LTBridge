@@ -24,6 +24,7 @@ SPLIT_FIELDS = [
     "stats_headers",
     "plan_char_limit",
     "prices",
+    "copy_source_style",
 ]
 
 

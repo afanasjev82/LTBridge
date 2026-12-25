@@ -194,6 +194,21 @@ engine writes `<b>` for that name, the name is removed with the tag. As for an a
 without tags, a short answer is refused only for a text of 200 characters or more, so
 missing words of a shorter sentence are not seen.
 
+## Style of the source text
+
+From v0.7.0 LTBridge serves an answer as the engine wrote it, without its outer white
+space. Up to v0.6.3 it copied the style of the source text to each answer, as the Rust
+program does: the last punctuation mark and the case of the letters. That damages good
+answers. For `water filter` the answer `Wasserfilter` became `wasserfilter`. For
+`The 5th` the answer `Der 5.` lost its full stop. An answer that ends with `&quot;` lost
+the last character of the reference.
+
+`--copy-source-style` (`LTBRIDGE_COPY_SOURCE_STYLE`, or `Config.copy_source_style` of an
+embedder) gives the old behaviour back. The answer of a piece (`"piece": true`) never
+gets the style of the source. Where this file says that an answer is byte-identical to
+v0.1.6 or to the Rust program, the switch must be on. The differential tests run with it
+on.
+
 ## HTML texts
 
 From v0.3.0 LTBridge translates all texts of an HTML document that a person reads
@@ -438,7 +453,7 @@ figure, marked as an estimate.
 A client can cut a long text itself and send the pieces one by one. `POST /translate_plan`
 takes the fields of `/translate` and answers with the pieces (offset, length, send or
 copy) that fit into one `/translate` request. A piece is then sent with `"piece": true`,
-so the server does not polish it as if it were a whole text. `GET /bridge/info` gives the
+so the server does not treat it as a whole text. `GET /bridge/info` gives the
 limits, the features and the active model. `--char-limit` counts UTF-8 bytes, not
 characters, and `--plan-char-limit` is the same limit for the plan route. The plan route
 and `piece` need the split to be on; `GET /bridge/info` answers also with the split off.
@@ -495,6 +510,7 @@ compares it with a build in a container.
 | `--split-deadline-s` | `300` | Wall-time limit per request once more than one call is needed; unfinished parts are filled with source text and marked; 0 = no limit in LTBridge. Also `LTBRIDGE_SPLIT_DEADLINE_S`. |
 | `--html-texts` / `--no-html-texts` | on | On HTML that is cut (a long text, or the repair of a failed short answer), also translate the text attributes of copied tags (`alt`, `title`, `placeholder`, ...), after all visible text, only when no visible part was filled, for at most 60 s. A piece that fails keeps its source text and gets no `fallback` mark; it is counted in the log line (`attr=`, `script=`, `kept_chars=`) and in the `ltbridge_translate_attr_*`, `ltbridge_translate_script_*` and `ltbridge_translate_optional_kept_chars` metrics. Off = these are copied as in v0.2.1. Also `LTBRIDGE_HTML_TEXTS`: on for `1`/`true`/`on`/`yes`, off for `0`/`false`/`off`/`no`, unset or empty is the default, any other value is off with one `WARNING`. See [HTML texts](#html-texts). |
 | `--html-script-texts` / `--no-html-script-texts` | off | With `--html-texts`, also translate the proven sentence-like strings of JavaScript and JSON-LD scripts. Off = each script keeps its source body. Also `LTBRIDGE_HTML_SCRIPT_TEXTS`, read like `LTBRIDGE_HTML_TEXTS`. |
+| `--copy-source-style` / `--no-copy-source-style` | off | Copy the last punctuation mark and the case of the source text to the answer, as the Rust reference does. Off = the answer as the engine wrote it, without its outer white space. Also `LTBRIDGE_COPY_SOURCE_STYLE`, read like `LTBRIDGE_HTML_TEXTS`. See [Style of the source text](#style-of-the-source-text). |
 | `--stats-headers` / `--no-stats-headers` | on | A client that sends `X-Translate-Stats: 1` gets the numbers of its request as response headers (`docs/stats-headers.md`). Also `LTBRIDGE_STATS_HEADERS`, read fail-safe: off only for `0`/`false`/`off`/`no`, anything else is on. |
 | `--prices` | empty | The price table for the cost headers: JSON, or `@` and a file path (`docs/cost-headers.md`). Empty = no configured price. Also `LTBRIDGE_PRICES`. |
 | `--plan-char-limit` | `5000000` | Largest text in UTF-8 bytes that `POST /translate_plan` accepts; 0 = no limit. `/translate` keeps `--char-limit`. Also `LTBRIDGE_PLAN_CHAR_LIMIT`. |
@@ -513,7 +529,7 @@ LTBridge/
 │       │   ├── whatlang.py      # Pure-Python port of the whatlang 0.18 detector
 │       │   ├── _whatlang_data.py  # GENERATED detection tables (see scripts/)
 │       │   ├── token_budget.py  # Dynamic max_tokens budget calculation
-│       │   ├── formatting.py    # Text formatting/trim helpers
+│       │   ├── formatting.py    # The last step of an answer: strip, or the style of the source
 │       │   └── errors.py        # LlmError taxonomy
 │       ├── pipeline/          # loss-proof translation
 │       │   ├── cut.py           # The first cut of a text, shared by the runner and the plan
