@@ -1133,6 +1133,23 @@ def test_no_sentence_end_in_one_sentence(q: str) -> None:
     assert repair_text(q) is None
 
 
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["他搬家了。", "2021年他回来了。"],  # the next sentence starts with a year
+        ["房间号是100。", "2021年开始用。"],  # a digit on both sides of a real stop
+        ["房间号是１００｡", "２０２１年开始用｡"],
+        ["长度是３．５米。", "３．５米够了。"],  # only the decimal points are no stop
+    ],
+)
+def test_a_stop_before_a_number_ends_a_sentence(parts: list[str]) -> None:
+    # MUTATION: no gap before a digit, or no gap between two digits, turns a row red.
+    q = "".join(parts)
+    segs = repair_text(q)
+    assert segs is not None and _sends(segs) == parts
+    assert not is_one_sentence(q)
+
+
 def test_a_repetition_mark_stays_with_its_word_and_can_end_a_phrase() -> None:
     segs = repair_text("เด็ก ๆ ไปโรงเรียน")
     assert segs is not None and _sends(segs) == ["เด็ก ๆ", "ไปโรงเรียน"]

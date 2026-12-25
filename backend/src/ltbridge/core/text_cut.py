@@ -98,9 +98,13 @@ _STOP = re.compile(
     + _char_class(_CLOSERS | _SELECTORS)
     + "*+"
 )
-#: What follows a :data:`_STOP` that has no gap of its own: a decimal digit (``３．５``), or
-#: whitespace or the end, also after an initial quote (there the whitespace is the gap).
-_NO_STOP_GAP = re.compile(r"\d|" + _char_class(_SENTENCE_TAIL) + r"*+(?:\s|\Z)")
+#: What follows a :data:`_STOP` that has no gap of its own: whitespace or the end, also after an
+#: initial quote (there the whitespace is the gap).
+_NO_STOP_GAP = re.compile(_char_class(_SENTENCE_TAIL) + r"*+(?:\s|\Z)")
+#: A form of the ASCII dot between two digits is a decimal point (``３．５``), not a stop. Every
+#: other stop ends a sentence there too: the next one can start with a year.
+_DOTS = [c for c in _OTHER_STOPS if unicodedata.normalize("NFKC", c) == "."]
+_DECIMAL_POINT = re.compile(rf"(?<=\d){_char_class(_DOTS)}(?=\d)")
 #: Thai and Lao have no sentence mark: a space between two words of these scripts can end a
 #: sentence. A word starts with a letter, not with a digit or the repetition mark (category
 #: Lm), and ends with any letter or a combining mark.
@@ -438,9 +442,9 @@ def _text_gaps(q: str, start: int, end: int) -> list[_Gap]:
     """Every gap inside ``q[start:end]``, in order, with its level.
 
     A sentence ends in three places: at whitespace after a terminator of any script and its
-    closing marks; right after a terminator outside ASCII and its closing marks when a
-    character other than a decimal digit follows (a gap of no length); and at whitespace between
-    two Thai or Lao words.
+    closing marks; right after a terminator outside ASCII and its closing marks when no
+    whitespace follows (a gap of no length), but not after a decimal point; and at whitespace
+    between two Thai or Lao words.
     """
     gaps: list[_Gap] = []
     for m in _WS_RUN.finditer(q, start, end):
@@ -455,7 +459,7 @@ def _text_gaps(q: str, start: int, end: int) -> list[_Gap]:
         gaps.append((m.start(), m.end(), level))
     if not q.isascii():
         for m in _STOP.finditer(q, start, end):
-            if _NO_STOP_GAP.match(q, m.end(), end) is None:
+            if not (_NO_STOP_GAP.match(q, m.end(), end) or _DECIMAL_POINT.match(q, m.start(), end)):
                 gaps.append((m.end(), m.end(), _SENTENCE))
         gaps.sort()
     return gaps
