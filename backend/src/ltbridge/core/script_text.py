@@ -24,7 +24,8 @@ bracket key, a compared value, a ``case`` label, the first argument of a lookup 
 value assigned to a listed property; in JSON-LD only the direct value of a key of
 :data:`_JSON_TEXT_KEYS`), and the answer string passes the answer rules (:func:`_answer_ok`:
 a backslash only before its own quote, no ``<``, ``>`` or control character, two letters or
-more, one fifth of the source length or more). A comment always keeps its source text.
+more, one fifth of the text amount of the source or more). A comment always keeps its source
+text.
 :func:`takeable` tells whether a script holds a string that can be taken. :func:`fix_scripts`
 pairs the scripts of an HTML answer with the scripts of its source by the proof C key of their
 start tags and, inside a key group, by proof only (:func:`_pair`: a unique frame, the one script
@@ -52,6 +53,7 @@ from ltbridge.core.html_tree import (
     raw_bounds,
     tokenize_html,
 )
+from ltbridge.core.text_scripts import text_amount
 
 #: ``type`` values (the part before ``;``) of a JavaScript script: the JavaScript MIME type
 #: essences of the HTML standard, ``module`` and the empty value.
@@ -446,7 +448,7 @@ def _answer_ok(answer: str, a: _Slot, source: str, kind: str) -> bool:
     A backslash stands only directly before the quote of the string (in JSON only before
     ``"``); no ``<`` or ``>``; no character below U+0020 (a template string may hold a line
     break), no U+007F, U+2028 or U+2029; at least two letters; at least one fifth of the
-    length of ``source``.
+    text amount of ``source`` (:func:`~ltbridge.core.text_scripts.text_amount`).
     """
     text = answer[a.inner_start : a.inner_end]
     quote = '"' if kind == "json" else answer[a.outer_start]
@@ -459,7 +461,7 @@ def _answer_ok(answer: str, a: _Slot, source: str, kind: str) -> bool:
             return False
     if sum(1 for ch in text if ch.isalpha()) < 2:
         return False
-    return 5 * len(text) >= len(source)
+    return 5 * text_amount(text) >= text_amount(source)
 
 
 def _taken(

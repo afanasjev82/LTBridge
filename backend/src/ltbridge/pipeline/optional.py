@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from ..core.html_attrs import attr_value, plain_text, start_tags, tag_attrs, text_attrs
 from ..core.html_tree import raw_bounds, tokenize_html
 from ..core.script_text import script_kind, takeable
+from ..core.text_scripts import text_amount
 
 #: A character reference as written: ``&name;``, ``&#n;`` or ``&#xh;``.
 _CHARREF = re.compile(r"&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#[xX][0-9A-Fa-f]+);")
@@ -204,10 +205,11 @@ def value_ok(source: str, answer: str) -> bool:
 
     The answer holds a letter; it holds no ``<``, no ``>``, no character below U+0020 (an LF
     only when ``source`` holds one), no U+007F, U+2028 or U+2029; it holds no character
-    reference (``&name;``, ``&#n;``, ``&#xh;``) that ``source`` does not hold; and its length is
-    at least ``max(1, len(source) // 5)`` and at most ``5 * len(source) + 20``.
+    reference (``&name;``, ``&#n;``, ``&#xh;``) that ``source`` does not hold; its text amount
+    (:func:`~ltbridge.core.text_scripts.text_amount`) is at least one fifth of the amount of
+    ``source``; and its length is at most ``5 * len(source) + 20``.
     """
-    if not max(1, len(source) // 5) <= len(answer) <= 5 * len(source) + 20:
+    if len(answer) > 5 * len(source) + 20 or text_amount(answer) < text_amount(source) // 5:
         return False
     if not any(ch.isalpha() for ch in answer):
         return False

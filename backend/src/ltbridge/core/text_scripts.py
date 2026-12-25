@@ -16,7 +16,7 @@ from collections import Counter
 
 from . import _unicode_data as _data
 
-__all__ = ["SENTENCE_TERMINALS", "is_no_space", "text_amount"]
+__all__ = ["SENTENCE_TERMINALS", "is_no_space", "text_amount", "text_size"]
 
 #: Each character with the Unicode property Sentence_Terminal, for example the full stop.
 SENTENCE_TERMINALS: frozenset[str] = frozenset(map(chr, _data.SENTENCE_TERMINALS))
@@ -62,6 +62,17 @@ def text_amount(text: str) -> int:
     if text.isascii():
         return len(text.encode("ascii").translate(None, _ASCII_WITHOUT_AMOUNT))
     return sum(count * _char_amount(ch) for ch, count in Counter(text).items())
+
+
+def text_size(text: str) -> int:
+    """Measure the length of a string, comparable between scripts.
+
+    Each character counts one, as in ``len``, also white space and punctuation. A character of a
+    dense script counts its amount (:func:`text_amount`).
+    """
+    if text.isascii():
+        return len(text)
+    return sum(count * max(1, _char_amount(ch)) for ch, count in Counter(text).items())
 
 
 def is_no_space(ch: str) -> bool:

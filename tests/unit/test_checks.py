@@ -16,13 +16,11 @@ from ltbridge.core.checks import (
     count_lines,
     count_paragraphs,
     hidden_at_join,
-    is_dense_pair,
 )
 
-PLAIN = CheckRules(structure=True, markup=False, cut=False, dense=False)
-HTML = CheckRules(structure=False, markup=True, cut=False, dense=False)
-DENSE = CheckRules(structure=True, markup=False, cut=False, dense=True)
-HTML_CUT = CheckRules(structure=False, markup=True, cut=True, dense=False)
+PLAIN = CheckRules(structure=True, markup=False, cut=False)
+HTML = CheckRules(structure=False, markup=True, cut=False)
+HTML_CUT = CheckRules(structure=False, markup=True, cut=True)
 
 
 def test_cut_check() -> None:
@@ -61,30 +59,82 @@ def test_short_check_threshold() -> None:
     assert check_answer("a" * 199, "b", None, PLAIN) == ()
 
 
-def test_short_check_dense_ratio() -> None:
-    assert check_answer("a" * 1000, "b" * 79, None, DENSE) == (CHECK_SHORT,)
-    assert check_answer("a" * 1000, "b" * 80, None, DENSE) == ()
-    assert check_answer("a" * 1000, "b" * 80, None, PLAIN) == (CHECK_SHORT,)
+@pytest.mark.parametrize(
+    ("source", "answer", "short"),
+    [
+        ("a" * 1320, "水" * 420, False),
+        ("a" * 1320, "水" * 110, False),  # 330 is one quarter of 1,320
+        ("a" * 1320, "水" * 109, True),
+        ("a" * 1320, "水" * 60, True),
+        ("a" * 1320, "み" * 165, False),
+        ("a" * 1320, "ミ" * 164, True),
+        ("a" * 1320, "물" * 165, False),
+        ("a" * 1320, "물" * 164, True),
+        ("a" * 1320, "ก" * 330, False),  # Thai has no word spaces, but it is no dense script
+        ("a" * 1320, "ก" * 329, True),
+        ("물" * 500, "a" * 1100, False),
+        ("물" * 500, "a" * 249, True),
+        ("水" * 400, "a" * 300, False),
+        ("水" * 400, "a" * 299, True),
+        ("水" * 400, "물" * 150, False),
+        ("水" * 400, "み" * 149, True),
+        ("水ab" * 100, "ñ" * 125, False),  # a mixed source: 300 and 200
+        ("水ab" * 100, "ñ" * 124, True),
+    ],
+)
+def test_short_check_measures_the_text_of_each_script(
+    source: str, answer: str, short: bool
+) -> None:
+    """One quarter of the text amount of the source, for each language pair.
+
+    MUTATION: the letters of the answer are counted one by one -> observed red."""
+    assert check_answer(source, answer, None, PLAIN) == ((CHECK_SHORT,) if short else ())
+
+
+def test_short_check_counts_the_vowel_signs() -> None:
+    word = "\u0915\u093f\u0924\u093e\u092c"  # Hindi: three letters and two vowel signs
+    assert check_answer("a" * 400, " ".join([word] * 20), None, PLAIN) == ()
+    assert check_answer("a" * 400, " ".join([word] * 19), None, PLAIN) == (CHECK_SHORT,)
+
+
+@pytest.mark.parametrize(
+    ("source", "short"),
+    [
+        ("水" * 66, False),  # 198
+        ("水" * 67, True),  # 201
+        ("물" * 99, False),
+        ("물" * 100, True),
+        ("水" * 66 + "。", False),  # 199: a mark counts one, as in len()
+        ("水" * 66 + "。。", True),
+        ("ก" * 199, False),
+        ("ก" * 200, True),
+    ],
+)
+def test_short_check_starts_at_200_by_the_same_measure(source: str, short: bool) -> None:
+    """MUTATION: the limit reads ``len(unit)`` -> observed red."""
+    assert check_answer(source, "b", None, PLAIN) == ((CHECK_SHORT,) if short else ())
+
+
+def test_short_check_and_white_space() -> None:
+    # White space counts for the limit of 200, but it is no text of the answer.
+    source = "a " * 100
+    assert len(source) == 200
+    assert check_answer(source, "b" * 25, None, PLAIN) == ()
+    assert check_answer(source, "b" * 24 + " " * 500, None, PLAIN) == (CHECK_SHORT,)
+    assert check_answer(source[:-1], "b", None, PLAIN) == ()
+
+
+def test_empty_check_needs_a_letter_or_a_digit() -> None:
+    # A combining mark alone has a text amount, but it is no answer.
+    assert check_answer("Hello", "\u0301", None, PLAIN) == (CHECK_EMPTY,)
+    assert check_answer("Hello", "。", None, PLAIN) == (CHECK_EMPTY,)
+    assert check_answer("Hello", "水", None, PLAIN) == ()
 
 
 def test_short_check_html_counts_without_tags() -> None:
     unit = "<p>" + "a" * 300 + "</p>"
     assert check_answer(unit, "<p>" + "b" * 80 + "</p>", None, HTML) == ()
     assert check_answer(unit, "<p>" + "b" * 70 + "</p>", None, HTML) == (CHECK_SHORT,)
-
-
-def test_is_dense_pair() -> None:
-    assert is_dense_pair("zh", "en") is True
-    assert is_dense_pair("zh-Hant", "en") is True
-    assert is_dense_pair("zt", "en") is True
-    assert is_dense_pair("ja", "ko") is False
-    assert is_dense_pair("en", "zh") is False
-
-
-def test_is_dense_pair_underscore_and_upper_case_codes() -> None:
-    assert is_dense_pair("ZH_TW", "en") is True
-    assert is_dense_pair("Ja", "EN") is True
-    assert is_dense_pair("en", "ZH_TW") is False
 
 
 def test_combined_failures_keep_the_check_order() -> None:
@@ -136,10 +186,10 @@ def test_new_tag_only_for_cut_units() -> None:
 
 
 def test_rules_scope() -> None:
-    no_structure = CheckRules(structure=False, markup=False, cut=False, dense=False)
+    no_structure = CheckRules(structure=False, markup=False, cut=False)
     assert check_answer("A\n\nB", "A B", None, no_structure) == ()
     assert check_answer("A\nB", "A B", None, no_structure) == ()
-    no_markup = CheckRules(structure=False, markup=False, cut=True, dense=False)
+    no_markup = CheckRules(structure=False, markup=False, cut=True)
     assert check_answer("<p>a</p><p>b</p>", "<p>a b</p>", None, no_markup) == ()
     assert check_answer("<b>x</b>", "<p><b>x</b></p>", None, no_markup) == ()
 
@@ -193,9 +243,9 @@ def test_short_check_boundary_in_integer_arithmetic() -> None:
         need = -(-25 * unit_alnum // 100)  # the fewest letters that are not below 25 %
         assert check_answer(unit, "b" * need, None, PLAIN) == ()
         assert check_answer(unit, "b" * (need - 1), None, PLAIN) == (CHECK_SHORT,)
-        need_dense = -(-8 * unit_alnum // 100)
-        assert check_answer(unit, "b" * need_dense, None, DENSE) == ()
-        assert check_answer(unit, "b" * (need_dense - 1), None, DENSE) == (CHECK_SHORT,)
+        need_han = -(-25 * unit_alnum // 300)  # one Han character counts three
+        assert check_answer(unit, "水" * need_han, None, PLAIN) == ()
+        assert check_answer(unit, "水" * (need_han - 1), None, PLAIN) == (CHECK_SHORT,)
 
 
 def test_check_structure_subset() -> None:
@@ -247,10 +297,10 @@ def test_stray_markup_is_not_checked_without_markup_rules() -> None:
 
 #: A unit of an html request cut as text (no markup rules), the same with a cut, and a unit of
 #: an html request read with markup rules.
-PLAIN_HTML = CheckRules(structure=True, markup=False, cut=False, dense=False, html=True)
-PLAIN_HTML_CUT = CheckRules(structure=True, markup=False, cut=True, dense=False, html=True)
-HTML_HTML = CheckRules(structure=False, markup=True, cut=False, dense=False, html=True)
-HTML_CUT_HTML = CheckRules(structure=False, markup=True, cut=True, dense=False, html=True)
+PLAIN_HTML = CheckRules(structure=True, markup=False, cut=False, html=True)
+PLAIN_HTML_CUT = CheckRules(structure=True, markup=False, cut=True, html=True)
+HTML_HTML = CheckRules(structure=False, markup=True, cut=False, html=True)
+HTML_CUT_HTML = CheckRules(structure=False, markup=True, cut=True, html=True)
 
 
 def test_check_rules_html_defaults_to_false() -> None:
@@ -587,7 +637,7 @@ def test_dropped_br_passes_without_markup_rules() -> None:
 # --- proof C: an html answer keeps each start tag of its source with its attributes ---------
 
 #: A piece of an html request that holds a tag, cut as text (no markup rules).
-TEXT_HTML = CheckRules(structure=False, markup=False, cut=False, dense=False, html=True)
+TEXT_HTML = CheckRules(structure=False, markup=False, cut=False, html=True)
 
 #: (source, answer): the answer changes, drops, adds or moves a protected attribute, or
 #: changes a start tag in another way that a browser reads.

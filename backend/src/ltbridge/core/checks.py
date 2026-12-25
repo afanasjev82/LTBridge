@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from ltbridge.core import html_attrs, html_tree
 from ltbridge.core.segments import PARAGRAPH_BREAK
+from ltbridge.core.text_scripts import text_amount, text_size
 
 CHECK_CUT = "cut"
 CHECK_EMPTY = "empty"
@@ -26,14 +27,13 @@ CHECK_JOIN = "join"
 # The join guard's name for text the join hid (see ``hidden_at_join``); used only in the log.
 CHECK_HIDDEN = "hidden"
 
+#: The short check starts at this length of the unit
+#: (:func:`~ltbridge.core.text_scripts.text_size`: a dense character counts more than one).
 SHORT_MIN_CHARS = 200
-#: The short check's ratios, in percent: compared in integers, so the boundary does not depend
-#: on float rounding.
+#: The least part of the text amount of the unit that the answer must hold, in percent: compared
+#: in integers, so the boundary does not depend on float rounding. One rule for each language
+#: pair, because :func:`~ltbridge.core.text_scripts.text_amount` can be compared between scripts.
 SHORT_PERCENT = 25
-SHORT_PERCENT_DENSE = 8
-SHORT_RATIO = SHORT_PERCENT / 100
-SHORT_RATIO_DENSE = SHORT_PERCENT_DENSE / 100
-DENSE_LANGUAGES = frozenset({"zh", "zt", "ja", "ko"})
 
 
 @dataclass(frozen=True)
@@ -41,10 +41,9 @@ class CheckRules:
     """Which checks apply to a unit.
 
     ``structure``: paragraphs and lines apply. ``markup``: tags apply (and ``new_tag`` when
-    ``cut``). ``cut``: the unit was made by a cut. ``dense``: the short check uses
-    ``SHORT_RATIO_DENSE``. ``html``: the request's format is ``html`` and the unit is not a
-    :data:`~ltbridge.core.segments.KIND_RUN` text run (a run's answer is escaped, so it cannot
-    make markup): the answer may not add or drop a start tag, drop an end tag
+    ``cut``). ``cut``: the unit was made by a cut. ``html``: the request's format is ``html``
+    and the unit is not a :data:`~ltbridge.core.segments.KIND_RUN` text run (a run's answer is
+    escaped, so it cannot make markup): the answer may not add or drop a start tag, drop an end tag
     (:func:`~ltbridge.core.html_tree.tag_counts`; an added end tag is allowed) or add or drop
     a marker that hides text in a browser (:func:`~ltbridge.core.html_tree.swallow_counts`),
     or, when ``structure`` is False, change a start tag with its protected attributes (proof
@@ -60,7 +59,6 @@ class CheckRules:
     structure: bool
     markup: bool
     cut: bool
-    dense: bool
     html: bool = False
 
 
@@ -78,20 +76,8 @@ def count_lines(text: str) -> int:
     return sum(1 for line in _normalise(text).split("\n") if line.strip())
 
 
-def count_alnum(text: str, markup: bool) -> int:
-    """Letters and digits (``str.isalnum``), markup dropped first when ``markup``."""
-    if markup:
-        text = html_tree.strip_markup(text)
-    return sum(1 for ch in text if ch.isalnum())
-
-
-def _base_code(code: str) -> str:
-    return code.replace("_", "-").split("-", 1)[0].lower()
-
-
-def is_dense_pair(target: str, source: str) -> bool:
-    """True when the target language is Chinese, Japanese or Korean and the source is not."""
-    return _base_code(target) in DENSE_LANGUAGES and _base_code(source) not in DENSE_LANGUAGES
+def _has_alnum(text: str) -> bool:
+    return any(map(str.isalnum, text))
 
 
 def check_answer(
@@ -99,6 +85,10 @@ def check_answer(
 ) -> tuple[str, ...]:
     """Names of the failed checks, in the order cut, empty, short, paragraphs, lines, tags,
     new_tag; ``()`` when the answer passes.
+
+    The short check compares the amount of text
+    (:func:`~ltbridge.core.text_scripts.text_amount`): below :data:`SHORT_PERCENT` of the unit
+    the answer fails, for a unit of :data:`SHORT_MIN_CHARS` or more.
 
     With ``markup`` or ``html`` the empty and short checks count the text outside markup only,
     so text an answer moved into a comment or a script counts as missing. A ``<`` at the end of
@@ -111,17 +101,16 @@ def check_answer(
     strip = rules.markup or rules.html
     unit_text = html_tree.strip_markup(unit) if strip else unit
     answer_text = html_tree.strip_markup(answer) if strip else answer
-    answer_alnum = sum(1 for ch in answer_text if ch.isalnum())
     # Empty: no letter or digit came back for a unit that has one, or nothing at all came
     # back for a unit that holds any text (digits or punctuation only included).
-    if (answer_alnum == 0 and any(ch.isalnum() for ch in unit_text)) or (
+    if (not _has_alnum(answer_text) and _has_alnum(unit_text)) or (
         not answer_text.strip() and unit_text.strip()
     ):
         failed.append(CHECK_EMPTY)
-    if len(unit) >= SHORT_MIN_CHARS:
-        percent = SHORT_PERCENT_DENSE if rules.dense else SHORT_PERCENT
-        if answer_alnum * 100 < percent * count_alnum(unit, strip):
-            failed.append(CHECK_SHORT)
+    if text_size(unit) >= SHORT_MIN_CHARS and (
+        text_amount(answer_text) * 100 < SHORT_PERCENT * text_amount(unit_text)
+    ):
+        failed.append(CHECK_SHORT)
     failed.extend(check_structure(unit, answer, rules))
     if rules.markup and rules.cut:
         # Start tags only: the pseudo-names of opaque spans never raise new_tag.

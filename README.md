@@ -195,7 +195,8 @@ with one or more of them logs one `INFO` line with counts only.
 Known limits: when a text names a tag without brackets (`Use the b tag`) and the
 engine writes `<b>` for that name, the name is removed with the tag. As for an answer
 without tags, a short answer is refused only for a text of 200 characters or more, so
-missing words of a shorter sentence are not seen.
+missing words of a shorter sentence are not seen. In this count a Han character is three
+characters, and a Kana character or a Hangul syllable is two.
 
 ## Style of the source text
 
@@ -311,7 +312,7 @@ requests come last.
   it (a key, a bracket key, a compared value, a `case` label, the first argument
   of a lookup call, a value of a listed property), and the answer string has no
   `<`, `>` or control character, a backslash only before its own quote, two
-  letters or more, and one fifth of the source length or more. A template string
+  letters or more, and one fifth of the source text or more. A template string
   with `${...}` and every comment keep their source text. In JSON-LD, only the
   direct value of a key such as `name`, `description` or `headline` can be taken,
   and the result must parse.

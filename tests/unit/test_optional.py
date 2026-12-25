@@ -363,6 +363,17 @@ def test_batches_keep_the_limit_of_twenty_values_with_a_byte_test() -> None:
         ("A red apple", "Punane & õun", True),
         ("Go", "Mine", True),
         ("Go", "M", True),
+        # The lower limit is one fifth of the text amount: white space and marks are no text.
+        ("Search results for you", "搜索结果", True),
+        ("Search results for you and for all of your friends", "搜索结果", True),
+        ("Search results for you and for all of your friends", "搜", False),
+        ("搜索结果", "Results", True),
+        ("搜索结果搜索结果搜索结果", "Found it", True),
+        ("搜索结果搜索结果搜索结果", "Found", False),
+        ("Red apple " * 20, "x" + " " * 500, False),
+        ("Red apple " * 20, "x" + "." * 500, False),
+        ("Red apple " * 20, "\u0915\u093f" * 16, True),
+        ("Red apple " * 20, "\u0915\u093f" * 15, False),
     ],
 )
 def test_value_ok_takes_an_answer_only_by_the_value_rules(
@@ -375,6 +386,8 @@ def test_value_ok_takes_an_answer_only_by_the_value_rules(
     characters) -> observed red.
     MUTATION: U+2029 removed from _BAD_CHARS -> observed red (the two U+2029 rows).
     MUTATION: value_ok does not test the lower length bound -> observed red.
+    MUTATION: the lower length bound reads ``len`` -> observed red (the rows with 500 spaces
+    and 500 full stops, and a row with four Han characters).
     MUTATION: value_ok does not test the character references -> observed red.
     """
     assert value_ok(source, answer) is ok

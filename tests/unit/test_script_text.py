@@ -519,6 +519,14 @@ def test_an_answer_string_of_one_fifth_of_the_source_length_is_taken() -> None:
     assert merge_script(source, "alert('Kas, ok?');", "js") == source  # 8 characters
 
 
+def test_one_fifth_is_a_part_of_the_text_amount() -> None:
+    """MUTATION: the one-fifth rule reads ``len`` -> observed red."""
+    source = "alert('Are you sure you want to delete all items?');"
+    answer = "alert('全部删除？');"  # 5 characters, but as much text as 12 letters
+    assert merge_script(source, answer, "js") == answer
+    assert merge_script(source, "alert('ok!!!!!!!!');", "js") == source  # 10 characters
+
+
 def test_a_line_break_is_allowed_in_a_template_string_only() -> None:
     """MUTATION: the control character rule (below U+0020) removed -> observed red."""
     source = "a(`Please try again.`); b('Please try again.');"

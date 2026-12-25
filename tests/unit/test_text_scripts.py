@@ -13,7 +13,12 @@ from pathlib import Path
 
 import pytest
 from ltbridge.core import _unicode_data as data
-from ltbridge.core.text_scripts import SENTENCE_TERMINALS, is_no_space, text_amount
+from ltbridge.core.text_scripts import (
+    SENTENCE_TERMINALS,
+    is_no_space,
+    text_amount,
+    text_size,
+)
 
 _TABLES = {
     "NO_SPACE_SCRIPTS": data.NO_SPACE_SCRIPTS,
@@ -146,6 +151,37 @@ def test_the_ascii_path_equals_the_slow_rule(seed: int) -> None:
     assert text_amount(text) == _slow_amount(text)
     # One character outside ASCII takes the other path.
     assert text_amount(text + "é") == text_amount(text) + 1
+
+
+# --- text_size ---
+
+
+@pytest.mark.parametrize(
+    ("text", "size"),
+    [
+        ("", 0),
+        ("a b, 5\n", 7),
+        ("é ü.", 4),
+        ("水 b。", 6),
+        ("みず", 4),
+        ("물", 2),
+        ("\u0e19\u0e49\u0e33", 3),
+        ("e\u0301", 2),
+        ("\ud800", 1),
+    ],
+)
+def test_text_size_is_the_length_plus_the_extra_of_the_dense_characters(
+    text: str, size: int
+) -> None:
+    assert text_size(text) == size
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_text_size_and_text_amount_give_a_dense_character_the_same_extra(seed: int) -> None:
+    rng = random.Random(seed)
+    text = "".join(chr(rng.randint(*rng.choice(_POOLS))) for _ in range(3000))
+    counted = sum(1 for ch in text if unicodedata.category(ch)[0] in "LNM")
+    assert text_size(text) - len(text) == text_amount(text) - counted
 
 
 # --- is_no_space ---

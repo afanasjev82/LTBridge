@@ -258,6 +258,30 @@ async def test_tenth_length_answer_fails_short_and_is_repaired() -> None:
     assert res.fallback is None
 
 
+@pytest.mark.parametrize("target", ["zh", "ja", "ko", "en"])
+async def test_a_dense_answer_passes_for_each_target(target: str) -> None:
+    """The short check reads the text, not the languages: 1,320 letters and 120 Han."""
+    q = "abcdefghij" * 132
+    fake = FakeEngine(reply=lambda unit, payload: Reply(content="水" * 120))
+    res, fake = await run(q, source="et", target=target, engine=fake)
+    assert len(fake.chats) == 1
+    assert res.stats.failed_checks == {}
+    assert res.fallback is None
+
+
+async def test_a_short_dense_answer_is_repaired() -> None:
+    q = paragraphs(4, 2)
+    assert len(q) >= 200
+
+    def reply(unit: str, payload: dict[str, Any]) -> Reply:
+        return Reply(content="水\n\n水\n\n水\n\n水") if unit == q else Reply()
+
+    res, _ = await run(q, target="zh", engine=FakeEngine(reply=reply))
+    assert res.stats.failed_checks == {"short": 1}
+    assert res.translated == fake_translate(q)
+    assert res.fallback is None
+
+
 async def test_engine_raises_once_unit_resent() -> None:
     q = long_text(20000)
     marker = "P5x "

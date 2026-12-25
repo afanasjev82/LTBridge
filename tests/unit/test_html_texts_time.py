@@ -39,12 +39,13 @@ SCRIPTS = 20
 #: The tokenizer passes of one short ``format=html`` request with ``html_texts`` on, sent
 #: whole and answered by the faithful fake engine (measured on this branch, CT-21). The text
 #: has at least ``SHORT_MIN_CHARS`` (200) characters, so that the length check of
-#: ``check_answer`` runs too: under that length it does not run and the count is 39. The
+#: ``check_answer`` runs too: it reads the visible text of the empty check, so it adds no pass
+#: (up to v0.6.3 it made two more). The
 #: malformed-source fix adds no pass for this text: ``is_mendable`` finds the ``<script``
 #: marker with a regular expression first and makes no tokenizer pass (a text with no special
 #: marker gets one more pass, the one tokenizer pass of ``is_mendable``, for each of the three
 #: ``check_structure`` calls).
-SHORT_REQUEST_PASSES = 41
+SHORT_REQUEST_PASSES = 39
 
 #: Each module that calls ``tokenize_html`` by its own name.
 _MODULES = (html_tree, html_attrs, html_cut, script_text, optional)

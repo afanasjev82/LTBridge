@@ -49,7 +49,6 @@ from ..core.checks import (
     check_structure,
     count_lines,
     hidden_at_join,
-    is_dense_pair,
 )
 from ..core.errors import (
     FALLBACK_INCOMPLETE,
@@ -109,7 +108,7 @@ OPTIONAL_PHASE_S = 60.0
 SCRIPT_EXPANSION = 1.5
 
 #: Only the paragraph and line counts, for the text of an html piece without a tag.
-_LINE_RULES = CheckRules(structure=True, markup=False, cut=False, dense=False)
+_LINE_RULES = CheckRules(structure=True, markup=False, cut=False)
 
 #: A request makes at most this many times ``split_max_calls`` ``/tokenize`` counts; later
 #: units are sized by their UTF-8 bytes (bytes are never fewer than tokens).
@@ -142,9 +141,9 @@ class TranslateJob:
 
     ``source_name`` is ``"auto"`` for an auto source; ``unit_source_name`` is the name units
     made by a cut use (the detected language when the detection is confident and differs from
-    the target). ``dense`` selects the short check's dense ratio; ``first_cap`` is the
-    ``output_cap`` value of the whole text (None: no ``max_tokens``). ``piece``: ``q`` is one
-    piece of a longer text that the client cut; it runs as one unit of a cut text.
+    the target). ``first_cap`` is the ``output_cap`` value of the whole text (None: no
+    ``max_tokens``). ``piece``: ``q`` is one piece of a longer text that the client cut; it runs
+    as one unit of a cut text.
     """
 
     q: str
@@ -154,7 +153,6 @@ class TranslateJob:
     source_name: str
     target_name: str
     unit_source_name: str
-    dense: bool
     first_cap: int | None
     piece: bool = False
 
@@ -191,7 +189,7 @@ def make_job(
     config: Config,
     piece: bool = False,
 ) -> TranslateJob:
-    """Resolve the language names, the dense flag and the first call's output cap."""
+    """Resolve the language names and the first call's output cap."""
     target = _language(target_code)
     if source_code == "auto":
         source_name = "auto"
@@ -202,10 +200,8 @@ def make_job(
             and detected.language.code != target.code
         ):
             unit_source_name = detected.language.name
-        dense_source = detected.language.code if detected is not None else source_code
     else:
         source_name = unit_source_name = _language(source_code).name
-        dense_source = source_code
     return TranslateJob(
         q=q,
         fmt=fmt,
@@ -214,7 +210,6 @@ def make_job(
         source_name=source_name,
         target_name=target.name,
         unit_source_name=unit_source_name,
-        dense=is_dense_pair(target_code, dense_source),
         first_cap=output_cap(
             len(q),
             config.llm_max_tokens,
@@ -446,7 +441,6 @@ class _Run:
             structure=self.structure,
             markup=not self.structure,
             cut=False,
-            dense=job.dense,
             html=job.fmt == "html",
         )
         visible_failed: tuple[str, ...] = ()
@@ -596,7 +590,7 @@ class _Run:
         calls that still run are cancelled and the answers accepted by then are kept.
         """
         answers: dict[str, str] = {}
-        rules = CheckRules(structure=True, markup=False, cut=True, dense=self.job.dense, html=False)
+        rules = CheckRules(structure=True, markup=False, cut=True, html=False)
         t_max = self.t_max
 
         def fits(text: str) -> bool:
@@ -889,7 +883,6 @@ class _Run:
             structure=self.structure,
             markup=not self.structure and segment.kind == KIND_HTML,
             cut=not whole,
-            dense=self.job.dense,
             html=self.job.fmt == "html" and segment.kind != KIND_RUN,
         )
         if whole:

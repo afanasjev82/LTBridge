@@ -17,11 +17,11 @@ from ltbridge.core.checks import CHECK_TAGS, CheckRules, check_answer, check_str
 
 from tests.unit.fake_engine import FakeEngine, Reply, run
 
-HTML_RULES = CheckRules(structure=False, markup=True, cut=False, dense=False, html=True)
-HTML_ONLY = CheckRules(structure=False, markup=False, cut=False, dense=False, html=True)
+HTML_RULES = CheckRules(structure=False, markup=True, cut=False, html=True)
+HTML_ONLY = CheckRules(structure=False, markup=False, cut=False, html=True)
 #: Every rule set with ``html``: ``structure`` (proof C off), ``markup`` and ``cut`` both ways.
 ALL_HTML_RULES = [
-    CheckRules(structure=s, markup=m, cut=c, dense=False, html=True)
+    CheckRules(structure=s, markup=m, cut=c, html=True)
     for s in (False, True)
     for m in (False, True)
     for c in (False, True)
@@ -377,7 +377,7 @@ ATTACKS = _attacks()
 
 #: The rules of the runner for an html text with no start or end tag (``structure = not
 #: has_tags(q)``): ``opening_tag_counts`` is not compared.
-NO_TAGS = CheckRules(structure=True, markup=False, cut=False, dense=False, html=True)
+NO_TAGS = CheckRules(structure=True, markup=False, cut=False, html=True)
 
 #: ``(id, source, answer)``: a malformed source with no tag; the answer mends the stray and
 #: drops a closer, so the text after the opener is hidden (review F1).
