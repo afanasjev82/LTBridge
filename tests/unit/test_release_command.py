@@ -135,19 +135,27 @@ def test_the_steps_are_numbered_in_order() -> None:
         assert int(mention) in numbers, mention
 
 
-def test_the_graph_step_is_between_the_page_and_the_version() -> None:
+def test_the_graph_step_is_between_the_version_and_the_release_commit() -> None:
+    # The graph commit comes after the owner's yes. A stop at the version question
+    # must not leave a commit on master, because the next start fails its first guard.
     text = COMMAND.read_text(encoding="utf-8")
-    titles = ["## 1. Guard", "## 3. The page", "## 4. The graph", "## 5. The version"]
+    titles = [
+        "## 4. The version",
+        "## 5. The graph",
+        "## 6. The release commit and the tag",
+    ]
     places = [text.index(f"\n{title}\n") for title in titles]
     assert places == sorted(places)
-    section = _section("4. ")
+    assert "Wait for the answer." in _section("4. ")
+    section = _section("5. ")
+    assert "only after the yes of step 4" in section
     update_at = section.index("`PYTHONHASHSEED=0 graphify update . --force`")
     check_at = section.index("`python scripts/check_graph.py`")
     commit_at = section.index('`git commit -m "chore(graphify): ')
     assert update_at < check_at < commit_at
     assert "shows only files of `graphify-out/`" in section
     assert "never stops a release" in section
-    # The step that follows a fault is the version step.
-    assert "go on with step 5" in section
+    # The step that follows a fault is the release commit.
+    assert "go on with step 6" in section
     assert (ROOT / "scripts" / "check_graph.py").is_file()
     assert "Bash(PYTHONHASHSEED=0 graphify update:*)" in text.split("\n---", 1)[0]

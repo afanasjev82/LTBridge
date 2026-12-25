@@ -35,25 +35,26 @@ Never approve the GitHub job yourself. The owner does that in the browser.
 
 `pnpm --dir frontend/web run build:release --check` says that the committed files are equal. Docker Desktop must run.
 
-## 4. The graph
+## 4. The version
 
+- `python scripts/release_version.py next` proposes a version. With an argument add `--level $ARGUMENTS`.
+- Show the owner the version, the reason, and `git log --oneline <last v tag>..master`.
+- **Ask for a yes, another level, or a stop. Wait for the answer.**
+
+## 5. The graph
+
+Run this step only after the yes of step 4, so that a stop leaves no new commit on `master`.
 The graph in `graphify-out/` helps a reader to find code. It never stops a release: report a fault of
-this step and go on with step 5.
+this step and go on with step 6.
 
 - `PYTHONHASHSEED=0 graphify update . --force` in Git Bash. It takes about 30 seconds, uses no model and
-  reads all code files again. If graphify is not installed, report it and go on with step 5.
+  reads all code files again. If graphify is not installed, report it and go on with step 6.
 - `python scripts/check_graph.py`
 - Commit only when the check passed and `git status --porcelain` shows only files of `graphify-out/`.
   Commit exactly those files, with explicit paths:
   `git add <paths>`, then `git commit -m "chore(graphify): the graph of <short commit>" -- <paths>`.
   `<short commit>` is what `git rev-parse --short HEAD` says before this commit.
 - After a fault, run `git restore graphify-out`, so that the files of the graph do not stay changed.
-
-## 5. The version
-
-- `python scripts/release_version.py next` proposes a version. With an argument add `--level $ARGUMENTS`.
-- Show the owner the version, the reason, and `git log --oneline <last v tag>..master`.
-- **Ask for a yes, another level, or a stop. Wait for the answer.**
 
 ## 6. The release commit and the tag
 
