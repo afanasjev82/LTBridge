@@ -57,7 +57,8 @@ def start_mock() -> tuple[MockControl, uvicorn.Server, threading.Thread]:
     return ctl, server, thread
 
 
-def _wait_http(url: str, timeout: float = 30.0) -> None:
+def _wait_http(url: str, timeout: float = 120.0) -> None:
+    """Waits for the first answer. A start takes seconds, and on a very busy computer more than 30."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
