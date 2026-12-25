@@ -71,17 +71,16 @@ def test_without_a_visible_letter_the_raw_text_is_read(q: str) -> None:
 
 
 async def test_a_reference_that_cannot_be_decoded_does_not_fail_the_request() -> None:
-    """Python refuses a number of more than 4,300 digits. The raw text is read then.
+    """Python refuses a number of more than 4,300 digits (:func:`~.html_tree.unescape`).
 
-    MUTATION: detect_html without the ``except`` -> observed red."""
+    MUTATION: strip_markup with ``html.unescape`` -> observed red."""
     q = f"<p>The small tool opens the panel.</p>&#{'9' * 4400};"
-    with pytest.raises(ValueError, match="digits"):
-        strip_markup(q)
-    raw = detect_language(q)
-    assert detect_html(q) == raw
+    visible = detect_language(strip_markup(q))
+    assert visible.language.name == "English"
+    assert detect_html(q) == visible
     payload = {"q": q, "source": "auto", "target": "ru", "format": "html"}
     detected = await _detected("/translate", payload, _config(split_enabled=False))
-    assert detected == {"confidence": raw.confidence, "language": raw.language.code}
+    assert detected == {"confidence": visible.confidence, "language": visible.language.code}
 
 
 # --- the requests -------------------------------------------------------------------------

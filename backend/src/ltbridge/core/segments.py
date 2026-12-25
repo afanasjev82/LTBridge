@@ -30,7 +30,7 @@ def has_letters(text: str, kind: str) -> bool:
     if kind == KIND_HTML:
         text = html_tree.strip_markup(text)
     elif kind == KIND_RUN:
-        text = html.unescape(text)
+        text = html_tree.unescape(text)
     return any(ch.isalpha() for ch in text)
 
 
@@ -61,7 +61,7 @@ def _run_edges(segment: Segment) -> tuple[str, str, str]:
     Decoding can put whitespace at the edges that the raw run does not show (``&nbsp;``,
     ``&#160;``); it is kept out of the sent text and put back around the answer.
     """
-    decoded = html.unescape(segment.text)
+    decoded = html_tree.unescape(segment.text)
     core = decoded.strip()
     if not core:
         return decoded, "", ""

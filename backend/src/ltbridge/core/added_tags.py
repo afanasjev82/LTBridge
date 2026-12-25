@@ -11,7 +11,6 @@ can stand for a line that the answer dropped, and no check counts the sentences 
 
 from __future__ import annotations
 
-import html
 import re
 
 from ltbridge.core import html_tree
@@ -63,8 +62,8 @@ def drop_added_tags(source: str, answer: str) -> str | None:
     escaped twice, ``&amp;lt;b&amp;gt;``, or a character that only looks like ``<``, such as
     U+FF1C). When the engine writes ``<b>`` for that name, the name is removed with the tag.
     """
-    # html.unescape keeps a "<" of the text itself, so this one test sees both forms.
-    if "<" in html.unescape(source):
+    # The decoder keeps a "<" of the text itself, so this one test sees both forms.
+    if "<" in html_tree.unescape(source):
         return None
     parts: list[str] = []
     before = ""  # the text before the current run of tags

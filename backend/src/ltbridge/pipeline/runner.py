@@ -26,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime
-import html
 import logging
 import time
 from builtins import BaseExceptionGroup  # 3.11+; named so ruff's default target sees it
@@ -59,7 +58,7 @@ from ..core.errors import (
 )
 from ..core.formatting import finish
 from ..core.html_cut import halve_html, html_text_runs, repair_html
-from ..core.html_tree import ends_open
+from ..core.html_tree import ends_open, unescape
 from ..core.join import Part, with_spaces
 from ..core.languages import DetectionResult, Language, get_language_by_code
 from ..core.prompt import Prompt, PromptBuilder
@@ -129,8 +128,8 @@ def _holds_think_close(text: str) -> bool:
     """True when ``text`` holds :data:`_THINK_CLOSE` (any case) as it is, or written as
     character references once or twice (``&lt;/think&gt;``, ``&amp;lt;/think&amp;gt;``): an
     engine that answers with the references decoded writes the tag itself."""
-    once = html.unescape(text)
-    return any(_THINK_CLOSE in t.lower() for t in (text, once, html.unescape(once)))
+    once = unescape(text)
+    return any(_THINK_CLOSE in t.lower() for t in (text, once, unescape(once)))
 
 
 _log = logging.getLogger("ltbridge.split")

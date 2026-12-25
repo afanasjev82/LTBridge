@@ -149,10 +149,7 @@ def detect_html(q: str) -> DetectionResult:
     and up to 0.5 s with very dense markup. So a caller on the event loop runs this function in
     a thread. It does not raise.
     """
-    try:
-        text = strip_markup(q)
-    except ValueError:  # Python decodes no character reference with thousands of digits
-        text = q
+    text = strip_markup(q)
     if not any(map(str.isalpha, text)):
         text = q
     return detect_language(text[:DETECT_CHARS])

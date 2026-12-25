@@ -13,7 +13,6 @@ that a check can prove that an answer kept each tag with its attributes (proof C
 
 from __future__ import annotations
 
-import html
 import html.entities
 import re
 from collections import Counter
@@ -29,6 +28,7 @@ from ltbridge.core.html_tree import (
     browser_name,
     raw_bounds,
     tokenize_html,
+    unescape,
 )
 
 #: Attributes whose value is text on any element.
@@ -95,7 +95,7 @@ def _charref(text: str, m: re.Match[str]) -> str:
             matched, after = name[:x], name[x]
         if not matched.endswith(";") and (after == "=" or after in _ASCII_ALNUM):
             return m.group()
-    return html.unescape(m.group())
+    return unescape(m.group())
 
 
 def attr_value(raw: str) -> str:

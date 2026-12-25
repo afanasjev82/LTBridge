@@ -794,8 +794,24 @@ def visible_alnum(text: str) -> int:
     )
 
 
+#: A decimal character reference with more digits than Python reads (its limit is 4,300).
+_HUGE_CHARREF = re.compile(r"&#[0-9]{4000,}+;?")
+
+
+def unescape(text: str) -> str:
+    """``html.unescape(text)`` that does not raise.
+
+    Python refuses a number of more than 4,300 digits. Such a reference becomes U+FFFD, as every
+    other reference to no character does. An engine that runs on with digits can write one.
+    """
+    try:
+        return html.unescape(text)
+    except ValueError:
+        return html.unescape(_HUGE_CHARREF.sub("\N{REPLACEMENT CHARACTER}", text))
+
+
 def strip_markup(text: str) -> str:
     """Keep the text tokens (unterminated markup included: it is text), replace every other
     token by one space, then decode entities."""
     parts = [text[t.start : t.end] if t.kind == "text" else " " for t in tokenize_html(text)]
-    return html.unescape("".join(parts))
+    return unescape("".join(parts))
