@@ -60,6 +60,7 @@ from ..core.errors import (
 from ..core.formatting import finish
 from ..core.html_cut import halve_html, html_text_runs, repair_html
 from ..core.html_tree import ends_open
+from ..core.join import Part, with_spaces
 from ..core.languages import DetectionResult, Language, get_language_by_code
 from ..core.prompt import Prompt, PromptBuilder
 from ..core.script_text import fix_scripts, merge_script
@@ -219,6 +220,12 @@ def make_job(
         ),
         piece=piece,
     )
+
+
+def _output(segment: Segment, text: str) -> str | Part:
+    """``text``, the result of the unit ``segment``. The result of a text run is a plain text:
+    a run can be one part of a word, so no space goes beside it."""
+    return text if segment.kind == KIND_RUN else Part(segment.text, text)
 
 
 def join_segments(parts: Sequence[str]) -> str:
@@ -436,7 +443,9 @@ class _Run:
         await self._set_budget()
         whole = Segment(q, True, KIND_TEXT if self.structure else KIND_HTML)
         # A piece is a unit that the client cut: the unit rules apply from the first call.
-        raw = await (self._cut_units([whole]) if job.piece else self._fit_or_cut(whole))
+        outputs = await (self._cut_units([whole]) if job.piece else self._fit_or_cut(whole))
+        # The spaces go in here, so each later check sees the text that is served.
+        raw: list[str | Deferred] = with_spaces(outputs)
         rules = CheckRules(
             structure=self.structure,
             markup=not self.structure,
@@ -497,7 +506,7 @@ class _Run:
         )
         return translated, FALLBACK_INCOMPLETE, len(q)
 
-    async def _fit_or_cut(self, whole: Segment) -> list[str | Deferred]:
+    async def _fit_or_cut(self, whole: Segment) -> list[str | Deferred | Part]:
         """The output parts of a request: ``whole`` sent as one when it fits, else its cut."""
         q = whole.text
         prompt = self._prompt(whole, whole=True)
@@ -791,7 +800,7 @@ class _Run:
         finally:
             self.semaphore.release()
 
-    async def _cut_units(self, segments: list[Segment]) -> list[str | Deferred]:
+    async def _cut_units(self, segments: list[Segment]) -> list[str | Deferred | Part]:
         """The output parts of ``segments``: copies as they are, send units run concurrently.
 
         A copy of an ``html`` text that holds tags becomes a :class:`~.optional.Deferred` when
@@ -813,7 +822,7 @@ class _Run:
             if current is not None and current.cancelling() > before:
                 raise asyncio.CancelledError from None
             raise _first_error(grouped) from None
-        parts: list[str | Deferred] = []
+        parts: list[str | Deferred | Part] = []
         for segment, task in zip(segments, tasks, strict=True):
             if task is None:
                 parts.append(self._deferred(segment.text))
@@ -843,12 +852,12 @@ class _Run:
 
     async def _unit_tasks(
         self, segments: list[Segment]
-    ) -> list[asyncio.Task[list[str | Deferred]] | None]:
+    ) -> list[asyncio.Task[list[str | Deferred | Part]] | None]:
         """Run the send units of ``segments`` in one task group; the finished tasks."""
         async with asyncio.TaskGroup() as group:
             return [group.create_task(self._cut_unit(s)) if s.send else None for s in segments]
 
-    async def _cut_unit(self, segment: Segment) -> list[str | Deferred]:
+    async def _cut_unit(self, segment: Segment) -> list[str | Deferred | Part]:
         """A unit made by a cut: counted, halved while above ``T_max``, then solved.
 
         A unit reached after a limit stopped new calls is filled without being counted.
@@ -873,7 +882,7 @@ class _Run:
 
     async def _solve(
         self, segment: Segment, prompt: Prompt, count: int, *, whole: bool, held: bool = False
-    ) -> list[str | Deferred]:
+    ) -> list[str | Deferred | Part]:
         """Send one unit until it passes, is repaired into smaller units, or is filled.
 
         With ``held`` the caller's slot of the parallel limit is used by the first call.
@@ -954,11 +963,11 @@ class _Run:
                     failed = (CHECK_TAGS,)
                 else:
                     self.passed = True
-                    return [fixed if whole else render_answer(segment, fixed)]
+                    return [fixed if whole else _output(segment, render_answer(segment, fixed))]
             if not failed:
                 self.passed = True
                 if not whole:
-                    return [render_answer(segment, done.text)]
+                    return [_output(segment, render_answer(segment, done.text))]
                 return [done.text]
             self.failed_checks.update(failed)
             if (
@@ -1086,12 +1095,12 @@ class _Run:
         if self.first_failure is None:
             self.first_failure = exc
 
-    def _fill(self, segment: Segment, *, by_engine: bool) -> list[str | Deferred]:
+    def _fill(self, segment: Segment, *, by_engine: bool) -> list[str | Deferred | Part]:
         """The unit's source span stands in its place."""
         self.filled_units += 1
         self.untranslated_chars += len(segment.text)
         self.filled_by_engine = self.filled_by_engine or by_engine
-        return [segment.text]
+        return [_output(segment, segment.text)]
 
     # --- cutting a unit ---------------------------------------------------------------------
 

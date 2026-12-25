@@ -21,7 +21,7 @@ def test_core_imports_without_litestar() -> None:
         " ltbridge.core.segments, ltbridge.core.script_text,"
         " ltbridge.core.text_cut, ltbridge.core.html_cut, ltbridge.core.added_tags,"
         " ltbridge.core.checks, ltbridge.core.fence, ltbridge.core.text_scripts,"
-        " ltbridge.core.stats_headers,"
+        " ltbridge.core.join, ltbridge.core.stats_headers,"
         " ltbridge.core.cost_headers, ltbridge.core.prices, ltbridge.pipeline.pricing,"
         " ltbridge.pipeline.cut, ltbridge.pipeline.engine, ltbridge.pipeline.observer,"
         " ltbridge.pipeline.plan, ltbridge.pipeline.runner;"
