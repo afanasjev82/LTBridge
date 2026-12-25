@@ -142,8 +142,8 @@ async def test_piece_answer_is_stripped_and_not_polished() -> None:
 
 
 async def test_piece_join_check_reads_the_text_as_served() -> None:
-    """The polish of a whole text removes the last ``.`` here, and with it the last line; the
-    join check of a whole text then fails. A piece is served with both lines.
+    """With ``copy_source_style`` the polish of a whole text removes the last ``.`` here, and with
+    it the last line; the join check of a whole text then fails. A piece is served with both lines.
 
     MUTATION: ``_join_failed`` polishes a piece too -> observed red."""
     q = "Wait here\n-"
@@ -151,11 +151,14 @@ async def test_piece_join_check_reads_the_text_as_served() -> None:
     def answer(unit: str, payload: dict[str, Any]) -> Reply:
         return Reply(content="Zhdi zdes\n.")
 
-    result, _ = await run(q, engine=FakeEngine(reply=answer), piece=True)
+    config = _config(copy_source_style=True)
+    result, _ = await run(q, engine=FakeEngine(reply=answer), config=config, piece=True)
     assert result.translated == "Zhdi zdes\n."
     assert result.fallback is None
-    control, _ = await run(q, engine=FakeEngine(reply=answer))
+    control, _ = await run(q, engine=FakeEngine(reply=answer), config=config)
     assert control.fallback == "incomplete"
+    plain, _ = await run(q, engine=FakeEngine(reply=answer))
+    assert (plain.translated, plain.fallback) == ("Zhdi zdes\n.", None)
 
 
 async def test_piece_uses_the_unit_prompt_and_cap() -> None:
