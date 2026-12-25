@@ -50,8 +50,7 @@ def test_add_replaces_the_same_version() -> None:
     once = cl.add(base, cl.render("0.5.0", "2026-12-20", ["feat: first"]))
     twice = cl.add(once, cl.render("0.5.0", "2026-12-21", ["feat: second"]))
     assert twice.count("## 0.5.0") == 1
-    assert "second" in twice
-    assert "first" not in twice
+    assert cl.show(twice, "0.5.0") == "### Added\n\n- second"
     assert cl.show(twice, "0.4.1") == cl.show(base, "0.4.1")
 
 
