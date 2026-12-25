@@ -140,7 +140,9 @@ def test_clean_drops_no_text_around_a_label(text: str, target: str, answer: str)
         ("文本：红色", "English", "Text: red"),
         ("Text up to 10 characters", "Estonian", "Tekst: kuni 10 tähemärki"),
         ("Text up to 10 characters", "German", "Text: bis zu 10 Zeichen"),
-        ("<p>«TEXT» up to 10 characters</p>", "German", "Text: bis zu 10 Zeichen"),
+        ("Текст до 10 символов", "English", "Text: up to 10 characters"),
+        ("Hello there, my friend", "Lithuanian", "Text: Labas, drauge"),
+        ("✓", "English", "Text: ★"),
         # The label can have text after it: it is no whole line, so it can be a real word.
         ("Bag Zipper", "Lithuanian", "Bag Zipper\n\nLietuvių: Rankinė"),
         ("<p>Hi</p>\n<p>a</p>", "Estonian", "Eesti:\t<p>Tere</p><p>a</p>"),
@@ -200,12 +202,10 @@ def test_clean_removes_only_the_label(
     assert _prompt(text, target).clean(answer) == expected
 
 
-def test_clean_knows_the_text_label_before_a_copy() -> None:
-    # The prompt of a named source has the same label.
+def test_clean_knows_no_name_of_the_source_language() -> None:
+    # The prompt holds no name of the source language before the text, so it is no label.
     builder = PromptBuilder().set_source_language("Russian").set_target_language("English")
     prompt = builder.build("Стальной стеллаж")
-    assert prompt.clean("Text: Стальной стеллаж\n\nEnglish:\nSteel rack") == "Steel rack"
-    # The prompt holds no name of the source language before the text, so it is no label.
     assert prompt.clean("Russian: steel rack") == "Russian: steel rack"
 
 
@@ -230,11 +230,14 @@ def test_clean_loses_no_part_of_a_long_text() -> None:
     ("text", "target", "answer", "expected"),
     [
         ("Original", "English", "Text: Original", "Original"),
-        ("Hello there, my friend", "Lithuanian", "Text: Labas, drauge", "Labas, drauge"),
+        ("Text", "German", "Text: Text", "Text"),
+        ("<b>Steel</b> rack", "German", "Text: <b>Steel</b> rack", "<b>Steel</b> rack"),
+        # The other labels go first.
+        ("Original", "German", "Text: Original\n\nGerman:", "Original"),
+        ("Original", "German", "Text: Original\n\nDeutsch:", "Original"),
         # Only the label that the prompt holds is a text label.
         ("None", "Latvian", "Teksts: Nav\n\nLatviski:", "Teksts: Nav"),
         ("Text: a", "English", "Text: a", "Text: a"),
-        ("Textile bag", "German", "Text: Stofftasche", "Stofftasche"),
         ("English", "English", "English:", "English"),
         ("Inglise: jah", "English", "English: yes", "English: yes"),
     ],
@@ -242,7 +245,7 @@ def test_clean_loses_no_part_of_a_long_text() -> None:
 def test_clean_knows_the_other_words_of_the_prompt(
     text: str, target: str, answer: str, expected: str
 ) -> None:
-    # MUTATION: no look at the first word of the source turns the row "Text: a" red.
+    # MUTATION: the step before the other labels turns the rows "Text: Original" red.
     assert _prompt(text, target).clean(answer) == expected
 
 
@@ -293,8 +296,18 @@ LINES = "Stahlregal mit Fachböden\nDaten"
             "Foot Warmer\n\nGerman:\nFußwärmer\n\nDeutsch:",
             "Fußwärmer",
         ),
-        ("Foot Warmer", "German", "Text: Foot Warmer\n\nDeutsch:\nFußwärmer", "Fußwärmer"),
         ("Foot Warmer", "German", "Foot Warmer\n\nGerman:\n\nDeutsch:", "Foot Warmer"),
+        # Some scripts write no mark at the end of a sentence.
+        (
+            "The rack holds ten servers.",
+            "Thai",
+            "ชั้นวางนี้รองรับเซิร์ฟเวอร์สิบเครื่อง\n\nภาษาไทย:",
+            "ชั้นวางนี้รองรับเซิร์ฟเวอร์สิบเครื่อง",
+        ),
+        # A vowel sign at the end is a part of a word.
+        ("Language", "Hindi", "भाषा\n\nहिन्दी:", "भाषा"),
+        # A known limit: the last line can be the translation of the copy above it.
+        ("Price", "Lithuanian", "Price\nKaina:", "Price"),
         # 40 characters and 4 words are a label.
         ("Phone case", "German", f"Handyhülle\n\n{'a' * 39}:", "Handyhülle"),
         ("Phone case", "German", "Handyhülle\n\nin die deutsche Sprache:", "Handyhülle"),
@@ -329,6 +342,27 @@ def test_clean_removes_an_unknown_label_at_the_end(
             '<p class="title of the page">Dear customer, see the details below</p>',
             "Lithuanian",
             '<p class="title of the page">Gerb. kliente,</p>\nžr. informaciją žemiau:',
+        ),
+        # The part above the line does not end as the source ends: the last words are in the line.
+        (
+            "Thank you very much for your order of ten racks. Kind regards",
+            "Lithuanian",
+            "Labai ačiū, kad užsakėte dešimt stelažų.\nPagarbiai:",
+        ),
+        (
+            "Thank you for your order of the new steel rack, see the details below",
+            "Lithuanian",
+            "Ačiū, kad užsakėte naują plieninį stelažą,\nžr. informaciją žemiau:",
+        ),
+        (
+            "Steel racks for your home<br>Features",
+            "Lithuanian",
+            "Plieniniai stelažai jūsų namams<br>\nSavybės:",
+        ),
+        (
+            "<b>Steel racks</b> for your home. <i>Features</i>",
+            "Lithuanian",
+            "<b>Plieniniai stelažai</b> jūsų namams.\nSavybės:",
         ),
         # The answer has no more lines than the source.
         ("A\nNote:", "Lithuanian", "B\nPastaba:"),
@@ -390,21 +424,20 @@ COPY = "The rack holds ten servers and two switches."
 @pytest.mark.parametrize(
     ("text", "target", "answer", "expected"),
     [
-        ("Hello world", "Lithuanian", "Hello world\nVertimas:\nSveikas pasauli", "Sveikas pasauli"),
-        ("Hello world", "Chinese", "Hello world\n\n翻译：\n你好世界\n\n中文：", "你好世界"),
+        ("Hello world", "Chinese", "Hello world\n\nChinese:\n你好世界\n\n中文：", "你好世界"),
         (
             "What is in the box:",
             "Lithuanian",
-            "What is in the box:\n\nVertimas:\nKas yra dėžėje:",
+            "What is in the box:\n\nLithuanian:\nKas yra dėžėje:",
             "Kas yra dėžėje:",
         ),
         (
             "Colour:\nred",
             "Lithuanian",
-            "Colour:\nred\n\nVertimas:\nSpalva:\nraudona",
+            "Colour:\nred\n\nLithuanian:\nSpalva:\nraudona",
             "Spalva:\nraudona",
         ),
-        # The exact label. The scripts have different sizes.
+        # The scripts have different sizes.
         (
             COPY,
             "Chinese",
@@ -435,29 +468,32 @@ def test_clean_removes_a_copy_of_the_source_and_its_label(
 @pytest.mark.parametrize(
     ("text", "answer"),
     [
-        # The part under the label is not a full translation.
-        (COPY, f"{COPY}\nVertimas:\nStovas."),
-        (COPY, f"{COPY}\nVertimas:\nStovas.\n\nLietuvių kalba, visas tekstas:"),
-        # The part above the label is not the whole source.
-        (COPY, "The rack holds ten servers.\nVertimas:\nStovas talpina dešimt serverių, tiek."),
-        ("✓", "Kalba:\nTaip"),
-        ("Hello world", "Hello there, world\nVertimas:\nSveikas pasauli"),
-        # The line is no label.
+        # The label is not the label of the prompt: the part under it can be a note.
+        ("Samsung Galaxy S24", "Samsung Galaxy S24\n\nPastaba:\nPavadinimas nėra verčiamas."),
+        ("Hello world", "Hello world\nVertimas:\nSveikas pasauli"),
         ("Hello world", "Hello world\nVertimas: Sveikas pasauli"),
-        ("Hello world", "Hello world\n60:\nSveikas pasauli"),
+        ("✓", "Kalba:\nTaip"),
     ],
 )
-def test_clean_keeps_a_copy_of_the_source_when_it_is_not_sure(text: str, answer: str) -> None:
-    # MUTATION: no `_is_full`, the words of a second label in its count, or a copy without words
-    # turns a row red.
+def test_clean_keeps_a_copy_of_the_source_above_an_unknown_label(text: str, answer: str) -> None:
     assert _prompt(text, "Lithuanian").clean(answer) == answer
 
 
+@pytest.mark.parametrize(
+    "under", ["Stovas.", "Stovas.\n\nLietuvių kalba, visas tekstas:", "Lietuvių kalba, visas:"]
+)
+def test_clean_keeps_a_copy_of_the_source_above_a_short_part(under: str) -> None:
+    # MUTATION: no `_is_translation`, or the words of a second label in its count, turns a row
+    # red.
+    out = _prompt(COPY, "Lithuanian").clean(f"{COPY}\n\nLithuanian:\n{under}")
+    assert out.startswith(f"{COPY}")
+
+
 def test_clean_reads_a_long_answer_fast() -> None:
-    # MUTATION: a word-for-word test at each colon line turns this red.
+    # MUTATION: `[^\S\n]*\.?[^\S\n]*$` as the end of a line with a colon turns this red.
     lines = [f"name{i}:" for i in range(12000)]
     text = "\n".join(lines)
-    answer = f"{text}\n\nVertimas:\n{text}\n{' ' * 20000}x\n\nKalba:{' ' * 20000}."
+    answer = f"{text}\n\nVertimas:{' ' * 50000}x\n{text}\n\nKalba:"
     start = time.perf_counter()
     _prompt(text, "Lithuanian").clean(answer)
     assert time.perf_counter() - start < 2
@@ -481,7 +517,7 @@ def _tokens(text: str) -> list[str]:
 
 
 def _is_label_line(line: str) -> bool:
-    """The definition of the design, written without the regular expressions of the code."""
+    """The form of a label, written without the regular expressions of the code."""
     line = line.strip()
     name = line.removesuffix(".").rstrip()
     return (
@@ -494,7 +530,7 @@ def _is_label_line(line: str) -> bool:
 
 
 def _explains(lines: list[str], out: list[str], source: list[str]) -> bool:
-    """True when ``out`` is ``lines`` without labels and without copies above a label."""
+    """True when ``out`` is ``lines`` without labels, or without a copy above ``German:``."""
 
     def walk(i: int, at: int) -> bool:
         if i == len(lines):
@@ -503,8 +539,7 @@ def _explains(lines: list[str], out: list[str], source: list[str]) -> bool:
         words = _tokens(line)
         if out[at : at + len(words)] == words and walk(i + 1, at + len(words)):
             return True
-        exact = line.lstrip().lower().startswith(f"{TARGET.lower()}:")
-        if exact:
+        if line.lstrip().lower().startswith(f"{TARGET.lower()}:"):
             words = words[1:]
             return out[at : at + len(words)] == words and walk(i + 1, at + len(words))
         return _is_label_line(line) and walk(i + 1, at)
@@ -515,13 +550,7 @@ def _explains(lines: list[str], out: list[str], source: list[str]) -> bool:
         if _tokens("\n".join(lines[:i])) != source:
             continue
         if line.lstrip().lower().startswith(f"{TARGET.lower()}:"):
-            rest = [line.split(":", 1)[1], *lines[i + 1 :]]
-        elif _is_label_line(line):
-            rest = lines[i + 1 :]
-        else:
-            continue
-        if _explains(rest, out, source):
-            return True
+            return _explains([line.split(":", 1)[1], *lines[i + 1 :]], out, source)
     return False
 
 
@@ -548,8 +577,9 @@ def test_clean_removes_no_word_of_a_random_answer() -> None:
         answer = prefix + rng.choice(["\n", "\n\n", "\r\n"]).join(parts)
         out = _prompt(text, TARGET).clean(answer)
         source = _tokens(text)
-        starts = [answer, answer.removeprefix(prefix)]
-        assert any(_explains(start.split("\n"), _tokens(out), source) for start in starts), (
+        # The label "Text:" goes only from a copy of the source.
+        whole = answer.removeprefix(prefix) if _tokens(out) == source else answer
+        assert _explains(whole.split("\n"), _tokens(out), source), (
             case,
             text,
             answer,

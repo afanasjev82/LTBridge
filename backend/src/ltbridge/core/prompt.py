@@ -9,7 +9,6 @@ name into its answer.
 from __future__ import annotations
 
 import re
-from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -36,18 +35,19 @@ class Prompt:
         text. When it is not sure, it keeps the label. Each step gets the result of the step
         before it:
 
-        - the label ``Text:`` at the start goes, when the source does not start with that word;
         - the label ``<target language>:`` goes (:meth:`_without_target_label`);
-        - a label in another language goes (:func:`_without_unknown_label`).
+        - a label in another language goes (:func:`_without_unknown_label`);
+        - the label ``Text:`` at the start goes, when the rest is the source text word for word.
 
         An answer with no more colons and dashes than the source stays as it is: there the label
         can be the translation of a word of the source.
         """
         if not self.target or not _has_more_separators(answer, self.text):
             return answer
-        if _words(self.text)[:1] != _words(TEXT_LABEL):
-            answer = _TEXT_LABEL_START.sub("", answer)
-        return _without_unknown_label(self._without_target_label(answer), self.text)
+        answer = _without_unknown_label(self._without_target_label(answer), self.text)
+        rest = _TEXT_LABEL_START.sub("", answer)
+        words = _words(rest)
+        return rest if words and words == _words(self.text) else answer
 
     def _without_target_label(self, answer: str) -> str:
         """``answer`` without the label that ends the prompt, ``<target language>:``.
@@ -125,29 +125,22 @@ def _without_unknown_label(answer: str, source: str) -> str:
     """``answer`` without a label that the prompt does not hold.
 
     A model can write the label of the prompt in another language. A line is a label by its form
-    (:func:`_is_label`), so no list of names is necessary. A label goes in three places only, and
-    the function looks at them in this order:
+    (:func:`_is_label`), so no list of names is necessary. A label goes in two places only:
 
-    - Under a word-for-word copy of the source, when the part under the label is long enough to
-      be the full translation. The copy goes too.
     - As the last line, when the answer has exactly one line with a colon at its end more than
-      the source, has more lines than the source, and is long enough without the label.
+      the source, has more lines than the source, and is long enough without the label. The part
+      above the label must also end as the source ends (:func:`_kind_of_end`). If it does not,
+      the last words of the translation can be in the last line. A source that ends with a mark
+      is an exception, because some scripts write no mark at the end of a sentence.
     - As the only line, when the source does not end with a colon and the label is too short to
       be the translation. The result is empty, and the later checks refuse it.
 
     In all other cases the line can be a part of the translation, and it stays. The answer also
-    stays as it is when it has no more colons and dashes than the source.
+    stays as it is when it has no more colons and dashes than the source. Known limit: when the
+    part above is a copy of the source, the last line can be its translation, and it goes too.
     """
     if not _has_more_separators(answer, source):
         return answer
-    if words := _words(source):
-        # The first line with a colon that has all words of the source above it.
-        lines = list(_COLON_LINE.finditer(answer))
-        i = bisect_left(lines, len(words), key=lambda m: len(_words(answer[: m.start()])))
-        if i < len(lines) and _is_label(lines[i][0]):
-            under = answer[lines[i].end() :].strip()
-            if _words(answer[: lines[i].start()]) == words and _is_translation(under, source):
-                answer = under
     above, last = _split_last_line(answer)
     if not _is_label(last):
         return answer
@@ -155,7 +148,8 @@ def _without_unknown_label(answer: str, source: str) -> str:
         return answer if _ends_with_colon(source) or _is_full(last, source) else ""
     one_more = _count(_COLON_LINE, answer) == _count(_COLON_LINE, source) + 1
     more_lines = _count(_LINE, answer) > _count(_LINE, source)
-    return above if one_more and more_lines and _is_full(above, source) else answer
+    same_end = _kind_of_end(source) in ("mark", _kind_of_end(above))
+    return above if one_more and more_lines and same_end and _is_full(above, source) else answer
 
 
 def _is_label(line: str) -> bool:
@@ -176,6 +170,12 @@ def _split_last_line(text: str) -> tuple[str, str]:
     """The part above the last line that is not blank, and that line."""
     above, _, last = text.rstrip().rpartition("\n")
     return above.strip(), last
+
+
+def _kind_of_end(text: str) -> str:
+    """What the last character of ``text`` is: the end of a tag, a part of a word, or a mark."""
+    last = text.rstrip()[-1:]
+    return "tag" if last == ">" else "word" if text_amount(last) else "mark"
 
 
 def _ends_with_colon(text: str) -> bool:
