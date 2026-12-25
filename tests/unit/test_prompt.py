@@ -264,7 +264,7 @@ LINES = "Stahlregal mit Fachböden\nDaten"
 @pytest.mark.parametrize(
     ("text", "target", "answer", "expected"),
     [
-        ("Phone case", "Lithuanian", "Telefono dėklas\nLietuvių kalba:", "Telefono dėklas"),
+        ("Phone case", "Lithuanian", "Telefono dėklas\n\nLietuvių kalba:", "Telefono dėklas"),
         (
             "What is in the box:",
             "Lithuanian",
@@ -296,7 +296,6 @@ LINES = "Stahlregal mit Fachböden\nDaten"
             "Foot Warmer\n\nGerman:\nFußwärmer\n\nDeutsch:",
             "Fußwärmer",
         ),
-        ("Foot Warmer", "German", "Foot Warmer\n\nGerman:\n\nDeutsch:", "Foot Warmer"),
         # Some scripts write no mark at the end of a sentence.
         (
             "The rack holds ten servers.",
@@ -306,8 +305,13 @@ LINES = "Stahlregal mit Fachböden\nDaten"
         ),
         # A vowel sign at the end is a part of a word.
         ("Language", "Hindi", "भाषा\n\nहिन्दी:", "भाषा"),
-        # A known limit: the last line can be the translation of the copy above it.
-        ("Price", "Lithuanian", "Price\nKaina:", "Price"),
+        # A known limit: a last sentence after a blank line that the source does not have.
+        (
+            "Fast shipping. See the list below.",
+            "German",
+            "Schneller Versand.\n\nSiehe folgende Liste:",
+            "Schneller Versand.",
+        ),
         # 40 characters and 4 words are a label.
         ("Phone case", "German", f"Handyhülle\n\n{'a' * 39}:", "Handyhülle"),
         ("Phone case", "German", "Handyhülle\n\nin die deutsche Sprache:", "Handyhülle"),
@@ -385,8 +389,83 @@ def test_clean_removes_an_unknown_label_at_the_end(
     ],
 )
 def test_clean_keeps_a_last_line_that_can_be_text(text: str, target: str, answer: str) -> None:
-    # MUTATION: each condition of the rule, one at a time without it, turns a row red.
+    # MUTATION: each condition of the rule, one at a time without it, turns a row red. A label
+    # stands after a blank line, so each row is tested with one too.
+    above, last = answer.rsplit("\n", 1)
+    for form in (answer, f"{above.rstrip()}\n\n{last}"):
+        assert _prompt(text, target).clean(form) == form
+
+
+@pytest.mark.parametrize(
+    ("text", "target", "answer"),
+    [
+        ("Price", "Lithuanian", "Price\nKaina:"),
+        ("Phone case", "Lithuanian", "Telefono dėklas\nLietuvių kalba:"),
+        # The engine broke the line and ended the last sentence with a colon.
+        (
+            "Free delivery. Our advantages are listed below.",
+            "Lithuanian",
+            "Nemokamas pristatymas.\nMūsų privalumai:",
+        ),
+        (
+            "The lamp has a long steel cable, a strong base and two bulbs. Technical data below.",
+            "Lithuanian",
+            "Lempa turi ilgą plieninį laidą, tvirtą pagrindą ir dvi lemputes.\r\nTechnika:",
+        ),
+        # Also after a blank line: a sentence of a script without spaces, and a second colon.
+        (
+            "Please read this manual before the first start. The parts are listed below.",
+            "Chinese",
+            "首次启动机器之前请阅读本手册，并把它放在机器旁边。\n\n包装盒内的零件和各个步骤的顺序如下所列：",
+        ),
+        ("Note", "German", "Hinweis\n\nAuf Deutsch: Hinweis:"),
+    ],
+)
+def test_clean_keeps_a_last_line_that_is_no_echo(text: str, target: str, answer: str) -> None:
+    # MUTATION: the rule without the blank line, a length in characters in `_is_label`, and a
+    # label with a second colon each turn a row red.
     assert _prompt(text, target).clean(answer) == answer
+
+
+@pytest.mark.parametrize(
+    ("text", "target", "answer", "expected"),
+    [
+        (
+            "Phone case, blue",
+            "German",
+            "Text: {q}\n\nGerman:\nHandyhülle, blau",
+            "Handyhülle, blau",
+        ),
+        ("Phone case", "German", "text : {q}\nGerman:\nHandyhülle\n\nGerman:", "Handyhülle"),
+        ("Phone case", "German", "Text: {q}\n\nGerman:\nHandyhülle\n\nDeutsch:", "Handyhülle"),
+        ("One.\n\nTwo.", "German", "Text: {q}\n\nGerman:\nEins.\n\nZwei.", "Eins.\n\nZwei."),
+        ("<p>Red</p>", "German", "Text: {q}\n\nGerman:\n<p>Rot</p>", "<p>Rot</p>"),
+        ("你好，世界。", "English", "Text: {q}\n\nEnglish:\nHello, world.", "Hello, world."),
+        ("Note:", "German", "Text: {q}\n\nGerman:\nHinweis:", "Hinweis:"),
+        # The source starts with the label itself.
+        ("Text:", "Russian", "Text: {q}\n\nRussian:\nТекст:", "Текст:"),
+        ("Text: red", "German", "Text: {q}\n\nGerman:\nText: rot", "Text: rot"),
+        ("Text: red", "German", "{q}\n\nGerman:\nText: rot", "Text: rot"),
+        # The part under the label is too short, or the part above it is no copy: no text goes.
+        (
+            "Phone case, blue, with a long strap",
+            "German",
+            "Text: {q}\n\nGerman:\nBlau",
+            "Text: {q}\nBlau",
+        ),
+        (
+            "Phone case, blue",
+            "German",
+            "Text: Phone case\n\nGerman:\nHandyhülle, blau",
+            "Text: Phone case\nHandyhülle, blau",
+        ),
+    ],
+)
+def test_clean_removes_an_echo_of_the_whole_request(
+    text: str, target: str, answer: str, expected: str
+) -> None:
+    # MUTATION: only a copy without the label, or only a copy with it, turns a row red.
+    assert _prompt(text, target).clean(answer.format(q=text)) == expected.format(q=text)
 
 
 def test_clean_keeps_a_colon_that_stands_for_a_dash_under_a_copy() -> None:
@@ -547,7 +626,8 @@ def _explains(lines: list[str], out: list[str], source: list[str]) -> bool:
     if walk(0, 0):
         return True
     for i, line in enumerate(lines):
-        if _tokens("\n".join(lines[:i])) != source:
+        # The copy can have the label "Text:" of the request in front.
+        if _tokens("\n".join(lines[:i])) not in (source, ["text", *source]):
             continue
         if line.lstrip().lower().startswith(f"{TARGET.lower()}:"):
             return _explains([line.split(":", 1)[1], *lines[i + 1 :]], out, source)
