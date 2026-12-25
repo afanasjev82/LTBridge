@@ -441,8 +441,10 @@ def _in_word(q: str, start: int, end: int) -> bool:
     digits of scripts with word spaces: a decimal point (``３．５``) or a part of a name
     (``www．example．com``). Every other stop there ends a sentence: the next one can start with a
     year."""
+    if q[start:end] not in _DOTS:
+        return False
     beside = q[start - 1 : start], q[end : end + 1]
-    return q[start:end] in _DOTS and all(ch.isalnum() and not is_no_space(ch) for ch in beside)
+    return all(ch.isalnum() and not is_no_space(ch) for ch in beside)
 
 
 def _text_gaps(q: str, start: int, end: int) -> list[_Gap]:
