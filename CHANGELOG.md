@@ -2,6 +2,29 @@
 
 Each release has one section. For versions before 0.4.1, read the messages of the git tags.
 
+## 0.7.0 - 2026-12-25
+
+### Changed
+
+- **The request to the engine has the label `Text:` before each text.** Up to 0.6.3 the name of a named source language stood there (`English:`), and models copied it into their answers. The system prompt does not change.
+- **An answer is served as the engine wrote it**, without its outer white space. Up to 0.6.3 the last punctuation mark and the case of the source text were copied to it, and that damaged good answers (`water filter` gave `wasserfilter`). The new switch `--copy-source-style` (`LTBRIDGE_COPY_SOURCE_STYLE`) gives the old behaviour back.
+- **core:** the clean-up of a label that the engine repeats works for each language, with no list of languages. A last line that is not the exact label of the request goes only when it stands after a blank line, the answer has more lines than the source, and the rest is a full answer. Known limit: a last sentence that the engine sets apart with a blank line and ends with a colon can be removed.
+- **core:** a short answer is measured by its amount of text, not by the pair of languages. A Han character counts as three characters, a Kana character or a Hangul syllable as two. Good short answers from or to Chinese, Japanese and Korean are no longer refused for their length.
+- For an embedder: some internal names of `ltbridge.core` are gone or have another signature (for example `count_alnum`, `is_dense_pair`, `CheckRules.dense`, `Prompt.source`). `ltbridge.server`, `Config` and `improve_formatting` stay.
+
+### Added
+
+- **core:** a Markdown code fence that the engine puts around an answer is removed when the source has none. An answer that still holds a fence is repaired or marked with `fallback`. Known limit: a first word directly after the opening backticks is read as the name of a code language and goes with the fence.
+- **core:** sentence ends are found in each script (Unicode property `Sentence_Terminal`), not only after `.`, `!` and `?` with a space. Long Chinese, Japanese, Hindi or Thai texts are cut between sentences.
+- **core, page:** when the source script has no space between sentences, the join puts one between two translated parts that need it. A client that joins pieces itself finds the rule and examples in `docs/bridge-api.md`.
+- **server:** with `format=html` the language detection of `/translate` and `/translate_plan` reads the visible text. Tags, attributes and style sheets counted as text before.
+- **docs:** `CLAUDE.md` and a check of the knowledge graph (`graphify-out/`), which each release now refreshes.
+
+### Fixed
+
+- **core:** a character reference with more than 4,300 digits (`&#111...;`) no longer fails the request with HTTP 500.
+- **core:** a full-width dot inside a number or a name (`３．５`, `www．example．com`) is no sentence end.
+
 ## 0.6.3 - 2026-12-23
 
 ### Fixed
