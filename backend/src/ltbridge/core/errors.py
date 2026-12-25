@@ -219,8 +219,8 @@ def byte_position(raw: bytes, index: int) -> tuple[int, int]:
     request body, so a multi-byte character before the failure advances the
     column by its encoded length. CPython's ``json`` counts characters, which
     silently under-reports the column on any non-ASCII body — oracle-verified
-    divergence (``{"q":"привет","source" "en"}`` is column 30 in Rust, 24 by
-    CPython's character count).
+    divergence (in ``{"q":"<word>","source" "en"}`` with a word of six Cyrillic letters,
+    the column is 30 in Rust and 24 by CPython's character count).
     """
     prefix = raw[:index]
     newlines = prefix.count(b"\n")

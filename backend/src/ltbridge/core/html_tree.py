@@ -531,8 +531,8 @@ SWALLOW_TAGS: tuple[str, ...] = (
 )
 _SWALLOW_NAMES = "|".join(SWALLOW_TAGS)
 #: The markers of :func:`swallow_counts`, as alternatives tried in this order. ``re.ASCII``
-#: keeps ``[A-Za-z]`` to ASCII letters under ``re.IGNORECASE`` (``ſ`` and the Kelvin sign
-#: would match it otherwise), as a browser's tag name test does.
+#: keeps ``[A-Za-z]`` to ASCII letters under ``re.IGNORECASE`` (the long s and the
+#: Kelvin sign would match it otherwise), as a browser's tag name test does.
 _SWALLOW = re.compile(
     r"<!--"
     r"|-->"
@@ -574,8 +574,9 @@ def swallow_counts(text: str) -> Counter[str]:
     The ``</`` key reads the text tokens because the browser reads ``</`` + an ASCII letter
     and ``</`` + any other character in two different ways only when a ``>`` ends the tag:
     with no ``>`` after it, both forms are text in the tokenizer, and a translation that turns
-    ``and</or`` into ``и</или`` hides nothing more than its source. A real end tag (``</b>``)
-    is an ``end`` token and is not counted here: it belongs to :func:`tag_counts` (rule T of
+    ``and</or`` into the same form with Cyrillic words hides nothing more than its source.
+    A real end tag (``</b>``) is an ``end`` token and is not counted here: it belongs to
+    :func:`tag_counts` (rule T of
     :func:`~ltbridge.core.checks.check_structure`), which allows an added end tag (it can only
     close an element early) and stops a dropped or renamed one. A ``</`` inside a comment, a
     script or another opaque token is not in a text token and is not counted. ``</>`` is
