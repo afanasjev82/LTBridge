@@ -1045,3 +1045,220 @@ def test_html_character_cuts_never_split_a_reference_sweep() -> None:
 )
 def test_is_one_sentence(text: str, expected: bool) -> None:
     assert is_one_sentence(text) is expected
+
+
+# --- sentence ends for each script -------------------------------------------------------------
+
+_SELECTOR = chr(0xFE0F)
+_BRAHMI = chr(0x11013) * 3 + chr(0x11047)  # three letters and a stop beyond U+FFFF
+_THAI_TEXT = "ร้านของเราเปิดทุกวัน มีที่จอดรถฟรี สินค้าส่งถึงบ้าน โทรหาเราได้เลย"
+_LAO_TEXT = "ຮ້ານຂອງພວກເຮົາເປີດທຸກມື້ ມີບ່ອນຈອດລົດ ສົ່ງເຖິງເຮືອນ"
+
+
+@pytest.mark.parametrize(
+    ("q", "parts"),
+    [
+        ("他走了。“你好吗？”她问。", ["他走了。", "“你好吗？”", "她问。"]),
+        ("Er sagte: „Hallo.“ Dann ging er.", ["Er sagte: „Hallo.“", "Dann ging er."]),
+        ("Er rief »Halt!« Dann ging er.", ["Er rief »Halt!«", "Dann ging er."]),
+        ("Սա մեր տունն է։ Նա գնաց այգի։", ["Սա մեր տունն է։", "Նա գնաց այգի։"]),
+        ("یہ ہمارا گھر ہے۔ وہ باغ گیا۔", ["یہ ہمارا گھر ہے۔", "وہ باغ گیا۔"]),
+        ("یہ ہمارا گھر ہے۔وہ باغ گیا۔", ["یہ ہمارا گھر ہے۔", "وہ باغ گیا۔"]),
+        ("ይህ ቤታችን ነው።እሱ ሄደ።", ["ይህ ቤታችን ነው።", "እሱ ሄደ።"]),
+        ("នេះជាផ្ទះ។គាត់ទៅ។", ["នេះជាផ្ទះ។", "គាត់ទៅ។"]),
+        ("ဒါအိမ်ပါ။သူသွားတယ်။", ["ဒါအိမ်ပါ။", "သူသွားတယ်။"]),
+        ("今日は晴れ｡明日は雨｡", ["今日は晴れ｡", "明日は雨｡"]),
+        ("他说（真的！）然后走了。", ["他说（真的！）", "然后走了。"]),
+        ("他问【真的吗？】然后走了。", ["他问【真的吗？】", "然后走了。"]),
+        ("真的吗？!他不信。", ["真的吗？!", "他不信。"]),
+        (f"太好了‼{_SELECTOR}快来看。", [f"太好了‼{_SELECTOR}", "快来看。"]),
+        (f"So good‼{_SELECTOR} Come and see", [f"So good‼{_SELECTOR}", "Come and see"]),
+        ("Really‽“ Then he left", ["Really‽“", "Then he left"]),
+        (_BRAHMI * 2, [_BRAHMI, _BRAHMI]),
+        ("Dr. Smith is here", ["Dr.", "Smith is here"]),
+        (_THAI_TEXT, _THAI_TEXT.split(" ")),
+        (_LAO_TEXT, _LAO_TEXT.split(" ")),
+    ],
+    ids=[
+        "zh-quote",
+        "de-quote",
+        "de-angle-quote",
+        "hy",
+        "ur",
+        "ur-no-space",
+        "am-no-space",
+        "km-no-space",
+        "my-no-space",
+        "ja-half-width",
+        "zh-bracket",
+        "zh-black-bracket",
+        "mixed-run",
+        "emoji-stop-no-space",
+        "emoji-stop",
+        "initial-quote-after-other-stop",
+        "stop-above-ffff",
+        "abbreviation-as-before",
+        "th",
+        "lo",
+    ],
+)
+def test_sentence_ends_of_each_script(q: str, parts: list[str]) -> None:
+    segs = repair_text(q, max_parts=len(parts) + 1)
+    assert segs is not None
+    assert "".join(s.text for s in segs) == q
+    assert _sends(segs) == parts
+    assert not is_one_sentence(q)
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "长度是３．５米",  # a full-width decimal number
+        "长度是３．5米",
+        "Version 3.5 is here",
+        "See example.com/page?id",  # an ASCII stop needs white space after it
+        "他走了。",
+        "他说“好。”",
+        f"太好了‼{_SELECTOR}",
+        "他等了…然后走了",  # the ellipsis is no Sentence_Terminal character
+        "Er nannte es „gut“ und ging",
+        "ราคา ๑๐๐ บาท",  # a number between two spaces
+        "ใช้ iPhone ได้",  # another script beside each space
+        "เด็ก ๆ",  # the repetition mark belongs to the word before it
+        "ร้านของเราเปิดทุกวัน",
+    ],
+)
+def test_no_sentence_end_in_one_sentence(q: str) -> None:
+    assert is_one_sentence(q)
+    assert repair_text(q) is None
+
+
+def test_a_repetition_mark_stays_with_its_word_and_can_end_a_phrase() -> None:
+    segs = repair_text("เด็ก ๆ ไปโรงเรียน")
+    assert segs is not None and _sends(segs) == ["เด็ก ๆ", "ไปโรงเรียน"]
+
+
+def test_a_run_of_mixed_terminators_is_not_split() -> None:
+    stop = "‼" + _SELECTOR
+    for run in (stop * 2, "？!", "。" + stop, "？…！"):
+        q = f"太好了{run}快来看。"
+        for target in range(len(q) - 4, len(q)):  # one cut, and both sentences fit
+            assert _texts(cut_text(q, target)) == [f"太好了{run}", "快来看。"], (run, target)
+
+
+def test_an_initial_quote_closes_only_before_white_space() -> None:
+    segs = repair_text("他走了。“你好”")
+    assert segs is not None and _sends(segs) == ["他走了。", "“你好”"]
+    segs = repair_text("他走了。«你好»")
+    assert segs is not None and _sends(segs) == ["他走了。", "«你好»"]
+    segs = repair_text("他走了。“ 你好")
+    assert segs is not None and _sends(segs) == ["他走了。“", "你好"]
+
+
+def test_closing_characters_are_the_ascii_quotes_and_the_closing_categories() -> None:
+    import sys
+    import unicodedata
+
+    from ltbridge.core import text_cut
+
+    of: dict[str, set[str]] = {}
+    for ch in map(chr, range(sys.maxunicode + 1)):
+        of.setdefault(unicodedata.category(ch), set()).add(ch)
+    assert text_cut._CLOSERS == of["Pe"] | of["Pf"] | {'"', "'"}
+    assert text_cut._INITIAL_QUOTES == of["Pi"]
+
+
+@pytest.mark.parametrize("target", [300, 1500])
+@pytest.mark.parametrize("word", [6, 36])
+def test_a_long_thai_text_is_cut_into_few_balanced_parts(target: int, word: int) -> None:
+    rng = random.Random(target + word)
+    q = " ".join("ก" * rng.randint(word // 2, word * 3 // 2) for _ in range(12_000 // word))
+    segs = _check(q, target)
+    sizes = [len(s) for s in _sends(segs)]
+    assert -(-len(q) // target) <= len(sizes) <= len(q) // (target - word * 3 // 2) + 1
+    assert max(sizes) - min(sizes) <= word * 3
+    assert all(s.text == " " for s in segs if not s.send)
+
+
+def test_cut_text_prefers_a_space_between_two_thai_words() -> None:
+    q = "กขคง กขคง abc abc abc"
+    assert _sends(cut_text(q, 17)) == ["กขคง", "กขคง abc abc abc"]
+
+
+_SCRIPT_PIECES = [
+    "word",
+    "größe",
+    "слово",
+    "你好",
+    "ひらがな",
+    "カタカナ",
+    "한국어",
+    "ไทย",
+    "ที่",
+    "ๆ",
+    "ລາວ",
+    "ខ្មែរ",
+    "မြန်မာ",
+    "हिन्दी",
+    "اردو",
+    "عربي",
+    "Հայ",
+    "አማርኛ",
+    chr(0x20000),
+    "e" + _ACUTE,
+    _FAMILY,
+    "3",
+    "５",
+    "๓",
+    "&amp;",
+    *".!?…。！？．｡।۔؟։።။‼⁉‽\"'”’»“‘«„»)]」』】（「",
+    chr(0x11047),  # a stop beyond U+FFFF
+    _SELECTOR,
+]
+_SCRIPT_GAPS = ["", "", "", "", " ", " ", " ", "\n", "\r\n", "\n\n", "\u3000", "\u00a0", "\u200b"]
+
+
+def _script_text(rng: random.Random) -> str:
+    n = rng.randint(1, 60)
+    return "".join(rng.choice(_SCRIPT_PIECES) + rng.choice(_SCRIPT_GAPS) for _ in range(n))
+
+
+def test_random_texts_of_many_scripts_keep_the_invariants() -> None:
+    rng = random.Random(70)
+    closing, stops = "」』】)]”’»\"'" + _SELECTOR, "。！？．｡।۔؟։።။‼⁉‽"
+    repaired = 0
+    for case in range(1500):
+        q = _script_text(rng)
+        for target in (1, 7, 40, 200):
+            _check(q, target)
+        for kind in (KIND_RUN, KIND_HTML):  # a target that holds a character reference
+            _check(q, 40, kind)
+        repair, halves = repair_text(q), halve_text(q)
+        for segs in (repair, halves):
+            for seg in segs or []:
+                assert seg.text and seg.send == has_letters(seg.text, seg.kind), case
+                assert not seg.send or seg.text == seg.text.strip(), case
+            assert segs is None or "".join(s.text for s in segs) == q, case
+        if repair is None or len(_sends(repair)) < 2:
+            continue
+        repaired += 1
+        assert not is_one_sentence(q), case
+        for p in _cut_points(repair):  # a closing mark or a selector stays with its stop
+            assert not (q[p - 1] in stops and q[p] in closing), (case, p)
+    assert repaired > 1000
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "。" * 200_000 + " x",
+        "。" * 200_000 + "5",
+        "‽" + "“" * 200_000 + " x",
+        "‽“" * 100_000 + " x",
+        "x." + "”" * 200_000 + " x",
+        "ก " * 200_000 + "ก",
+    ],
+    ids=["stops", "stops-digit", "initial-quotes", "stop-quote", "closers", "thai"],
+)
+def test_long_runs_of_stops_and_quotes_are_read_one_time(q: str) -> None:
+    assert _best_ms(lambda: is_one_sentence(q), repeat=1) < 1500

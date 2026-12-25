@@ -19,7 +19,7 @@ import bisect
 import collections
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from ltbridge.core.segments import (
     KIND_HTML,
@@ -32,6 +32,7 @@ from ltbridge.core.segments import (
     has_letters,
     unit,
 )
+from ltbridge.core.text_scripts import SENTENCE_TERMINALS
 
 #: Gap levels, strongest first. A plain text is cut at the strongest level that gets every piece
 #: under the limit; a weaker level is used only inside a block that is too long on its own.
@@ -60,16 +61,52 @@ _NO_BOUNDARY = "no_boundary"
 _CONTENT_FREE = "content_free"
 
 _WS_RUN = re.compile(r"\s+")
-#: Sentence terminators: ASCII, CJK and full-width, the ellipsis, the Ethiopic full stop, the
-#: danda and the Arabic question mark.
-_SENTENCE_END = frozenset(".!?。！？…።।؟")
+
+
+def _of_category(*categories: str) -> frozenset[str]:
+    """Each character of the Unicode categories; for quotes and brackets all are in the BMP."""
+    return frozenset(c for c in map(chr, range(0x10000)) if unicodedata.category(c) in categories)
+
+
+def _char_class(chars: Iterable[str]) -> str:
+    """The regular expression class that matches one of ``chars``."""
+    return "[" + re.escape("".join(sorted(chars))) + "]"
+
+
+#: Sentence terminators of each script, and the ellipsis.
+_SENTENCE_END = SENTENCE_TERMINALS | {"…"}
 #: Closing quotes and brackets: directly after a terminator they still belong to its sentence.
-_CLOSERS = frozenset("\"'”’»）)]」』")
-#: A CJK stop (``。！？``, a run of them, closing quotes after it) not followed by whitespace: a
-#: zero-length sentence gap right after the match. Both runs are possessive: a stop whose
-#: closing quote is followed by whitespace or the end has no gap at all (the whitespace gap
-#: after the quote serves), never one between the stop and its quote.
-_CJK_STOP = re.compile("[。！？][。！？…]*+[" + re.escape("".join(sorted(_CLOSERS))) + r"]*+(?=\S)")
+_CLOSERS = _of_category("Pe", "Pf") | {'"', "'"}
+#: Quotes that open a quotation in some languages and close it in others (``„so“``): after a
+#: terminator one closes only when whitespace follows.
+_INITIAL_QUOTES = _of_category("Pi")
+#: Variation selectors: one after a terminator (an emoji such as ``‼``) is a part of it.
+_SELECTORS = frozenset(map(chr, range(0xFE00, 0xFE10)))
+#: What may stand between a terminator and the whitespace after its sentence.
+_SENTENCE_TAIL = _CLOSERS | _INITIAL_QUOTES | _SELECTORS
+#: A terminator outside ASCII, the terminators after it (of ASCII only ``!`` and ``?``: a dot can
+#: start a name) and the closing marks. The runs are possessive and the match cannot fail after
+#: its first character, so a long run is read one time and no stop is cut from its closing mark.
+#: A class tests its characters above U+FFFF one by one, which is slow. So the first class takes
+#: the whole range, and only then the lookbehind looks for the terminators in it.
+_OTHER_STOPS = sorted(c for c in SENTENCE_TERMINALS if not c.isascii())
+_STOP = re.compile(
+    "[" + "".join(c for c in _OTHER_STOPS if c <= "\uffff") + "\U00010000-\U0010ffff]"
+    + f"(?<={_char_class(_OTHER_STOPS)})"
+    + _char_class((_SENTENCE_END - {"."}) | _SELECTORS)
+    + "*+"
+    + _char_class(_CLOSERS | _SELECTORS)
+    + "*+"
+)
+#: What follows a :data:`_STOP` that has no gap of its own: a decimal digit (``３．５``), or
+#: whitespace or the end, also after an initial quote (there the whitespace is the gap).
+_NO_STOP_GAP = re.compile(r"\d|" + _char_class(_SENTENCE_TAIL) + r"*+(?:\s|\Z)")
+#: Thai and Lao have no sentence mark: a space between two words of these scripts can end a
+#: sentence. A word starts with a letter, not with a digit or the repetition mark (category
+#: Lm), and ends with any letter or a combining mark.
+_THAI_AND_LAO = tuple(map(chr, range(0xE00, 0xF00)))
+_PHRASE_START = frozenset(c for c in _THAI_AND_LAO if unicodedata.category(c) == "Lo")
+_PHRASE_END = frozenset(c for c in _THAI_AND_LAO if unicodedata.category(c)[0] in "LM")
 #: A character reference: ``&name;``, ``&#n;`` or ``&#xh;``.
 _ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);")
 #: Kinds whose text carries character references a character-boundary cut must not split.
@@ -94,15 +131,17 @@ def cut_text(
 
     The pieces are as few as possible and of roughly equal size (balanced, not greedy). They are
     cut at paragraph breaks (a blank line); a paragraph longer than the target on its own is cut
-    at line breaks, a line at sentence ends (a terminator of :data:`_SENTENCE_END`, closing
-    quotes after it allowed, before whitespace; or ``。！？`` and their closing quotes before any
-    character), then at whitespace, and a run without whitespace at character boundaries into
-    equal slices. A character-boundary cut avoids a combining mark, a joiner or a variation
-    selector when the room allows; with ``kind`` :data:`KIND_RUN` or :data:`KIND_HTML`, or with
-    ``html`` (the text of an html request, cut as plain text), it never falls inside a
-    character reference. A cut right after a heading-like paragraph (see
-    :data:`HEADING_MAX_CHARS`) is avoided when possible, and every piece holds a letter when
-    the target allows it (else content-free pieces are cut like any other and copied).
+    at line breaks, a line at sentence ends (see :func:`_text_gaps`), then at whitespace, and a
+    run without whitespace at character boundaries into equal slices. A space between two Thai or
+    Lao words has the level of a sentence end here too: it wins over a space beside another
+    script, and because the pieces are filled to the target, a long text of many such phrases
+    still gives few balanced pieces, not one for each phrase. A character-boundary cut avoids a
+    combining mark, a joiner or a variation selector when the room allows; with ``kind``
+    :data:`KIND_RUN` or :data:`KIND_HTML`, or with ``html`` (the text of an html request, cut as
+    plain text), it never falls inside a character reference. A cut right after a heading-like
+    paragraph (see :data:`HEADING_MAX_CHARS`) is avoided when possible, and every piece holds a
+    letter when the target allows it (else content-free pieces are cut like any other and
+    copied).
 
     When ``q`` without its outer whitespace fits, the result is ``edge_split(q, kind)``. Never
     returns None and never raises on a ``str``.
@@ -134,7 +173,8 @@ def repair_text(
     The level is the coarsest of paragraph break, line break and sentence end (never plain
     whitespace, never inside a sentence) at which ``text`` has at least two spans with letters.
     A span without letters rides with the span before it (the first span with letters when it
-    leads), so every part holds a letter. The spans are grouped into
+    leads), so every part holds a letter. A space between two Thai or Lao words counts as a
+    sentence end, because these scripts have no sentence mark. The spans are grouped into
     ``min(max_parts, number of spans)`` parts that keep the largest part as small as possible.
 
     When no level gives two spans with letters, the lines without letters (``~``, ``---``,
@@ -168,7 +208,10 @@ def repair_text(
 
 def is_one_sentence(text: str) -> bool:
     """True when ``text`` has no paragraph break, no line break and no sentence end before its
-    last word: nothing in it can be missing from an answer as a whole line or sentence."""
+    last word: nothing in it can be missing from an answer as a whole line or sentence.
+
+    A Thai or Lao text with a space between two words gives False: these scripts have no
+    sentence mark, so the space can be a sentence end."""
     start = len(text) - len(text.lstrip())
     end = len(text.rstrip())
     return not any(level <= _SENTENCE for _, _, level in _text_gaps(text, start, end))
@@ -378,31 +421,43 @@ def _char_cuts(q: str, s: int, e: int, max_chars: int, kind: str) -> list[int]:
 
 
 def _ends_sentence(q: str, pos: int) -> bool:
-    """True when ``q[:pos]`` ends with a sentence terminator, closing quotes after it allowed."""
+    """True when ``q[:pos]``, with whitespace after it, ends with a sentence terminator, closing
+    marks after it allowed."""
     j = pos - 1
-    while j >= 0 and q[j] in _CLOSERS:
+    while j >= 0 and q[j] in _SENTENCE_TAIL:
         j -= 1
     return j >= 0 and q[j] in _SENTENCE_END
 
 
+def _between_phrases(q: str, start: int, end: int) -> bool:
+    """True when the whitespace ``q[start:end]`` stands between two Thai or Lao words."""
+    return q[start - 1 : start] in _PHRASE_END and q[end : end + 1] in _PHRASE_START
+
+
 def _text_gaps(q: str, start: int, end: int) -> list[_Gap]:
-    """Every gap inside ``q[start:end]``, in order, with its level."""
+    """Every gap inside ``q[start:end]``, in order, with its level.
+
+    A sentence ends in three places: at whitespace after a terminator of any script and its
+    closing marks; right after a terminator outside ASCII and its closing marks when a
+    character other than a decimal digit follows (a gap of no length); and at whitespace between
+    two Thai or Lao words.
+    """
     gaps: list[_Gap] = []
     for m in _WS_RUN.finditer(q, start, end):
         run = m.group()
-        if PARAGRAPH_BREAK.search(run.replace("\r\n", " \n").replace("\r", "\n")):
-            level = _PARAGRAPH
-        elif "\n" in run or "\r" in run:
-            level = _LINE
-        elif _ends_sentence(q, m.start()):
+        if "\n" in run or "\r" in run:
+            blank_line = PARAGRAPH_BREAK.search(run.replace("\r\n", " \n").replace("\r", "\n"))
+            level = _PARAGRAPH if blank_line else _LINE
+        elif _ends_sentence(q, m.start()) or _between_phrases(q, m.start(), m.end()):
             level = _SENTENCE
         else:
             level = _WHITESPACE
         gaps.append((m.start(), m.end(), level))
-    for m in _CJK_STOP.finditer(q, start, end):
-        if m.end() < end:
-            gaps.append((m.end(), m.end(), _SENTENCE))
-    gaps.sort()
+    if not q.isascii():
+        for m in _STOP.finditer(q, start, end):
+            if _NO_STOP_GAP.match(q, m.end(), end) is None:
+                gaps.append((m.end(), m.end(), _SENTENCE))
+        gaps.sort()
     return gaps
 
 
