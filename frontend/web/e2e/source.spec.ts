@@ -391,6 +391,17 @@ const PERSON_MS = 150;
 /** Waits until a click that waits for a second click would have opened the text box. */
 const pastDoubleClick = (page: Page) => page.waitForTimeout(SOURCE_CLICK_MS + QUIET_MS);
 
+/**
+ * Stops the time of the page, after `page.clock.install()`: only `page.clock.runFor` moves it. A
+ * click on a source text waits 250 ms for the next action, and a busy computer can need longer than
+ * that between two steps of a test.
+ */
+const stopTime = async (page: Page) =>
+  page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+
+/** As `pastDoubleClick`, when the time of the page stands. */
+const runPastDoubleClick = (page: Page) => page.clock.runFor(SOURCE_CLICK_MS + QUIET_MS);
+
 // MUTATION: a click on the source text selects the piece (the old click) -> observed red
 // MUTATION: the caret goes to the start of the piece (no placeIn) -> observed red
 // MUTATION: the focus comes before the caret, so the text box does not scroll to it -> observed red
@@ -468,6 +479,7 @@ test("in a file with CRLF line ends the caret is at the clicked character", asyn
 // MUTATION: a click after a drag opens the text box (no look at the selection) -> observed red
 test("a selection in a source text keeps the piece view", async ({ page, fake }) => {
   test.skip(isPhone(page), "There is no mouse.");
+  await page.clock.install();
   await fake("normal");
   await open(page);
   await paste(page, TEXT);
@@ -487,12 +499,13 @@ test("a selection in a source text keeps the piece view", async ({ page, fake })
   // A double click selects a word, and a triple click the text of the piece. A person clicks
   // again some time after the first click.
   const word = await find(page, 3, "drain");
+  await stopTime(page);
   const clicks = async (count: number) => {
     for (let click = 1; click <= count; click++) {
-      if (click > 1) await page.waitForTimeout(PERSON_MS);
+      if (click > 1) await page.clock.runFor(PERSON_MS);
       await page.mouse.click(word.x, word.y, { clickCount: click });
     }
-    await pastDoubleClick(page);
+    await runPastDoubleClick(page);
   };
   await clicks(2);
   await expect(rowsOf(page)).toHaveCount(24);
@@ -561,6 +574,7 @@ test("the source text looks pressed from the pointer down until the text box ope
   page,
   fake,
 }) => {
+  await page.clock.install();
   await fake("normal");
   await open(page);
   await paste(page, TEXT);
@@ -568,6 +582,7 @@ test("the source text looks pressed from the pointer down until the text box ope
   const word = await find(page, 3, WORD);
   const before = await sourceOf(page, 3).evaluate((source) => getComputedStyle(source).boxShadow);
 
+  await stopTime(page);
   await page.mouse.move(word.x, word.y);
   await page.mouse.down();
   // At once, with no wait: the class is set in the handler of the pointer down.
@@ -576,20 +591,24 @@ test("the source text looks pressed from the pointer down until the text box ope
   await expect(sourceOf(page, 3)).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await page.mouse.up();
   // It waits for a second click, and still looks pressed.
+  await page.clock.runFor(SOURCE_CLICK_MS - 1);
   expect(await isPressed(page, 3)).toBe(true);
+  await page.clock.runFor(1);
   await expect(boxOf(page)).toBeFocused();
+  await page.clock.resume();
 
   // A double click selects a word, and the text looks normal again.
   await showPieces(page, 3);
   if (isPhone(page)) return;
   const drain = await find(page, 3, "drain");
+  await stopTime(page);
   await page.mouse.click(drain.x, drain.y);
-  await page.waitForTimeout(PERSON_MS);
+  await page.clock.runFor(PERSON_MS);
   await page.mouse.click(drain.x, drain.y, { clickCount: 2 });
-  await expect.poll(() => isPressed(page, 3)).toBe(false);
-  await pastDoubleClick(page);
+  await runPastDoubleClick(page);
   await expect(rowsOf(page)).toHaveCount(24);
   expect(await isPressed(page, 3)).toBe(false);
+  await page.clock.resume();
 
   // A pointer that goes up outside of the row makes no click on it: the text looks normal again.
   // Not on the selected word: a drag of a selection is a drop, and the browser cancels the pointer.
@@ -613,18 +632,20 @@ test("a click on a plate or a key while a source click waits keeps the piece vie
   page,
   fake,
 }) => {
+  await page.clock.install();
   await fake("normal");
   await open(page);
   await paste(page, TEXT);
   await expect(rowsOf(page)).toHaveCount(24);
   const word = await find(page, 3, WORD);
-  // The place of the plate is read before: a click within the wait has no time for a look.
   const plate = await plateOf(page, 10).boundingBox();
   if (!plate) throw new Error("no plate");
 
+  await stopTime(page);
   await page.mouse.click(word.x, word.y);
   await page.mouse.click(plate.x + plate.width / 2, plate.y + plate.height / 2);
-  await pastDoubleClick(page);
+  await runPastDoubleClick(page);
+  await page.clock.resume();
   await expect(boxOf(page)).toHaveCount(0);
   await expect(rowsOf(page)).toHaveCount(24);
   await expect(plateOf(page, 10)).toHaveAttribute("aria-current", "true");
@@ -637,9 +658,10 @@ test("a click on a plate or a key while a source click waits keeps the piece vie
   }
 
   const again = await find(page, 3, WORD);
+  await stopTime(page);
   await page.mouse.click(again.x, again.y);
   await page.keyboard.press("Shift");
-  await pastDoubleClick(page);
+  await runPastDoubleClick(page);
   await expect(boxOf(page)).toHaveCount(0);
   await expect(rowsOf(page)).toHaveCount(24);
   expect(await isPressed(page, 3)).toBe(false);
@@ -671,8 +693,7 @@ test("the text box opens SOURCE_CLICK_MS after a click on the source text", asyn
   await paste(page, TEXT);
   await expect(rowsOf(page)).toHaveCount(24);
   const word = await find(page, 3, WORD);
-  // The time stops: only runFor moves it.
-  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  await stopTime(page);
   await page.mouse.click(word.x, word.y);
   await page.clock.runFor(SOURCE_CLICK_MS - 1);
   await expect(boxOf(page)).toHaveCount(0);
