@@ -12,6 +12,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 
+from .fence import drop_fence
 from .text_scripts import text_amount
 
 #: The label before the text in the user prompt.
@@ -27,7 +28,7 @@ class Prompt:
     target: str = field(default="", compare=False)
 
     def clean(self, answer: str) -> str:
-        """``answer`` without the echo of the user prompt.
+        """``answer`` without the echo of the user prompt and without a code fence around it.
 
         A model can answer with parts of the prompt: the label ``Text:``, the text, the label
         ``<target language>:``, then sometimes the translation. It can also write a label in
@@ -39,15 +40,22 @@ class Prompt:
         - a label in another language goes (:func:`_without_unknown_label`);
         - the label ``Text:`` at the start goes, when the rest is the source text word for word.
 
-        An answer with no more colons and dashes than the source stays as it is: there the label
+        An answer with no more colons and dashes than the source keeps its labels: there the label
         can be the translation of a word of the source.
+
+        The fence goes before and after these steps (:func:`~.fence.drop_fence`), because a label
+        can stand inside or outside the code block. A prompt that does not know its text changes
+        nothing.
         """
+        if not self.text:
+            return answer
+        answer = drop_fence(self.text, answer)
         if not self.target or not _has_more_separators(answer, self.text):
             return answer
         answer = _without_unknown_label(self._without_target_label(answer), self.text)
         rest = _TEXT_LABEL_START.sub("", answer)
         words = _words(rest)
-        return rest if words and words == _words(self.text) else answer
+        return drop_fence(self.text, rest if words and words == _words(self.text) else answer)
 
     def _without_target_label(self, answer: str) -> str:
         """``answer`` without the label that ends the prompt, ``<target language>:``.

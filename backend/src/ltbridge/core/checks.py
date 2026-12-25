@@ -1,6 +1,6 @@
 """Answer checks: does an engine answer look complete for the unit it was sent? (pure)
 
-``check_answer`` runs the seven checks on one unit's answer; ``check_structure`` runs only the
+``check_answer`` runs the eight checks on one unit's answer; ``check_structure`` runs only the
 structure and markup checks, for the joined answer of a whole request (the join guard), and
 ``hidden_at_join`` asks whether joining the parts hid text in markup.
 """
@@ -12,12 +12,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from ltbridge.core import html_attrs, html_tree
+from ltbridge.core.fence import has_fence
 from ltbridge.core.segments import PARAGRAPH_BREAK
 from ltbridge.core.text_scripts import text_amount, text_size
 
 CHECK_CUT = "cut"
 CHECK_EMPTY = "empty"
 CHECK_SHORT = "short"
+CHECK_FENCE = "fence"
 CHECK_PARAGRAPHS = "paragraphs"
 CHECK_LINES = "lines"
 CHECK_TAGS = "tags"
@@ -83,12 +85,16 @@ def _has_alnum(text: str) -> bool:
 def check_answer(
     unit: str, answer: str, finish_reason: str | None, rules: CheckRules
 ) -> tuple[str, ...]:
-    """Names of the failed checks, in the order cut, empty, short, paragraphs, lines, tags,
-    new_tag; ``()`` when the answer passes.
+    """Names of the failed checks, in the order cut, empty, short, fence, paragraphs, lines,
+    tags, new_tag; ``()`` when the answer passes.
 
     The short check compares the amount of text
     (:func:`~ltbridge.core.text_scripts.text_amount`): below :data:`SHORT_PERCENT` of the unit
     the answer fails, for a unit of :data:`SHORT_MIN_CHARS` or more.
+
+    The fence check fails an answer with a Markdown code fence to a unit without one. The caller
+    removes a fence that is only a wrapper before the check
+    (:func:`~ltbridge.core.fence.drop_fence`), so such an answer holds more than the translation.
 
     With ``markup`` or ``html`` the empty and short checks count the text outside markup only,
     so text an answer moved into a comment or a script counts as missing. A ``<`` at the end of
@@ -111,6 +117,8 @@ def check_answer(
         text_amount(answer_text) * 100 < SHORT_PERCENT * text_amount(unit_text)
     ):
         failed.append(CHECK_SHORT)
+    if has_fence(answer) and not has_fence(unit):
+        failed.append(CHECK_FENCE)
     failed.extend(check_structure(unit, answer, rules))
     if rules.markup and rules.cut:
         # Start tags only: the pseudo-names of opaque spans never raise new_tag.

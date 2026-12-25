@@ -1,10 +1,11 @@
-"""Answer checks: cut, empty, short, paragraphs, lines, tags, new tag, and the join check."""
+"""Answer checks: cut, empty, short, fence, paragraphs, lines, tags, new tag, and the join check."""
 
 import pytest
 from ltbridge.core import html_tree
 from ltbridge.core.checks import (
     CHECK_CUT,
     CHECK_EMPTY,
+    CHECK_FENCE,
     CHECK_LINES,
     CHECK_NEW_TAG,
     CHECK_PARAGRAPHS,
@@ -152,6 +153,41 @@ def test_combined_failures_keep_the_check_order() -> None:
         CHECK_SHORT,
         CHECK_TAGS,
         CHECK_NEW_TAG,
+    )
+
+
+_FENCE = "`" * 3
+
+
+@pytest.mark.parametrize("rules", [PLAIN, HTML, HTML_CUT])
+@pytest.mark.parametrize(
+    "answer", [f"Hallo\n{_FENCE}", f"{_FENCE}\nHallo", f"a {_FENCE} b", f"Hallo{_FENCE}`"]
+)
+def test_fence_check(answer: str, rules: CheckRules) -> None:
+    """The answer has a code fence and the unit has none.
+
+    MUTATION: the test of the answer removed -> observed red."""
+    assert check_answer("Hello", answer, None, rules) == (CHECK_FENCE,)
+
+
+def test_fence_check_passes_the_fences_of_a_unit_that_has_one() -> None:
+    """MUTATION: the test of the unit removed -> observed red."""
+    unit = f"{_FENCE}\nstart\n{_FENCE}"
+    assert check_answer(unit, unit, None, PLAIN) == ()
+    assert check_answer(f"Hello {_FENCE}", f"{_FENCE}\nHallo\n{_FENCE}", None, PLAIN) == ()
+    assert check_answer(unit, "a\nb\nc", None, PLAIN) == ()  # a dropped fence is not seen
+    assert check_answer("Hello", "`Hallo` ``x``", None, PLAIN) == ()
+
+
+def test_fence_check_comes_after_short_and_before_paragraphs() -> None:
+    unit = "\n\n".join(["Para " + "a" * 120] * 2)
+    assert check_answer(unit, _FENCE, "length", PLAIN) == (
+        CHECK_CUT,
+        CHECK_EMPTY,
+        CHECK_SHORT,
+        CHECK_FENCE,
+        CHECK_PARAGRAPHS,
+        CHECK_LINES,
     )
 
 

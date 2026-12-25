@@ -147,10 +147,11 @@ See [Request statistics](#request-statistics).
 
 From v0.2.0 every `/translate` answer is checked before it is served. An engine
 answer fails when it was cut off (`finish_reason` other than `stop`), is empty or
-far too short, lost paragraphs or lines of the source, or lost or added HTML
-tags. A text too long for the engine's context (`max_model_len` from `/v1/models`
-or `/tokenize`, bounded by `--split-max-tokens`) is cut into pieces sent in
-parallel.
+far too short, holds a Markdown code fence that the source does not hold, lost
+paragraphs or lines of the source, or lost or added HTML tags. A fence that only
+wraps the whole answer is removed first. A text too long for the engine's context
+(`max_model_len` from `/v1/models` or `/tokenize`, bounded by
+`--split-max-tokens`) is cut into pieces sent in parallel.
 A failed piece is repaired: retried once with a larger output limit when it was
 cut off, else cut into smaller pieces at paragraph, line or sentence (HTML: block
 or text-run) boundaries. When a piece is one sentence with lines without letters
