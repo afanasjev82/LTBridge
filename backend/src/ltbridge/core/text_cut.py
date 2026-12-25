@@ -32,7 +32,7 @@ from ltbridge.core.segments import (
     has_letters,
     unit,
 )
-from ltbridge.core.text_scripts import SENTENCE_TERMINALS
+from ltbridge.core.text_scripts import SENTENCE_TERMINALS, is_no_space
 
 #: Gap levels, strongest first. A plain text is cut at the strongest level that gets every piece
 #: under the limit; a weaker level is used only inside a block that is too long on its own.
@@ -101,10 +101,8 @@ _STOP = re.compile(
 #: What follows a :data:`_STOP` that has no gap of its own: whitespace or the end, also after an
 #: initial quote (there the whitespace is the gap).
 _NO_STOP_GAP = re.compile(_char_class(_SENTENCE_TAIL) + r"*+(?:\s|\Z)")
-#: A form of the ASCII dot between two digits is a decimal point (``３．５``), not a stop. Every
-#: other stop ends a sentence there too: the next one can start with a year.
-_DOTS = [c for c in _OTHER_STOPS if unicodedata.normalize("NFKC", c) == "."]
-_DECIMAL_POINT = re.compile(rf"(?<=\d){_char_class(_DOTS)}(?=\d)")
+#: The other forms of the ASCII dot. One of them can stand inside a word (:func:`_in_word`).
+_DOTS = frozenset(c for c in _OTHER_STOPS if unicodedata.normalize("NFKC", c) == ".")
 #: Thai and Lao have no sentence mark: a space between two words of these scripts can end a
 #: sentence. A word starts with a letter, not with a digit or the repetition mark (category
 #: Lm), and ends with any letter or a combining mark.
@@ -438,12 +436,21 @@ def _between_phrases(q: str, start: int, end: int) -> bool:
     return q[start - 1 : start] in _PHRASE_END and q[end : end + 1] in _PHRASE_START
 
 
+def _in_word(q: str, start: int, end: int) -> bool:
+    """True when the stop ``q[start:end]`` is one form of the ASCII dot between two letters or
+    digits of scripts with word spaces: a decimal point (``３．５``) or a part of a name
+    (``www．example．com``). Every other stop there ends a sentence: the next one can start with a
+    year."""
+    beside = q[start - 1 : start], q[end : end + 1]
+    return q[start:end] in _DOTS and all(ch.isalnum() and not is_no_space(ch) for ch in beside)
+
+
 def _text_gaps(q: str, start: int, end: int) -> list[_Gap]:
     """Every gap inside ``q[start:end]``, in order, with its level.
 
     A sentence ends in three places: at whitespace after a terminator of any script and its
     closing marks; right after a terminator outside ASCII and its closing marks when no
-    whitespace follows (a gap of no length), but not after a decimal point; and at whitespace
+    whitespace follows (a gap of no length), but not after a dot inside a word; and at whitespace
     between two Thai or Lao words.
     """
     gaps: list[_Gap] = []
@@ -459,7 +466,7 @@ def _text_gaps(q: str, start: int, end: int) -> list[_Gap]:
         gaps.append((m.start(), m.end(), level))
     if not q.isascii():
         for m in _STOP.finditer(q, start, end):
-            if not (_NO_STOP_GAP.match(q, m.end(), end) or _DECIMAL_POINT.match(q, m.start(), end)):
+            if not (_NO_STOP_GAP.match(q, m.end(), end) or _in_word(q, m.start(), m.end())):
                 gaps.append((m.end(), m.end(), _SENTENCE))
         gaps.sort()
     return gaps

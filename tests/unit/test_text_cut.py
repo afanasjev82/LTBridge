@@ -1115,6 +1115,8 @@ def test_sentence_ends_of_each_script(q: str, parts: list[str]) -> None:
     [
         "长度是３．５米",  # a full-width decimal number
         "长度是３．5米",
+        "ｗｗｗ．ｅｘａｍｐｌｅ．ｃｏｍ",  # full-width dots inside a name
+        "访问www．example．com获取信息",
         "Version 3.5 is here",
         "See example.com/page?id",  # an ASCII stop needs white space after it
         "他走了。",
@@ -1140,10 +1142,14 @@ def test_no_sentence_end_in_one_sentence(q: str) -> None:
         ["房间号是100。", "2021年开始用。"],  # a digit on both sides of a real stop
         ["房间号是１００｡", "２０２１年开始用｡"],
         ["长度是３．５米。", "３．５米够了。"],  # only the decimal points are no stop
+        ["本文提出方法．", "结果良好．"],  # a full-width dot is the stop of the text
+        ["使用了DNA．", "结果良好．"],
+        ["见图３．", "结果良好．"],
     ],
 )
 def test_a_stop_before_a_number_ends_a_sentence(parts: list[str]) -> None:
-    # MUTATION: no gap before a digit, or no gap between two digits, turns a row red.
+    # MUTATION: no gap before a digit, no gap between two digits, or no gap at a full-width dot
+    # after a letter or a digit, turns a row red.
     q = "".join(parts)
     segs = repair_text(q)
     assert segs is not None and _sends(segs) == parts
