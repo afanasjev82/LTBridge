@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { fakePlan, fakeTranslate } from "../../fake/fake";
-import { detectEol, joinResult, resultName } from "./join";
+import { detectEol, type Eol, joinResult, resultName, spaceBetween } from "./join";
 import type { Piece } from "./runner";
 import type { PlanPiece } from "./types";
 
@@ -182,6 +184,145 @@ describe("joinResult", () => {
   it("an already good line end in an answer is not doubled", () => {
     const pieces = [piece(0, 0, 1, "X\r\nY\nZ")];
     expect(joinResult("a", [{ o: 0, n: 1, t: true }], pieces, "crlf")).toBe("X\r\nY\r\nZ");
+  });
+});
+
+type Example = {
+  about: string;
+  source_left: string;
+  source_right: string;
+  left: string;
+  right: string;
+  space: boolean;
+};
+
+// The server joins the parts of a text with the same rule (backend/src/ltbridge/core/join.py), and
+// its tests read the same file.
+const FIXTURE = join(import.meta.dirname, "../../../../tests/fixtures/join_space_examples.json");
+const { examples } = JSON.parse(readFileSync(FIXTURE, "utf8")) as { examples: Example[] };
+
+const HAN = "\u6C34";
+
+describe("spaceBetween", () => {
+  it("the shared file has examples of both results", () => {
+    expect(examples.length).toBeGreaterThanOrEqual(25);
+    expect(new Set(examples.map(({ space }) => space))).toEqual(new Set([true, false]));
+  });
+
+  it.each(examples)("the shared example: $about", (example) => {
+    const { source_left, source_right, left, right, space } = example;
+    expect(spaceBetween(source_left, source_right, left, right)).toBe(space);
+  });
+
+  // MUTATION: a script is not in the list -> observed red
+  it.each([
+    ["Han", HAN],
+    ["Hiragana", "\u3042"],
+    ["Katakana", "\u30A2"],
+    ["Bopomofo", "\u3105"],
+    ["Yi", "\uA000"],
+    ["Thai", "\u0E01"],
+    ["Lao", "\u0E81"],
+    ["Khmer", "\u1780"],
+    ["Myanmar", "\u1000"],
+    ["Tibetan", "\u0F40"],
+  ])("%s has no space between two words", (_script, letter) => {
+    expect(spaceBetween(letter, "x", "a", "b")).toBe(true);
+    expect(spaceBetween("x", letter, "a", "b")).toBe(true);
+    expect(spaceBetween(HAN, HAN, letter, "b")).toBe(false);
+    expect(spaceBetween(HAN, HAN, "a", letter)).toBe(false);
+  });
+
+  // The middle dot has Han and Latin in its Script_Extensions.
+  // MUTATION: a mark that Latin shares with these scripts counts -> observed red
+  it("a mark that Latin texts use too is not of a script without word spaces", () => {
+    expect(spaceBetween("a\u00B7", "b", "a", "b")).toBe(false);
+    expect(spaceBetween(HAN, HAN, "a\u00B7", "b")).toBe(true);
+  });
+
+  // MUTATION: the last character is one UTF-16 unit -> observed red
+  // MUTATION: the first character is one UTF-16 unit -> observed red
+  it("reads a character of two UTF-16 units whole", () => {
+    const [han, letter, digit, emoji] = ["\u{20000}", "\u{1D400}", "\u{1D7CE}", "\u{1F600}"];
+    expect(spaceBetween(han, "x", "a", "b")).toBe(true);
+    expect(spaceBetween("x", han, "a", "b")).toBe(true);
+    expect(spaceBetween(HAN, HAN, han, "b")).toBe(false);
+    expect(spaceBetween(HAN, HAN, "a", han)).toBe(false);
+    expect(spaceBetween(HAN, HAN, letter, letter)).toBe(true);
+    expect(spaceBetween(HAN, HAN, digit, digit)).toBe(false);
+    expect(spaceBetween(HAN, HAN, emoji, "b")).toBe(false);
+    expect(spaceBetween(HAN, HAN, "a", emoji)).toBe(false);
+  });
+
+  it("a combining mark at the end belongs to the letter before it", () => {
+    // The second mark has two units.
+    expect(spaceBetween(HAN, HAN, "a\u0301\u{1D165}", "b")).toBe(true);
+    expect(spaceBetween(HAN, HAN, "\u0301", "b")).toBe(false);
+  });
+});
+
+/** One sent part of a text with its answer (null: none), or a copied part. */
+type Part = { source: string; answer?: string | null; copied?: true };
+
+/** The source text of the parts, and the result of the page for them. */
+function joined(parts: Part[], eol?: Eol): { source: string; result: string } {
+  let source = "";
+  const plan: PlanPiece[] = [];
+  const pieces: Piece[] = [];
+  for (const { source: slice, answer = null, copied } of parts) {
+    const [o, n] = [source.length, slice.length];
+    plan.push({ o, n, t: !copied });
+    if (!copied) pieces.push(piece(pieces.length, o, n, answer));
+    source += slice;
+  }
+  return { source, result: joinResult(source, plan, pieces, eol) };
+}
+
+describe("joinResult puts a space between two answers", () => {
+  const HELLO = { source: "\u4F60\u597D\u3002", answer: "Hello." };
+  const BYE = { source: "\u518D\u89C1\u3002", answer: "Goodbye." };
+
+  // MUTATION: the join adds no space -> observed red
+  it("two pieces side by side", () => {
+    expect(joined([HELLO, BYE]).result).toBe("Hello. Goodbye.");
+    expect(joined([HELLO, BYE, HELLO, BYE]).result).toBe("Hello. Goodbye. Hello. Goodbye.");
+    expect(joined([HELLO, BYE], "crlf").result).toBe("Hello. Goodbye.");
+  });
+
+  // MUTATION: the piece before a copied piece stays the left neighbour -> observed red
+  it.each(["", "\n", "\r\n\r\n", "<br>", "\u3002"])("not beside a copied piece: %j", (source) => {
+    const { result } = joined([HELLO, { source, copied: true }, BYE]);
+    expect(result).toBe(`Hello.${source}Goodbye.`);
+  });
+
+  // The rule itself allows a space here: the source starts and ends with Latin letters.
+  // MUTATION: a piece with no answer counts as an answer with its source text -> observed red
+  it.each([null, "", " \n"])("not beside a piece with no answer: %j", (answer) => {
+    const none = { source: `A${HAN}B`, answer };
+    expect(spaceBetween(HELLO.source, none.source, "Hello.", none.source)).toBe(true);
+    expect(joined([HELLO, none, BYE]).result).toBe(`Hello.A${HAN}BGoodbye.`);
+  });
+
+  const SAME = "\u4F60\r\n\u597D\uFF01";
+  const OK = { source: `OK\uFF0C${HAN}\uFF01`, answer: `OK\uFF0C${HAN}\uFF01` };
+
+  // MUTATION: the answers are compared before they get the line ends of the file -> observed red
+  it("not between two answers that are the source text, also with other line ends", () => {
+    for (const answer of [SAME, SAME.replace("\r", "")]) {
+      const { source, result } = joined([{ source: SAME, answer }, OK], "crlf");
+      expect(result).toBe(source);
+    }
+    // One answer with a new text is enough for the space.
+    expect(joined([{ source: SAME, answer: "Hello!" }, OK]).result).toBe(`Hello! ${OK.source}`);
+  });
+
+  it("a text with characters of two units", () => {
+    const { result } = joined([
+      { source: "\u{20000}\u3002", answer: "One \u{1F600}." },
+      { source: "\u{1F600}\u{20001}\u3002", answer: "\u{1D400}." },
+      { source: "\u{20002}", answer: "\u{1F600}" },
+    ]);
+    expect(result).toBe("One \u{1F600}. \u{1D400}.\u{1F600}");
   });
 });
 
