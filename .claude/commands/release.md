@@ -1,7 +1,7 @@
 ---
 description: Test, version, tag and push an LTBridge release. GitHub then builds it and waits for the owner's approval
 argument-hint: "[major|minor|patch, optional]"
-allowed-tools: Read, Edit, Bash(git:*), Bash(python:*), Bash(wsl:*), Bash(pnpm:*), Bash(gh:*)
+allowed-tools: Read, Edit, Bash(git:*), Bash(python:*), Bash(PYTHONHASHSEED=0 graphify update:*), Bash(wsl:*), Bash(pnpm:*), Bash(gh:*)
 ---
 
 You make a release of LTBridge from `master`. Run the steps in order, from the repository root, in Git Bash
@@ -35,13 +35,27 @@ Never approve the GitHub job yourself. The owner does that in the browser.
 
 `pnpm --dir frontend/web run build:release --check` says that the committed files are equal. Docker Desktop must run.
 
-## 4. The version
+## 4. The graph
+
+The graph in `graphify-out/` helps a reader to find code. It never stops a release: report a fault of
+this step and go on with step 5.
+
+- `PYTHONHASHSEED=0 graphify update . --force` in Git Bash. It takes about 30 seconds, uses no model and
+  reads all code files again. If graphify is not installed, report it and go on with step 5.
+- `python scripts/check_graph.py`
+- Commit only when the check passed and `git status --porcelain` shows only files of `graphify-out/`.
+  Commit exactly those files, with explicit paths:
+  `git add <paths>`, then `git commit -m "chore(graphify): the graph of <short commit>" -- <paths>`.
+  `<short commit>` is what `git rev-parse --short HEAD` says before this commit.
+- After a fault, run `git restore graphify-out`, so that the files of the graph do not stay changed.
+
+## 5. The version
 
 - `python scripts/release_version.py next` proposes a version. With an argument add `--level $ARGUMENTS`.
 - Show the owner the version, the reason, and `git log --oneline <last v tag>..master`.
 - **Ask for a yes, another level, or a stop. Wait for the answer.**
 
-## 5. The release commit and the tag
+## 6. The release commit and the tag
 
 - `python scripts/release_version.py set X.Y.Z`
 - `MSYS_NO_PATHCONV=1 wsl -d Ubuntu-20.04 -- bash -lc 'uv lock'`
@@ -59,7 +73,7 @@ Never approve the GitHub job yourself. The owner does that in the browser.
 - `git commit -m "chore(release): vX.Y.Z"`
 - `git tag -a vX.Y.Z -m "vX.Y.Z - see CHANGELOG.md"`
 
-## 6. The push
+## 7. The push
 
 **Ask the owner one time for both pushes, and show both commands. Wait for the answer.**
 
@@ -72,13 +86,13 @@ Never approve the GitHub job yourself. The owner does that in the browser.
 If CI is red: `git tag -d vX.Y.Z` (the tag is only on this computer), report, stop. After the repair, start
 `/release` again and choose the same version. The scripts replace the version and the change log section.
 
-## 7. The approval
+## 8. The approval
 
 - Give the owner the link of the run: `gh run list --workflow release.yml --limit 1 --json url,status`.
 - The jobs `verify`, `build` and `page-browser` run. Then `publish` waits. **Only the owner approves it, in GitHub.**
 - After it: `gh release view vX.Y.Z --json isDraft,assets` shows `isDraft: false` and three files.
 
-## 8. Report
+## 9. Report
 
 Version, commit, tag, the links of the run and of the release. Say that no worker changed: each worker uses
 the tag that it names.

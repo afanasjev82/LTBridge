@@ -7,6 +7,7 @@ fails only after the tag push uses up the version number.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +48,7 @@ def _as_local(line: str) -> str:
 
 
 def test_each_tag_only_check_runs_before_the_tag() -> None:
-    section = _section("5. ")
+    section = _section("6. ")
     tag_at = section.index(f"`git tag -a {TAG}")
     commit_at = section.index("`git commit ")
     for line in _tag_only_lines():
@@ -64,21 +65,21 @@ def test_master_is_pushed_before_the_tag() -> None:
     # The check "the commit of the tag is on master" can pass on GitHub only if
     # master is pushed first. It cannot run before the push, so the order proves it.
     assert MASTER_CHECK in _tag_only_lines()
-    section = _section("6. ")
+    section = _section("7. ")
     assert section.index("`git push origin master`") < section.index(
         f"`git push origin refs/tags/{TAG}`"
     )
 
 
 def test_changelog_show_comes_after_the_hand_edit() -> None:
-    section = _section("5. ")
+    section = _section("6. ")
     edit_at = section.index("python scripts/changelog.py add X.Y.Z")
     show_at = section.index(f"`python scripts/changelog.py show --tag {TAG}`")
     assert edit_at < show_at
 
 
 def test_the_command_names_the_form_of_a_section() -> None:
-    section = _section("5. ")
+    section = _section("6. ")
     assert "`## X.Y.Z - YYYY-MM-DD`" in section
     assert "at least one line of text" in section
 
@@ -124,3 +125,29 @@ def test_each_kind_of_e2e_skip_is_named_in_the_command() -> None:
     for words in SKIP_KINDS.values():
         if words is not None:
             assert words in section, words
+
+
+def test_the_steps_are_numbered_in_order() -> None:
+    text = COMMAND.read_text(encoding="utf-8")
+    numbers = [int(n) for n in re.findall(r"^## (\d+)\. ", text, re.MULTILINE)]
+    assert numbers == list(range(1, 10))
+    for mention in re.findall(r"\b[Ss](?:tep|ection) (\d+)", text):
+        assert int(mention) in numbers, mention
+
+
+def test_the_graph_step_is_between_the_page_and_the_version() -> None:
+    text = COMMAND.read_text(encoding="utf-8")
+    titles = ["## 1. Guard", "## 3. The page", "## 4. The graph", "## 5. The version"]
+    places = [text.index(f"\n{title}\n") for title in titles]
+    assert places == sorted(places)
+    section = _section("4. ")
+    update_at = section.index("`PYTHONHASHSEED=0 graphify update . --force`")
+    check_at = section.index("`python scripts/check_graph.py`")
+    commit_at = section.index('`git commit -m "chore(graphify): ')
+    assert update_at < check_at < commit_at
+    assert "shows only files of `graphify-out/`" in section
+    assert "never stops a release" in section
+    # The step that follows a fault is the version step.
+    assert "go on with step 5" in section
+    assert (ROOT / "scripts" / "check_graph.py").is_file()
+    assert "Bash(PYTHONHASHSEED=0 graphify update:*)" in text.split("\n---", 1)[0]
