@@ -168,9 +168,9 @@ On a long HTML text that had to be cut, the attribute texts of copied tags (and,
 when you turn it on, the strings of scripts) are translated as optional pieces
 from v0.3.0 (see [HTML texts](#html-texts)); they are never counted in
 `untranslatedChars`.
-`--no-split` (`LTBRIDGE_SPLIT=0`) restores v0.1.6 exactly; **it is not a
-rollback**: it removes the protection, sending long texts whole and serving
-cut-off answers unchecked.
+`--no-split` (`LTBRIDGE_SPLIT=0`) sends each text whole in one call and checks
+nothing, as v0.1.6 did; **it is not a rollback**: it removes the protection and
+serves cut-off answers unchecked.
 
 **Added formatting tags.** With `format=html` an engine can add formatting tags to
 a good translation of a text without markup. When such an answer fails a check (and
@@ -213,6 +213,16 @@ embedder) gives the old behaviour back. The answer of a piece (`"piece": true`) 
 gets the style of the source. Where this file says that an answer is byte-identical to
 v0.1.6 or to the Rust program, the switch must be on. The differential tests run with it
 on.
+
+Four things of v0.7.0 differ from the Rust program also with the switch on and with
+`--no-split`:
+
+- The request to the engine has the label `Text:` before each text. The Rust program (and
+  LTBridge up to v0.6.3) writes the name of a named source language there, and models copied
+  it into their answers.
+- An echo of the labels of the request goes from the answer.
+- A Markdown code fence around the answer goes when the source text has none.
+- With `format=html` the language detection reads the visible text.
 
 ## HTML texts
 
@@ -507,7 +517,7 @@ compares it with a build in a container.
 | `--llm-timeout` | `120` | HTTP timeout in seconds for LLM API requests (`0` = no timeout) |
 | `--llm-reasoning-effort` | `` | Send OpenAI's `reasoning_effort` verbatim (`none`, `minimal`, `low`, `medium`, `high`). `none` disables thinking on LM Studio and recent vLLM. Empty = field omitted (Rust byte-parity); servers that reject the field (older vLLM, non-reasoning OpenAI models) keep working |
 | `--mark-fallback` | off | When the LLM call fails after the 1 s grace period (the chunked `200` is already sent, so the body echoes the original text), add `"fallback": "llm_timeout"` or `"llm_error"` to that body. Off = byte-identical to the Rust reference. Also on with `LTBRIDGE_MARK_FALLBACK=1`; an embedder sets `Config(mark_fallback=True)`. Every such fallback logs one `WARNING` on `ltbridge.server.streaming` either way (reason, error class, elapsed seconds, character count, language codes; never the text) |
-| `--split` / `--no-split` | on | Check every answer, cut long texts into parallel pieces sized from the engine's limit, repair failed parts, mark what could not be translated (`fallback`, `untranslatedChars`). Off = v0.1.6 behaviour: one call, no checks, no extra keys; off is not a rollback, it removes the protection. Also `LTBRIDGE_SPLIT`, read fail-safe: off only for `0`, `false`, `off` or `no` (any case, surrounding spaces ignored); unset, empty or any other value is on, and an unrecognised value logs one `WARNING` naming the variable. |
+| `--split` / `--no-split` | on | Check every answer, cut long texts into parallel pieces sized from the engine's limit, repair failed parts, mark what could not be translated (`fallback`, `untranslatedChars`). Off = one call, no checks, no extra keys, as v0.1.6; off is not a rollback, it removes the protection. Also `LTBRIDGE_SPLIT`, read fail-safe: off only for `0`, `false`, `off` or `no` (any case, surrounding spaces ignored); unset, empty or any other value is on, and an unrecognised value logs one `WARNING` naming the variable. |
 | `--split-max-tokens` | `0` | Upper bound for the per-request token budget (prompt plus answer); 0 = the engine's `max_model_len` alone. Also `LTBRIDGE_SPLIT_MAX_TOKENS`. |
 | `--split-expansion` | `3.5` | Answer tokens reserved per prompt token when sizing pieces and output limits. Also `LTBRIDGE_SPLIT_EXPANSION`. |
 | `--split-parallel` | `4` | Engine calls of one request at a time; 1 = one after another. Also `LTBRIDGE_SPLIT_PARALLEL`. |

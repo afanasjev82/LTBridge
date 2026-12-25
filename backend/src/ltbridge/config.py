@@ -107,7 +107,7 @@ class Config:
     # so a positional Config(...) built by an embedder keeps its meaning.
     mark_fallback: bool = False
     # Loss-proof translation (v0.2.0). Appended last so a positional Config(...) keeps
-    # its meaning. `split_enabled=False` restores v0.1.6 behaviour exactly.
+    # its meaning. `split_enabled=False` = one call and no checks, as v0.1.6.
     split_enabled: bool = True
     split_max_tokens: int = 0  # 0 = the engine's max_model_len alone
     split_expansion: float = 3.5

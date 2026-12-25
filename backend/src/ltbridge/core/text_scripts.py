@@ -78,7 +78,8 @@ def text_size(text: str) -> int:
 def is_no_space(ch: str) -> bool:
     """Say if one character belongs to a script that puts no space between two words.
 
-    The scripts are Han, Hiragana, Katakana, Bopomofo, Yi, Thai, Lao, Khmer, Myanmar and Tibetan.
+    The scripts are Han, Hiragana, Katakana, Bopomofo, Yi, Thai, Lao, Khmer, Myanmar and Tibetan:
+    those of the languages that LTBridge offers and their near relatives, not all such scripts.
     The marks that they share belong to them too, for example the ideographic full stop and the
     corner brackets. A mark that Unicode gives to no script, for example the fullwidth question
     mark, does not.

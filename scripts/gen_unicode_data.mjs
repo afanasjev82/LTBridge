@@ -18,7 +18,8 @@ const OUT_PATH = fileURLToPath(
   new URL("../backend/src/ltbridge/core/_unicode_data.py", import.meta.url),
 );
 
-// The scripts that put no space between two words.
+// Scripts that put no space between two words: those of the languages that LTBridge offers, and
+// their near relatives. The list is not complete. frontend/web/src/core/join.ts has it too.
 const NO_SPACE_SCRIPTS = [
   "Han",
   "Hiragana",

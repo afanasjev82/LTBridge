@@ -6,7 +6,7 @@ allowed-tools: Read, Edit, Bash(git:*), Bash(python:*), Bash(PYTHONHASHSEED=0 gr
 
 You make a release of LTBridge from `master`. Run the steps in order, from the repository root, in Git Bash
 on Windows. Stop at the first fault and report it. Do not repair a fault inside this command.
-Never use `--force`, `git stash`, `git add -A` or `--no-verify`. No attribution lines in the commit or the tag.
+Never use `git push --force`, `git stash`, `git add -A` or `--no-verify`. No attribution lines in the commit or the tag.
 Never approve the GitHub job yourself. The owner does that in the browser.
 
 ## 1. Guard

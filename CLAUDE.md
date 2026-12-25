@@ -8,7 +8,9 @@ The page is in `frontend/`.
 
 - No code for one language, model or client. No word list of a language. A property of a script or of
   Unicode is fine when it covers all scripts that have it.
-- LTBridge returns what the model answered. It removes only an echo of its own request.
+- LTBridge returns what the model answered. It does not correct a model. It removes only an echo of
+  its own request, a code fence around the answer and formatting tags that the model added. A new rule
+  of this kind needs the owner's yes.
 - When the code is not sure, it keeps the text. Lost text is the worst fault.
 - The system prompt, the JSON shapes and the statistics headers do not change without the owner's yes.
 - The repository is public. No host names, client names, people or real product texts. Use made-up texts.
