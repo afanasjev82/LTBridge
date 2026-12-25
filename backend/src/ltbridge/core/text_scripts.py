@@ -2,7 +2,9 @@
 
 A script is not a language. Each rule here covers all scripts that have the property, and no rule
 names a language. Python does not know the script of a character, so the tables come from the
-generated module :mod:`._unicode_data`.
+generated module :mod:`._unicode_data`. They follow the Unicode property Script_Extensions, so a
+character that some of these scripts share (the long vowel mark of Hiragana and Katakana, the
+ideographic full stop) belongs to them. A character that Latin texts use too is in none of these script tables.
 """
 
 from __future__ import annotations
@@ -66,7 +68,8 @@ def is_no_space(ch: str) -> bool:
     """Say if one character belongs to a script that puts no space between two words.
 
     The scripts are Han, Hiragana, Katakana, Bopomofo, Yi, Thai, Lao, Khmer, Myanmar and Tibetan.
-    A character that more than one script uses, for example the ideographic full stop, belongs to
-    no script.
+    The marks that they share belong to them too, for example the ideographic full stop and the
+    corner brackets. A mark that Unicode gives to no script, for example the fullwidth question
+    mark, does not.
     """
     return _in_ranges(ch, _data.NO_SPACE_SCRIPTS)

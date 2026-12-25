@@ -63,7 +63,7 @@ def test_a_closing_fence_alone_leaves_the_start_of_the_answer() -> None:
 
 @pytest.mark.parametrize("br", LINE_BREAKS)
 @pytest.mark.parametrize(
-    "word", ["", "html", "php", "lithuanian", "c++", "C#", "x-y_z.1", "a" * 20]
+    "word", ["", "html", "php", "lithuanian", "c++", "C#", "x-y_z.1", "b2", "a" * 20]
 )
 def test_an_opening_line_and_a_closing_line_go(br: str, word: str) -> None:
     assert drop_fence(HTML_SOURCE, f"{B}{word}{br}{HTML_TEXT}{br}{B}") == HTML_TEXT
@@ -143,6 +143,13 @@ def test_inline_code_in_the_text_stays() -> None:
         f"{HTML_TEXT[:-4]}\n{B}</p>",
         f"{B}\n{B}\n{TEXT}",
         f"{B}{'a' * 21}\n{TEXT}\n{B}",
+        # An info word starts with a letter: a number on that line can be a part of the text.
+        f"{B}2026\n{TEXT}\n{B}",
+        f"{B}5\n{TEXT}",
+        f"{B} 3.5 \r\n{TEXT}\r\n{B}",
+        f"{B}1a\n{TEXT}\n{B}",
+        f"{B}-html\n{TEXT}\n{B}",
+        f"{B}.\n{TEXT}\n{B}",
         f"{B}\x0b{TEXT}\n{B}",
         f"{B}\u2028{TEXT}\n{B}",
         f"  {TEXT}\n{B}\n.\n ",
@@ -230,7 +237,7 @@ def test_known_limit_one_ascii_word_on_the_opening_line_is_an_info_word() -> Non
 
 # --- properties -------------------------------------------------------------------------------
 
-_HEAD = re.compile(r"\s*`{3,}[ \t]*[A-Za-z0-9+#._-]{0,20}[ \t]*(?:\r\n|\r|\n)\s*")
+_HEAD = re.compile(r"\s*`{3,}[ \t]*(?:[A-Za-z][A-Za-z0-9+#._-]{0,19})?[ \t]*(?:\r\n|\r|\n)\s*")
 _TAIL = re.compile(r"\s*`{3,}\s*")
 _PIECES = [
     *(B, B, B, "`" * 4, "`", "``", " ", "\t", "\n", "\n", "\r\n", "\r", "\u00a0", "\u2028"),

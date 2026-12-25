@@ -46,6 +46,10 @@ def _codes(ranges: tuple[tuple[int, int], ...]) -> set[int]:
         ("みず", 4),
         ("ミズ", 4),
         ("ﾐｽ", 4),  # halfwidth Katakana
+        ("カーテン", 8),  # Hiragana and Katakana share the mark of a long vowel
+        ("ﾄﾞｱ", 6),  # and the marks of a voiced sound
+        ("か\u3099", 4),
+        ("〆", 3),
         ("ㄅㄆ", 2),  # Bopomofo has no word spaces, but it is not dense
         ("물병", 4),
         ("\uac00\ud7a3", 4),  # the first and the last Hangul syllable
@@ -63,6 +67,8 @@ def test_combining_marks_count() -> None:
     # Two consonants, a vowel sign and a virama: Hindi writes most vowels as marks.
     assert text_amount("\u0915\u093f\u0924\u094d") == 4
     assert text_amount("e\u0301") == 2
+    # Katakana and Latin texts share these two marks. They count as marks of Latin.
+    assert text_amount("a\u0323o\u0305") == 4
 
 
 @pytest.mark.parametrize(
@@ -158,12 +164,25 @@ def test_is_no_space_for_each_script_without_word_spaces(ch: str) -> None:
     assert is_no_space(ch) is True
 
 
+@pytest.mark.parametrize("ch", "ーｰ゛。、「」『』【】《》〈〉・｡､〆〜", ids=_code_id)
+def test_is_no_space_for_characters_that_these_scripts_share(ch: str) -> None:
+    assert is_no_space(ch) is True
+
+
 @pytest.mark.parametrize(
     "ch",
-    ["a", "é", "я", "ω", "ա", "ا", "א", "क", "물", "\u1106", "7", " ", ".", "。", "“", "\ud800"],
+    ["a", "é", "я", "ω", "ա", "ا", "א", "क", "물", "\u1106", "7", " ", ".", "।", "“", "\ud800"],
     ids=_code_id,
 )
 def test_is_no_space_is_false_for_other_scripts_digits_and_punctuation(ch: str) -> None:
+    assert is_no_space(ch) is False
+
+
+@pytest.mark.parametrize(
+    "ch", ["\u0303", "\u0305", "\u0323", "\u0331", "\u00b7", "\u02bc", "\u02c7"], ids=_code_id
+)
+def test_is_no_space_is_false_for_characters_that_latin_texts_use_too(ch: str) -> None:
+    # Unicode names Thai, Katakana, Han or Bopomofo as a script of each of them, and Latin too.
     assert is_no_space(ch) is False
 
 
@@ -184,6 +203,11 @@ def test_generated_ranges_are_sorted_and_do_not_overlap(name: str) -> None:
     assert all(0 <= first <= last <= 0x10FFFF for first, last in ranges)
     # There is a gap between two ranges: two ranges that touch are one range.
     assert all(left[1] + 1 < right[0] for left, right in itertools.pairwise(ranges))
+
+
+@pytest.mark.parametrize("name", _TABLES)
+def test_no_generated_range_holds_an_ascii_character(name: str) -> None:
+    assert min(first for first, _ in _TABLES[name]) > 0x7F
 
 
 def test_generated_ranges_agree_with_each_other_and_with_python() -> None:

@@ -62,14 +62,25 @@ const formatRanges = (codes) =>
 
 const formatCodes = (codes) => codes.map((code) => `    ${hex(code)},\n`).join("");
 
-const noSpace = NO_SPACE_SCRIPTS.map((name) => `\\p{Script=${name}}`).join("");
+/**
+ * A class of the characters of some scripts. Script_Extensions gives a shared character, for
+ * example the ideographic full stop, to each script that uses it.
+ */
+const ofScripts = (...names) =>
+  `[${names.map((name) => `\\p{Script_Extensions=${name}}`).join("")}]`;
+// Latin shares some marks with these scripts, for example the dot below. They stay out.
+const notLatin = `(?!${ofScripts("Latin")})`;
 const counted = "[\\p{L}\\p{N}\\p{M}]";
 
 const terminals = codePoints(/^\p{Sentence_Terminal}$/u);
-const noSpaceCodes = codePoints(new RegExp(`^[${noSpace}]$`, "u"));
-const han = codePoints(new RegExp(`^(?=\\p{Script=Han})${counted}$`, "u"));
+const noSpaceCodes = codePoints(new RegExp(`^${notLatin}${ofScripts(...NO_SPACE_SCRIPTS)}$`, "u"));
+const han = codePoints(new RegExp(`^${notLatin}(?=${ofScripts("Han")})${counted}$`, "u"));
+// No character is in the two counted tables: one that Han shares with kana counts as Han.
 const kana = codePoints(
-  new RegExp(`^(?=[\\p{Script=Hiragana}\\p{Script=Katakana}])${counted}$`, "u"),
+  new RegExp(
+    `^${notLatin}(?!${ofScripts("Han")})(?=${ofScripts("Hiragana", "Katakana")})${counted}$`,
+    "u",
+  ),
 );
 
 const text = `"""Character tables generated from the Unicode data of Node.js. DO NOT EDIT.
@@ -90,7 +101,9 @@ UNICODE_VERSION = "${process.versions.unicode}"
 SENTENCE_TERMINALS: tuple[int, ...] = (
 ${formatCodes(terminals)})
 
-# --- The scripts that put no space between two words (property Script) ---
+# The next tables use the property Script_Extensions. A character that Latin uses too is in none.
+
+# --- The scripts that put no space between two words ---
 # ${NO_SPACE_SCRIPTS.join(", ")}
 NO_SPACE_SCRIPTS: tuple[tuple[int, int], ...] = (
 ${formatRanges(noSpaceCodes)})
@@ -99,7 +112,7 @@ ${formatRanges(noSpaceCodes)})
 HAN_COUNTED: tuple[tuple[int, int], ...] = (
 ${formatRanges(han)})
 
-# --- Letters, numbers and marks (categories L, N, M) of Hiragana and Katakana ---
+# --- Letters, numbers and marks (categories L, N, M) of Hiragana and Katakana, without Han ---
 KANA_COUNTED: tuple[tuple[int, int], ...] = (
 ${formatRanges(kana)})
 `;
