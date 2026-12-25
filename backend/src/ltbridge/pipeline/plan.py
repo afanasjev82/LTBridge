@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from ..config import Config
 from ..core import sizing
+from ..core.html_tree import strip_markup
 from ..core.languages import DetectionResult, detect_language
 from ..core.prompt import PromptBuilder
 from ..core.segments import Segment, copy
@@ -33,7 +34,7 @@ FIXED_PIECE_CHARS = 2_000
 #: The smallest piece size. A budget just above the allowance would give pieces of a few
 #: characters, and a piece above the request limit is cut again: both stop here.
 MIN_PIECE_CHARS = 200
-#: The language detection reads at most this many characters.
+#: The language detection of a plan and of an html text reads at most this many characters.
 DETECT_CHARS = 100_000
 
 #: The engine counted the text, or the text needs no count.
@@ -139,6 +140,24 @@ async def size_plan(
     return cut_size(MODE_TOKENS, estimate)
 
 
+def detect_html(q: str) -> DetectionResult:
+    """The language of the visible text of the html text ``q``.
+
+    The markup goes first, because tag names, attributes, style sheets and scripts are not text
+    of a language. Then the first :data:`DETECT_CHARS` characters are read. When no letter is
+    left, ``q`` itself is read. The work grows with ``q``: about 0.1 s for a million characters,
+    and up to 0.5 s with very dense markup. So a caller on the event loop runs this function in
+    a thread. It does not raise.
+    """
+    try:
+        text = strip_markup(q)
+    except ValueError:  # Python decodes no character reference with thousands of digits
+        text = q
+    if not any(map(str.isalpha, text)):
+        text = q
+    return detect_language(text[:DETECT_CHARS])
+
+
 def build_plan(q: str, fmt: str, piece_chars: int | None, *, config: Config, detect: bool) -> Plan:
     """Cut ``q`` into pieces of about ``piece_chars`` characters (None: one sent piece).
 
@@ -160,6 +179,9 @@ def build_plan(q: str, fmt: str, piece_chars: int | None, *, config: Config, det
         target = max(MIN_PIECE_CHARS, target // 2)
         segments = [p for s in segments for p in (cut(s.text, target) if too_long(s) else [s])]
 
+    detected = None
+    if detect:
+        detected = detect_html(q) if fmt == "html" else detect_language(q[:DETECT_CHARS])
     attribute_texts = script_texts = 0
     if config.html_texts and fmt == "html" and not structure:
         attribute_texts, script_texts = _kept_texts(segments, scripts=config.html_script_texts)
@@ -170,7 +192,7 @@ def build_plan(q: str, fmt: str, piece_chars: int | None, *, config: Config, det
         pieces=_pieces(segments, too_long),
         kept_attribute_texts=attribute_texts,
         kept_script_texts=script_texts,
-        detected=detect_language(q[:DETECT_CHARS]) if detect else None,
+        detected=detected,
     )
 
 

@@ -18,6 +18,7 @@ import json
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -41,7 +42,7 @@ from ..core.token_budget import output_cap
 from ..llm_client import Completion, LLMClient
 from ..pipeline.engine import EngineInfo
 from ..pipeline.observer import TranslateObserver, TranslateStats
-from ..pipeline.plan import Piece, Plan, Sizing, build_plan, size_plan
+from ..pipeline.plan import Piece, Plan, Sizing, build_plan, detect_html, size_plan
 from ..pipeline.pricing import Pricing
 from ..pipeline.runner import make_job, run_translation
 from .banner import _pkg_version
@@ -494,6 +495,9 @@ def create_router(
     # v0.6.0: the price table is read one time, here (docs/cost-headers.md, "Configuration").
     pricing = Pricing(prices.read_price_setting(config.prices), engine)
     plans = PlanQueue()
+    # One thread for the detection of all html texts: the event loop then shares the interpreter
+    # with one thread and not with many.
+    detect_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ltbridge-detect")
     version = _pkg_version("ltbridge", "0.0.0")
 
     @get("/health", name="health")
@@ -630,9 +634,18 @@ def create_router(
         #
         # Detection is hoisted out of the builder so it runs at most once per
         # request even though the builder may be called twice (success body +
-        # fallback body); it is a pure function of `q`, so this is a
-        # byte-identical rearrangement of Rust's per-call `detect_lang`.
-        detected = detect_language(q) if source == "auto" else None
+        # fallback body); it is a pure function of `q`, so for `format=text`
+        # this is a byte-identical rearrangement of Rust's per-call `detect_lang`.
+        # Rust reads the markup of an html text too. From v0.7.0 only the visible
+        # text counts. To take the markup off can cost more than the detection, so
+        # it does not run on the event loop.
+        detected: DetectionResult | None = None
+        if source == "auto":
+            if fmt == "html":
+                loop = asyncio.get_running_loop()
+                detected = await loop.run_in_executor(detect_pool, detect_html, q)
+            else:
+                detected = detect_language(q)
 
         def _result_body(
             translated_text: str,

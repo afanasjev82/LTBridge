@@ -85,6 +85,9 @@ curl -X POST http://localhost:5050/translate \
 # {"detectedLanguage": {"confidence": 83, "language": "it"}, "translatedText": "Bye!"}
 ```
 
+With `"format": "html"` the detection reads the visible text and not the markup (from
+v0.7.0). `/detect` has no format and reads the text as it comes.
+
 ## Embedding LTBridge in another Litestar app
 
 `ltbridge.server` re-exports its public embedding surface for a host app
