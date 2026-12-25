@@ -1,7 +1,7 @@
 ---
 description: Test, version, tag and push an LTBridge release. GitHub then builds it and waits for the owner's approval
 argument-hint: "[major|minor|patch, optional]"
-allowed-tools: Read, Edit, Bash(git:*), Bash(python:*), Bash(PYTHONHASHSEED=0 graphify update:*), Bash(wsl:*), Bash(pnpm:*), Bash(gh:*)
+allowed-tools: Read, Edit, Bash(git:*), Bash(python:*), Bash(PYTHONHASHSEED=0 graphify update:*), Bash(wsl:*), Bash(npx:*), Bash(gh:*)
 ---
 
 You make a release of LTBridge from `master`. Run the steps in order, from the repository root, in Git Bash
@@ -23,9 +23,9 @@ Never approve the GitHub job yourself. The owner does that in the browser.
   run it in the background and wait for the end. A skipped test is a fault, because the comparison with the
   Rust program skips when that program is missing.
 - `MSYS_NO_PATHCONV=1 wsl -d Ubuntu-20.04 -- bash -lc 'uv run ruff check . && uv run mypy backend'`
-- `pnpm --dir frontend/web install --frozen-lockfile --ignore-scripts`, then `pnpm --dir frontend/web lint`,
-  then `pnpm --dir frontend/web test`.
-- `pnpm --dir frontend/web exec playwright install chromium`, then `pnpm --dir frontend/web e2e`.
+- `npx --yes pnpm@12.28.0 --dir frontend/web install --frozen-lockfile --ignore-scripts`, then `npx --yes pnpm@12.28.0 --dir frontend/web lint`,
+  then `npx --yes pnpm@12.28.0 --dir frontend/web test`.
+- `npx --yes pnpm@12.28.0 --dir frontend/web exec playwright install chromium`, then `npx --yes pnpm@12.28.0 --dir frontend/web e2e`.
   `pnpm e2e` does not run `e2e/real`, because it needs a real server (`pnpm e2e:real`, never in CI).
   The skips that it shows are normal: some tests are for the phone size or the desktop size only.
   A skip in `long.spec.ts` ("The second click came ... ms late.") means that the machine was too busy,
@@ -33,7 +33,7 @@ Never approve the GitHub job yourself. The owner does that in the browser.
 
 ## 3. The page
 
-`pnpm --dir frontend/web run build:release --check` says that the committed files are equal. Docker Desktop must run.
+`npx --yes pnpm@12.28.0 --dir frontend/web run build:release --check` says that the committed files are equal. Docker Desktop must run.
 
 ## 4. The version
 

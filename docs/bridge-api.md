@@ -241,7 +241,12 @@ request. A later one gives a marked 200.
    all use one language. Keep `auto` when the confidence is 0 or when the detected code
    equals `target` (with the same code for both, the server returns the text unchanged).
 3. Copy each piece with `t: false` as it is.
-4. Use each answer as it is. Keep the order of the plan, and join.
+4. Use each answer as it is. Keep the order of the plan, and join. When two sent pieces
+   stand directly beside each other, a space can be missing between their answers: Chinese,
+   Japanese or Thai sentences have no space between them, but their translation needs one
+   (from v0.7.0 the server does this for the parts that it cuts itself). The rule is
+   `space_between` in `backend/src/ltbridge/core/join.py`, and
+   `tests/fixtures/join_space_examples.json` has examples for a test of your own code.
 5. An answer with `fallback` is not complete. `translatedText` can hold source text, or a
    mix of translated and source text; `untranslatedChars` gives the number of source
    characters that count as not translated. Mark the piece as not translated, and for a

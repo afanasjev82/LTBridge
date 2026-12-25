@@ -20,7 +20,7 @@ The page is in `frontend/`.
 - The full suite: `python scripts/run_suite.py`. It runs in WSL and can take more than 10 minutes.
   A skipped test is a fault.
 - Lint and types, in WSL: `uv run ruff check . && uv run mypy backend`.
-- The page: `pnpm --dir frontend/web test`.
+- The page: `npx --yes pnpm@12.28.0 --dir frontend/web test`.
 
 ## Ask the graph first
 
