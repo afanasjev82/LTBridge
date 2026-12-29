@@ -2,6 +2,20 @@
 
 Each release has one section. For versions before 0.4.1, read the messages of the git tags.
 
+## 0.8.0 - 2026-12-29
+
+### Added
+
+- **page:** the two texts have one frame with a common line between them. The frame is faded until you select a side. The selected side has the accent colour, and that frame is also the focus sign of the text box.
+- **page:** "Copy translation" and "Download" are under the translation, in a row that looks like the row under the source text. They were in the footer. In the writing view a message now stands above these rows.
+- **page:** the swap button also makes a finished translation the source text. It does not start a translation. When the old translation is not in the recent translations, the message has "Undo". The button is then named "Swap languages and texts".
+- **page:** the Tokens figure shows the total, and the cached input tokens when the engine reports more than 0. On a phone the figure has two columns, and a number stays on the line of its word.
+
+### Changed
+
+- **page:** with "Detect language" the page also takes the detected language from the answer of a text that goes whole. Before, it came only from the plan, so the swap button stayed off after a short text. The language stays while the text stays.
+- **page:** a detection with confidence 0 (the server found no language) is not a detected language for the language button and the swap.
+
 ## 0.7.0 - 2026-12-25
 
 ### Changed
