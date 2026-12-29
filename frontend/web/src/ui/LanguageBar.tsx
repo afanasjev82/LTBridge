@@ -1,6 +1,8 @@
 import { type KeyboardEvent, useEffect, useId, useState } from "react";
+import { swappedLangs, swapsTexts } from "../app/controller";
+import { useStore } from "../app/store";
 import type { Language } from "../core/types";
-import { useApp, usePage } from "./page";
+import { swapSides, useApp, usePage } from "./page";
 import { cn } from "./parts/cn";
 import { Icon } from "./parts/icons";
 import { Popover } from "./parts/popover";
@@ -128,25 +130,21 @@ function LanguageButton({ side }: { side: "source" | "target" }) {
 }
 
 export function LanguageBar() {
-  const { controller, draft } = usePage();
-  // A detected language that is the target would give the same language on both sides.
-  const canSwap = useApp(
-    ({ source, target, detected }) =>
-      source !== "auto" || (detected !== null && detected.language !== target),
-  );
+  const page = usePage();
+  const canSwap = useApp((state) => swappedLangs(state) !== null);
+  // A text that waits in the text box is a change, so the translation is then not of this text.
+  const typing = useStore(page.draft.store, (state) => state.waiting !== null);
+  const label = useApp(swapsTexts) && !typing ? "Swap languages and texts" : "Swap languages";
   return (
     <div className="cross">
       <LanguageButton side="source" />
       <button
         type="button"
         className="btn sq"
-        aria-label="Swap languages"
-        title="Swap languages"
+        aria-label={label}
+        title={label}
         disabled={!canSwap}
-        onClick={() => {
-          draft.flush();
-          controller.swap();
-        }}
+        onClick={() => swapSides(page)}
       >
         <Icon name="swap" />
       </button>

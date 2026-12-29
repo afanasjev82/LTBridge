@@ -576,6 +576,42 @@ test("no swap while the detected language is the target", async ({ page, fake })
   await expect(buttonOf(page, "Target language: English")).toBeVisible();
 });
 
+// MUTATION: swapSides does not show the text of the controller in the box -> observed red
+test("the swap button makes the finished translation the source text", async ({ page, fake }) => {
+  const server = await fake("normal");
+  await open(page);
+  await expect(buttonOf(page, "Swap languages")).toBeDisabled();
+  await translate(page, "Please close the gate.");
+  await expect(resultOf(page)).toHaveText("PLEASE CLOSE THE GATE.");
+  // The answer to a short text gives the detected language.
+  await expect(buttonOf(page, "Source language: English detected")).toBeVisible();
+
+  const swap = buttonOf(page, "Swap languages and texts");
+  await expect(swap).toHaveAttribute("title", "Swap languages and texts");
+  await swap.click();
+  await expect(boxOf(page)).toHaveValue("PLEASE CLOSE THE GATE.");
+  await expect(resultOf(page)).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Translation", exact: true })).toHaveText(
+    "The translation appears here, piece by piece.",
+  );
+  await expect(buttonOf(page, "Source language: Russian")).toBeVisible();
+  await expect(buttonOf(page, "Target language: English")).toBeVisible();
+  await expect(buttonOf(page, "Swap languages")).toBeFocused();
+  await expect(page.locator(".toast")).toHaveText("The translation is now the source text");
+  await page.waitForTimeout(QUIET_MS);
+  expect(server.log.filter((request) => request.path === "/translate")).toHaveLength(1);
+
+  // The key does the same as the button.
+  await goOf(page).click();
+  await expect(resultOf(page)).toHaveText("PLEASE CLOSE THE GATE.");
+  await boxOf(page).fill("Open it.");
+  await page.keyboard.press("Control+Enter");
+  await expect(resultOf(page)).toHaveText("OPEN IT.");
+  await page.keyboard.press("Control+Shift+S");
+  await expect(boxOf(page)).toHaveValue("OPEN IT.");
+  await expect(buttonOf(page, "Source language: English")).toBeVisible();
+});
+
 test("the model window", async ({ page, fake }) => {
   await fake("normal");
   await openPage(page);

@@ -10,7 +10,17 @@ import { Header } from "./Header";
 import { LanguageBar } from "./LanguageBar";
 import { CardWindow, Panel } from "./Panel";
 import { Pieces } from "./Pieces";
-import { go, openFile, type Page, type Place, panelButton, undo, useApp, usePage } from "./page";
+import {
+  go,
+  openFile,
+  type Page,
+  type Place,
+  panelButton,
+  swapSides,
+  undo,
+  useApp,
+  usePage,
+} from "./page";
 import { Icon } from "./parts/icons";
 import { TopLine } from "./TopLine";
 import { Writing } from "./Writing";
@@ -52,8 +62,7 @@ function onKey(page: Page, event: KeyboardEvent, closeCovering: () => boolean): 
   } else if (ctrl && event.shiftKey && isS(event)) {
     event.preventDefault();
     if (event.repeat) return;
-    page.draft.flush();
-    controller.swap();
+    swapSides(page);
   }
 }
 

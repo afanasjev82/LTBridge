@@ -98,6 +98,17 @@ export function undo({ controller, draft }: Page, id: number): void {
   });
 }
 
+/**
+ * Swaps the languages. When the finished translation becomes the source text, the text box gets it.
+ * The focus stays where it is.
+ */
+export function swapSides({ controller, draft }: Page): void {
+  draft.flush();
+  const before = controller.text();
+  controller.swap();
+  if (controller.text() !== before) draft.show();
+}
+
 export const newTranslation = ({ controller, draft }: Page) =>
   toTextBox(() => draft.replace(controller.newTranslation));
 

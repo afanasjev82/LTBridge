@@ -140,7 +140,7 @@ type Dropped = { text: string; state: Partial<AppState> & { run: RunState } };
  * What "Undo clear" puts back. `result` is the result that the clear dropped, with the text and the
  * rest of its state. `stop` ends the timer of the offer.
  */
-type Cleared = Pick<AppState, "source" | "target" | "format" | "file" | "view"> & {
+type Cleared = Pick<AppState, "source" | "target" | "format" | "file" | "view" | "detected"> & {
   text: string;
   result: Dropped | null;
   stop: AbortController;
@@ -189,6 +189,7 @@ const FILE_DROPPED = "The line ends of the file are not kept after an edit.";
 const NO_PIECES = "This server cannot continue a text in pieces.";
 const IN_RECENT = "The older translation is in Recent.";
 const REMOVED = "The translation was removed.";
+const SWAPPED = "The translation is now the source text";
 /** The end of a failure toast that takes the place of the toast with "Undo". */
 const UNDO_OLDER = "Undo puts back the older translation.";
 
@@ -236,6 +237,29 @@ const isBootKeyless = ({ boot }: AppState) => boot.kind === "down" && boot.cause
 export const isFinishedInPieces = ({ run, view }: Pick<AppState, "run" | "view">): boolean =>
   run?.phase === "done" && (run.pieces.length > 1 || view === "pieces");
 
+/** The languages after a swap. Null = no swap: it needs a known source that is not the target. */
+export function swappedLangs({
+  source,
+  target,
+  detected,
+}: Pick<AppState, "source" | "target" | "detected">): { source: string; target: string } | null {
+  if (source !== "auto") return { source: target, target: source };
+  // A detected language that is the target gives the same language on both sides.
+  if (detected === null || detected.language === target) return null;
+  return { source: target, target: detected.language };
+}
+
+/**
+ * True when a swap also makes the translation the source text. Each change of the text ends the
+ * run, so a finished run is always that of the text of now. The text of a file stays: the file
+ * would close. A run with no answer has only the source text as its result.
+ */
+export const swapsTexts = (state: AppState): boolean =>
+  swappedLangs(state) !== null &&
+  state.file === null &&
+  state.run?.phase === "done" &&
+  state.run.pieces.some(({ out }) => out);
+
 export const NOT_ACCEPTED = "The server did not accept this key";
 
 /** What the page says about the key: it is missing, or the server refused the one that it got. */
@@ -256,9 +280,13 @@ function copiedCharsOf(text: string, pieces: PlanPiece[] | null): number {
   return copied.reduce((sum, { o, n }) => sum + countChars(text.slice(o, o + n)), 0);
 }
 
+/** The server gives English with confidence 0 when it finds no language. That is no language. */
+const foundOf = (found: Detected | undefined): Detected | null =>
+  found && found.confidence > 0 ? found : null;
+
 const shownOf = (plan: Plan) => ({
   kept: { attributes: plan.keptAttributeTexts, scripts: plan.keptScriptTexts },
-  detected: plan.detectedLanguage ?? null,
+  detected: foundOf(plan.detectedLanguage),
 });
 
 const bomOf = (file: FileInfo | null): boolean =>
@@ -356,6 +384,10 @@ export function createController(deps: Deps): {
   cancelAsk(): void;
   setSource(code: string): void;
   setTarget(code: string): void;
+  /**
+   * Changes the two languages. A finished translation also becomes the source text, as a paste, see
+   * `swapsTexts`. No run starts. Without a known source language nothing changes.
+   */
   swap(): void;
   setFormat(f: Format): void;
   /**
@@ -751,9 +783,10 @@ export function createController(deps: Deps): {
 
   /**
    * Tells the user that a change dropped a result. The store has it: a short toast. Else the toast
-   * stays and has the button "Undo". A new drop ends the Undo of the one before.
+   * stays and has the button "Undo". A new drop ends the Undo of the one before. `words` take the
+   * place of the usual text of the toast.
    */
-  function tellDrop(dropped: Dropped): void {
+  function tellDrop(dropped: Dropped, words?: string): void {
     lastDrop = dropped;
     if (undoable !== null) {
       undoable = null;
@@ -772,21 +805,23 @@ export function createController(deps: Deps): {
       lastDrop = null;
       const saved =
         id !== null && !unkept.has(id) && rows.some((row) => row.id === id && !row.slim);
-      if (saved) return store.set(toastOf(IN_RECENT, "short"));
+      if (saved) return store.set(toastOf(words ?? IN_RECENT, "short"));
       undoable = dropped;
-      store.set(toastOf(REMOVED, "lasting", true));
+      store.set(toastOf(words ?? REMOVED, "lasting", true));
     });
   }
 
   /**
    * The old result is not valid any more, and a new plan starts. `tell` = false for an open, which
-   * has kept the old text first. Gives the result that the change dropped, when it told the user.
+   * has kept the old text first. `words`: see `tellDrop`. Gives the result that the change dropped,
+   * when it told the user.
    */
   function change(
     patch: Partial<AppState>,
     when: "now" | "later" = "now",
     newText = text,
     tell = true,
+    words?: string,
   ): Dropped | null {
     leave();
     endUndoClear();
@@ -794,7 +829,9 @@ export function createController(deps: Deps): {
     const old = store.get();
     // Without the key the page cannot start, so the question stays.
     const { keyNeeded, keyRefused } = isBootKeyless(old) ? old : NO_RESULT;
-    const next = { ...old, ...NO_RESULT, keyNeeded, keyRefused, ...patch };
+    // The language belongs to the text, so it stays when only a language or the format changes.
+    const detected = newText === text ? old.detected : null;
+    const next = { ...old, ...NO_RESULT, detected, keyNeeded, keyRefused, ...patch };
     if (newText !== text) {
       text = newText;
       next.ask = forgetAsked();
@@ -803,7 +840,7 @@ export function createController(deps: Deps): {
     }
     next.notice = next.caps && sizeRefusal(next.bytes, next.caps);
     store.set(next);
-    if (dropped) tellDrop(dropped);
+    if (dropped) tellDrop(dropped, words);
     askPlan(when);
     return dropped;
   }
@@ -857,6 +894,9 @@ export function createController(deps: Deps): {
     arriving = null;
     // An opened run comes with its own value.
     if (!opened) next.saved = false;
+    // A text that goes whole has the language of the answer. A short text has no plan.
+    const found = run.input.pieces === null ? foundOf(run.pieces[0]?.detected) : null;
+    if (found) next.detected = found;
     if (run.phase === "need-key") Object.assign(next, askKey());
     if (run.phase === "running" || opened) {
       store.set(next);
@@ -880,11 +920,13 @@ export function createController(deps: Deps): {
   }
 
   function start(caps: ServerCaps, plan: Plan | null): void {
-    const { bytes, source, target, format, parallel, view, selected, run, entryId } = store.get();
+    const state = store.get();
+    const { bytes, source, target, format, parallel, view, selected, run, entryId } = state;
     const way = chooseWay(bytes, caps, plan);
     const pieces = way === "pieces" && plan ? plan.pieces : null;
     const patch: Partial<AppState> = {
       ...NO_RESULT,
+      detected: state.detected, // The text is the same.
       ...(plan && shownOf(plan)),
       // The entry of a text that was kept before its first run becomes the entry of this run.
       entryId: run === null ? entryId : null,
@@ -1140,11 +1182,15 @@ export function createController(deps: Deps): {
     setTarget: (code) => setLangs(store.get().source, code),
 
     swap() {
-      const { source, target, detected } = store.get();
-      const from = source === "auto" ? detected?.language : source;
-      // A detected language that is the target gives the same language on both sides.
-      if (from === undefined || (source === "auto" && from === target)) return;
-      setLangs(target, from);
+      const state = store.get();
+      const langs = swappedLangs(state);
+      if (langs === null) return;
+      if (!swapsTexts(state)) return setLangs(langs.source, langs.target);
+      const next = wellFormed(result());
+      memory.write(LANGS, JSON.stringify(langs));
+      // As after a paste: a plan with more than one piece opens its view.
+      opensPieces = true;
+      change({ ...langs, view: "writing" }, "now", next, true, SWAPPED);
     },
 
     setFormat(format) {
@@ -1349,9 +1395,9 @@ export function createController(deps: Deps): {
     },
 
     clearText() {
-      const { run, source, target, format, file, view } = store.get();
+      const { run, source, target, format, file, view, detected } = store.get();
       if (run?.phase === "running" || text === "") return;
-      const kept = { text, source, target, format, file, view };
+      const kept = { text, source, target, format, file, view, detected };
       lastFile = null; // A file that is read now is older than this click.
       const result = change({ file: null, view: "writing", ask: forgetAsked() }, "now", "");
       const mine = { ...kept, result, stop: new AbortController() };
@@ -1368,13 +1414,13 @@ export function createController(deps: Deps): {
       endUndoClear();
       // The page looks as before the clear: with the result, else with the pieces of the plan.
       if (back.result) return putBack(back.result);
-      const { source, target, format, file, view } = back;
+      const { source, target, format, file, view, detected } = back;
       memory.write(LANGS, JSON.stringify({ source, target }));
       lastFile = null;
       // As after a paste: the plan opens the pieces again.
       opensPieces = view === "pieces";
       change(
-        { source, target, format, file, view: "writing", ask: forgetAsked() },
+        { source, target, format, file, detected, view: "writing", ask: forgetAsked() },
         "now",
         back.text,
       );

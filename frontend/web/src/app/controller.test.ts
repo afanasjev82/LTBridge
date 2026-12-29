@@ -13,6 +13,7 @@ import {
   createController,
   type Deps,
   messageOf,
+  swapsTexts,
   UNDO_CLEAR_MS,
 } from "./controller";
 import { LONG_SAMPLE, SHORT_SAMPLE, sampleTarget } from "./samples";
@@ -2119,6 +2120,193 @@ describe("the rest of the page", () => {
     expect(get()).toMatchObject({ source: "ru", target: "en" });
   });
 
+  // MUTATION: onRun does not read the language of the answer -> observed red
+  it.each<[string, Scenario]>([
+    ["a short text", "normal"],
+    ["a server without the plan", "noPlan"],
+  ])("the answer to %s gives the detected language", async (_, scenario) => {
+    const { app, get, finish } = await ready(scenario);
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    expect(get().detected?.language).toBe("en");
+    app.swap();
+    expect(get()).toMatchObject({ source: "ru", target: "en" });
+  });
+
+  // MUTATION: onRun or shownOf does not look at the confidence -> observed red
+  it.each([
+    ["short answer", "12345", false],
+    ["plan", LONG, true],
+  ])("a %s with confidence 0 gives no detected language", async (_, text, planned) => {
+    const { app, get, pass, finish } = await ready("normal", undefined, {
+      wrap: (inner) => async (input, init) => {
+        const response = await inner(input, init);
+        if (input !== "/translate" && input !== "/translate_plan") return response;
+        const detectedLanguage = { language: "en", confidence: 0 };
+        return new Response(JSON.stringify({ ...(await response.json()), detectedLanguage }));
+      },
+    });
+    app.setText(text, "pasted");
+    await pass();
+    expect(get().plan.kind === "ready").toBe(planned);
+    expect(get().detected).toBe(null);
+    await app.translate();
+    await finish();
+    expect(get()).toMatchObject({ run: { phase: "done" }, detected: null });
+    const before = get();
+    app.swap();
+    expect(get()).toBe(before);
+    expect(app.text()).toBe(text);
+  });
+
+  it("an opened entry of a short text has the detected language of its answer", async () => {
+    const { app, get, finish } = await ready();
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    app.newTranslation();
+    expect(get().detected).toBe(null);
+    await app.openEntry("id-1");
+    expect(get()).toMatchObject({ source: "auto", detected: { language: "en" } });
+    app.swap();
+    expect(app.text()).toBe(SHORT.toUpperCase());
+    expect(get()).toMatchObject({ source: "ru", target: "en" });
+  });
+
+  // MUTATION: change drops the detected language of a text that stays -> observed red
+  // MUTATION: undoClear does not put back the detected language -> observed red
+  // MUTATION: start drops the detected language -> observed red
+  it("the detected language stays while the text stays", async () => {
+    const { app, get, finish } = await ready();
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    app.setTarget("et");
+    expect(get()).toMatchObject({ run: null, detected: { language: "en" } });
+    app.setFormat("html");
+    expect(get().detected?.language).toBe("en");
+    app.clearText();
+    expect(get().detected).toBe(null);
+    app.undoClear();
+    expect(get().detected?.language).toBe("en");
+    await app.translate();
+    expect(get()).toMatchObject({ run: { phase: "running" }, detected: { language: "en" } });
+    await finish();
+    app.setText(`${SHORT}!`, "typed");
+    expect(get().detected).toBe(null);
+  });
+
+  // MUTATION: swap changes only the languages -> observed red
+  it.each([
+    ["en", "text"],
+    ["auto", "html"],
+  ] as const)("swap makes the answer the source text (%s, %s)", async (source, format) => {
+    const { app, fake, backend, get, pass, finish } = await ready();
+    app.setSource(source);
+    app.setFormat(format);
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    const kept = structuredClone([...backend.rows.values()]);
+    app.swap();
+    const answer = SHORT.toUpperCase();
+    expect(app.text()).toBe(answer);
+    expect(get()).toMatchObject({ source: "ru", target: "en", format, run: null });
+    expect(get()).toMatchObject({ chars: answer.length, bytes: answer.length, detected: null });
+    await pass(10_000);
+    expect(sentTo(fake)).toHaveLength(1);
+    expect(get()).toMatchObject({ toast: "The translation is now the source text", run: null });
+    expect([...backend.rows.values()]).toEqual(kept);
+  });
+
+  it("swap of a long answer gets a new plan, as a paste", async () => {
+    const { app, fake, get, pass, finish } = await ready();
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await finish();
+    app.swap();
+    expect(app.text()).toBe(LONG.toUpperCase());
+    await pass();
+    expect(plansOf(fake).at(-1)).toMatchObject({ q: LONG.toUpperCase(), source: "ru" });
+    expect(get()).toMatchObject({ view: "pieces", plan: { kind: "ready" }, run: null });
+    expect(sentTo(fake)).toHaveLength(24);
+  });
+
+  // MUTATION: swapsText does not look at the file -> observed red
+  it("swap with an open file changes only the languages", async () => {
+    const { app, get, finish } = await ready();
+    await openFile(app, "a.txt", utf8(SHORT));
+    await app.translate();
+    await finish();
+    app.swap();
+    expect(app.text()).toBe(SHORT);
+    expect(get()).toMatchObject({ source: "ru", target: "en", file: { name: "a.txt" }, run: null });
+  });
+
+  // MUTATION: swapsText does not look at the phase -> observed red
+  it("swap in a run, or after it was stopped, changes only the languages", async () => {
+    for (const stop of [false, true]) {
+      const { app, fake, get, pass } = await ready("normal", { hold: true });
+      app.setText(LONG, "pasted");
+      await app.translate();
+      await pass();
+      fake.release(1);
+      await pass();
+      if (stop) app.cancel();
+      expect(get().run?.phase).toBe(stop ? "stopped" : "running");
+      expect(get().run?.pieces.some(({ out }) => out)).toBe(true);
+      app.swap();
+      expect(app.text()).toBe(LONG);
+      expect(get()).toMatchObject({ source: "ru", target: "en", run: null });
+    }
+  });
+
+  it("swap after an edit changes only the languages", async () => {
+    const { app, get, finish } = await ready();
+    app.setSource("en");
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    app.setText(`${SHORT}!`, "typed");
+    app.swap();
+    expect(app.text()).toBe(`${SHORT}!`);
+    expect(get()).toMatchObject({ source: "ru", target: "en" });
+  });
+
+  // MUTATION: swapsText does not need an answer -> observed red
+  it("swap after a run with no answer changes only the languages", async () => {
+    const { app, get, pass, finish } = await ready("normal", undefined, {
+      wrap: (inner) => async (input, init) =>
+        input === "/translate"
+          ? new Response(JSON.stringify({ error: "No" }), { status: 400 })
+          : inner(input, init),
+    });
+    app.setSource("en");
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    expect(get().run?.phase).toBe("done");
+    expect(app.result()).toBe(SHORT);
+    expect(swapsTexts(get())).toBe(false);
+    app.swap();
+    await pass();
+    expect(app.text()).toBe(SHORT);
+    expect(get()).toMatchObject({ source: "ru", target: "en", toast: null });
+  });
+
+  it("swap of a finished run does nothing when the detected language is the target", async () => {
+    const { app, get, finish } = await ready();
+    app.setTarget("en");
+    app.setText(SHORT, "typed");
+    await app.translate();
+    await finish();
+    const before = get();
+    app.swap();
+    expect(get()).toBe(before);
+    expect(app.text()).toBe(SHORT);
+  });
+
   // MUTATION: MIN_OK_FOR_SPEED is 2 -> observed red
   it("less than 3 good pieces save no speed", async () => {
     for (const { count, saved } of [
@@ -2518,6 +2706,7 @@ describe("a result that a change drops", () => {
   const NOT_OPENED =
     "Nothing was opened: the text on the page is not kept and would be lost. Delete it first.";
   const UNDO_OLDER = "Undo puts back the older translation.";
+  const SWAPPED = "The translation is now the source text";
   type Drop = (app: App) => unknown;
   const drops: [string, Drop][] = [
     ["typing", (app) => app.setText("A new text.", "typed")],
@@ -2541,22 +2730,30 @@ describe("a result that a change drops", () => {
   }
 
   // MUTATION: a drop says nothing -> observed red
-  it.each(drops)("%s over a saved result gives a short toast", async (_, drop) => {
+  it.each(drops)("%s over a saved result gives a short toast", async (name, drop) => {
     const { app, get, pass } = await translated(memoryBackend());
     expect(get().saved).toBe(true);
     drop(app);
     await pass();
-    expect(get()).toMatchObject({ toast: IN_RECENT, toastShort: true, canUndo: false });
+    expect(get()).toMatchObject({
+      toast: name === "swap" ? SWAPPED : IN_RECENT,
+      toastShort: true,
+      canUndo: false,
+    });
   });
 
   // MUTATION: undo does not put back the languages and the format -> observed red
-  it.each(drops)("%s over a result that is not saved can be undone", async (_, drop) => {
+  it.each(drops)("%s over a result that is not saved can be undone", async (name, drop) => {
     const { app, get, pass } = await translated(null);
     const before = get();
     expect(before.saved).toBe(false);
     drop(app);
     await pass();
-    expect(get()).toMatchObject({ toast: REMOVED, toastShort: false, canUndo: true });
+    expect(get()).toMatchObject({
+      toast: name === "swap" ? SWAPPED : REMOVED,
+      toastShort: false,
+      canUndo: true,
+    });
     app.undo(get().toastId);
     expect(app.text()).toBe(SHORT);
     const { source, target, format, run, view, way } = get();
