@@ -500,16 +500,37 @@
     color: var(--on);
     font: 600 14px var(--ui);
   }
+  /* Isolated: the z-index of the selected pane does not lift it above the banner (.note). */
   .write {
+    isolation: isolate;
     flex: 1 0 auto;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     padding: 6px clamp(0px, 3vw, 34px);
   }
+  /* The gap: the text box ends above the buttons, not on them. */
   .pane {
+    --faded: color-mix(in srgb, var(--line) 60%, var(--bg));
     display: flex;
     flex-direction: column;
+    gap: 8px;
     min-height: 260px;
+    border: 1px solid var(--faded);
+  }
+  /* The two frames lie one on the other at the center: one line, always in the normal colour. */
+  .pane:first-child {
+    border-right-color: var(--line);
+    border-radius: var(--r) 0 0 var(--r);
+  }
+  .pane:last-child {
+    margin-left: -1px;
+    border-left-color: var(--line);
+    border-radius: 0 var(--r) var(--r) 0;
+  }
+  /* The frame is also the focus sign of the text box. It lies above the frame of the other pane. */
+  .write .pane[data-selected] {
+    z-index: 1;
+    border-color: var(--acc);
   }
   .pane textarea {
     flex: 1;
@@ -518,6 +539,17 @@
     resize: none;
     outline-offset: -3px;
     font: 19px / 1.55 var(--read);
+  }
+  @media (forced-colors: none) {
+    .pane[data-selected] textarea {
+      outline-style: none;
+    }
+  }
+  /* Forced colours give all frames one colour, so the text box keeps its outline there. */
+  @media (forced-colors: active) {
+    .write .pane[data-selected] {
+      border-color: Highlight;
+    }
   }
   .pane textarea::placeholder {
     color: var(--soft);
@@ -529,18 +561,39 @@
     white-space: pre-wrap;
     overflow-wrap: break-word;
   }
+  /* The text fills the pane, so the buttons of the two panes are on one line. */
+  .pane .short {
+    flex: 1;
+  }
 
-  /* The pieces side by side, with the numbered line of piers between them */
   /*
-   * A flex row, as the row under the text box: the buttons are flex items with one top and one
-   * height. As inline boxes in a line they were aligned on their baselines, and the baseline of a
-   * button that starts with an icon is the bottom edge of the icon, so "Open a file" was higher.
+   * The buttons of a text. The buttons are flex items with one top and one height. As inline boxes
+   * in a line they were aligned on their baselines, and the baseline of a button that starts with
+   * an icon is the bottom edge of the icon, so "Open a file" was higher.
    */
-  .tools {
+  .acts {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-    padding: 6px calc(clamp(0px, 3vw, 34px) + 22px);
+    padding-inline: 22px;
+  }
+  .pane .acts {
+    padding-bottom: 22px;
+  }
+
+  /* The pieces side by side, with the numbered line of piers between them */
+  /* The columns of a row: the buttons of each text are above that text. The buttons of one text do
+     not get higher when the other ones wrap. */
+  .tools {
+    display: grid;
+    align-items: start;
+    grid-template-columns: minmax(0, 1fr) 58px minmax(0, 1fr);
+    padding: 6px clamp(0px, 3vw, 34px);
+  }
+  /* There is no pier here, so the four buttons of the source text can use its column. */
+  .tools .acts:first-child {
+    grid-column: 1 / span 2;
+    padding-inline-end: 0;
   }
   .rows {
     flex: 1 0 auto;
@@ -829,6 +882,10 @@
     background: none;
     text-decoration: underline;
   }
+  /* In the writing view the buttons of the texts are at the bottom: the toast stands above them. */
+  .body:has(.write) ~ .toasts .toast {
+    bottom: 78px;
+  }
   /* The view after an error: the user can still copy the text and the result. */
   .crash {
     max-width: 36rem;
@@ -878,6 +935,18 @@
     .pane {
       min-height: 200px;
     }
+    /* One pane above the other: the common line is horizontal. */
+    .pane:first-child {
+      border-right-color: var(--faded);
+      border-bottom-color: var(--line);
+      border-radius: var(--r) var(--r) 0 0;
+    }
+    .pane:last-child {
+      margin: -1px 0 0;
+      border-left-color: var(--faded);
+      border-top-color: var(--line);
+      border-radius: 0 0 var(--r) var(--r);
+    }
     /* The buttons under the text box wrap to two or three lines here, and the text box has the
        rest of the pane: without a minimum that was about 99 px, three lines of text. */
     .pane textarea {
@@ -902,8 +971,15 @@
       grid-column: 1;
       grid-row: span 2;
     }
+    /* One column: all buttons are in one row that wraps. */
     .tools {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
       padding-inline: 14px;
+    }
+    .tools .acts {
+      display: contents;
     }
     /* Three columns: the five figures take two rows, as the four figures did before the cost. */
     .fig {

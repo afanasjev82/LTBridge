@@ -145,7 +145,7 @@ const tabbablesIn = (scope: Locator) =>
   });
 
 /**
- * Tab goes to each part in `scope`, and each has an outline that is seen. The walk starts at `start`,
+ * Tab goes to each part in `scope`, and each has an outline or a frame that is seen. The walk starts at `start`,
  * or at the part that has the focus. It stops when the focus leaves the scope or comes back.
  */
 async function expectTabReachesAll(page: Page, scope: Locator, start: Locator | null) {
@@ -162,14 +162,19 @@ async function expectTabReachesAll(page: Page, scope: Locator, start: Locator | 
       const root = document.querySelector("[data-scope]");
       if (!part || !root?.contains(part) || part === root) return null;
       const style = getComputedStyle(part);
+      // The frame of the selected pane is the focus sign of the text box.
+      const pane = part.matches("textarea") && part.closest(".pane[data-selected]");
+      const frame = pane && getComputedStyle(pane).borderTopColor === style.outlineColor;
       return {
         key: part.dataset.tab ?? `not marked: ${part.outerHTML.slice(0, 80)}`,
+        frame,
         ring: part.matches(":focus-visible") && style.outlineStyle !== "none",
         width: Number.parseFloat(style.outlineWidth),
       };
     });
     if (now === null || reached.includes(now.key)) break;
     reached.push(now.key);
+    if (now.frame) continue;
     expect(now.ring, `the focus ring of ${now.key}`).toBe(true);
     expect(now.width, `the outline width of ${now.key}`).toBeGreaterThanOrEqual(2);
   }

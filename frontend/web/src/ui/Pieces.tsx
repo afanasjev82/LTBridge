@@ -13,6 +13,7 @@ import type { Piece } from "../core/runner";
 import { OpenFile } from "./OpenFile";
 import { editText, type OnPick, type Place, tryPiece, useApp, usePage, usePieces } from "./page";
 import { cn } from "./parts/cn";
+import { ResultTools } from "./ResultTools";
 import { TextTools } from "./TextTools";
 import { SOURCE_CLICK_MS } from "./timing";
 import { labelOfPiece, NO_BETTER, reasonOf } from "./words";
@@ -254,14 +255,19 @@ export function Pieces({ onPick }: { onPick: OnPick }) {
   return (
     <>
       <div className="tools">
-        <button ref={edit} type="button" className="btn out" onClick={() => editText(page)}>
-          Edit text
-        </button>
-        <OpenFile />
-        <TextTools />
-        <p role="status" className="sr-only">
-          {said}
-        </p>
+        <div className="acts">
+          <button ref={edit} type="button" className="btn out" onClick={() => editText(page)}>
+            Edit text
+          </button>
+          <OpenFile />
+          <TextTools />
+          <p role="status" className="sr-only">
+            {said}
+          </p>
+        </div>
+        <div className="acts">
+          <ResultTools />
+        </div>
       </div>
       {pieces === null ? (
         <p className="short text-soft">The pieces of the text appear here.</p>

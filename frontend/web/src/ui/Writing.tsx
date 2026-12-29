@@ -1,10 +1,11 @@
-import { useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { LONG_SAMPLE, SAMPLE_SOURCE, SHORT_SAMPLE, sampleTarget } from "../app/samples";
 import { useStore } from "../app/store";
 import { counts } from "../core/runner";
 import { OpenFile } from "./OpenFile";
 import { Skeleton } from "./Pieces";
 import { useApp, usePage } from "./page";
+import { ResultTools } from "./ResultTools";
 import { TextTools } from "./TextTools";
 
 const PASTES = ["insertFromPaste", "insertFromDrop"];
@@ -29,8 +30,7 @@ function Source() {
   }
 
   return (
-    // The gap: the frame of the text box (its focus outline) ends above the buttons, not on them.
-    <section className="pane gap-2" aria-label="Source">
+    <>
       <textarea
         ref={box}
         dir="auto"
@@ -42,7 +42,7 @@ function Source() {
           else draft.typed();
         }}
       />
-      <div className="flex flex-wrap gap-2 px-[22px] pb-[22px]">
+      <div className="acts">
         {(waiting ?? chars) === 0 && (
           <>
             <button type="button" className="btn out" onClick={() => trySample(SHORT_SAMPLE)}>
@@ -56,7 +56,7 @@ function Source() {
         <OpenFile />
         <TextTools />
       </div>
-    </section>
+    </>
   );
 }
 
@@ -88,13 +88,53 @@ function Result() {
   );
 }
 
+type PaneName = "Source" | "Translation";
+
+function Pane(props: { name: PaneName; selected: string | null; children: ReactNode }) {
+  const { name, selected, children } = props;
+  return (
+    <section className="pane" aria-label={name} data-selected={selected === name || undefined}>
+      {children}
+    </section>
+  );
+}
+
+/**
+ * The name of the pane where the user is: the last place of the focus or of a press of the pointer.
+ * A press on a text that takes no focus also counts. Null = a place outside of both panes.
+ */
+function useSelectedPane(): string | null {
+  const [selected, setSelected] = useState<string | null>(null);
+  useEffect(() => {
+    const select = (place: Element | null) =>
+      setSelected(place?.closest(".pane")?.getAttribute("aria-label") ?? null);
+    const listen = ({ target }: Event) => select(target instanceof Element ? target : null);
+    // The focus can be in the text box before the listeners are there.
+    select(document.activeElement);
+    document.addEventListener("pointerdown", listen, true);
+    document.addEventListener("focusin", listen, true);
+    return () => {
+      document.removeEventListener("pointerdown", listen, true);
+      document.removeEventListener("focusin", listen, true);
+    };
+  }, []);
+  return selected;
+}
+
 export function Writing() {
+  const selected = useSelectedPane();
   return (
     <div className="write">
-      <Source />
-      <section className="pane" aria-label="Translation">
+      <Pane name="Source" selected={selected}>
+        <Source />
+      </Pane>
+      <Pane name="Translation" selected={selected}>
         <Result />
-      </section>
+        {/* Without buttons the row stays, so the text above it has its place from the start. */}
+        <div className="acts">
+          <ResultTools />
+        </div>
+      </Pane>
     </div>
   );
 }

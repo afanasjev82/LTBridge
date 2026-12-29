@@ -21,8 +21,7 @@ import {
 } from "../core/figures";
 import { sizeRefusal } from "../core/route";
 import { counts, type Phase } from "../core/runner";
-import { copy, download, go, newTranslation, useApp, usePage } from "./page";
-import { Icon } from "./parts/icons";
+import { go, newTranslation, useApp, usePage } from "./page";
 import { DOUBLE_CLICK_MS, JUST_ENDED_MS } from "./timing";
 
 const TICK_MS = 250;
@@ -195,34 +194,10 @@ function GoButton() {
 }
 
 export function Footer() {
-  const page = usePage();
-  const hasResult = useApp(({ run }) => run?.pieces.some((piece) => piece.out !== null) ?? false);
   return (
     <footer className="foot">
       <FigureList />
       <span className="flex-1 max-[760px]:hidden" />
-      {hasResult && (
-        <>
-          <button
-            type="button"
-            className="btn text-sm"
-            data-testid="copy"
-            onClick={() => void copy(page)}
-          >
-            <Icon name="copy" />
-            Copy
-          </button>
-          <button
-            type="button"
-            className="btn text-sm"
-            data-testid="download"
-            onClick={() => download(page)}
-          >
-            <Icon name="download" />
-            Download
-          </button>
-        </>
-      )}
       <GoButton />
     </footer>
   );

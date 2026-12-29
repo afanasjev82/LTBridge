@@ -148,6 +148,138 @@ test("copy and download give the result", async ({ page, context, fake }) => {
   expect(await readFile(await download.path(), "utf8")).toBe(SIXTY.toUpperCase());
 });
 
+const paneOf = (page: Page, name: "Source" | "Translation") =>
+  page.getByRole("region", { name, exact: true });
+
+// MUTATION: `.pane .short` without `flex: 1` -> observed red
+test("the buttons of the translation are under it, on the line of the source buttons", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await openPage(page);
+  await expect(buttonOf(page, "Copy translation")).toHaveCount(0);
+  await translate(page, SIXTY);
+  await expect(resultOf(page)).toBeVisible();
+  for (const name of ["Copy translation", "Download"]) {
+    await expect(paneOf(page, "Translation").getByRole("button", { name })).toBeVisible();
+    await expect(page.getByRole("contentinfo").getByRole("button", { name })).toHaveCount(0);
+  }
+  if (isPhone(page)) return;
+  const topOf = async (name: string) => (await buttonOf(page, name).boundingBox())?.y ?? Number.NaN;
+  const top = await topOf("Copy text");
+  for (const name of ["Copy translation", "Download"]) {
+    expect(Math.abs((await topOf(name)) - top), name).toBeLessThanOrEqual(1);
+  }
+});
+
+// MUTATION: no "pointerdown" listener in useSelectedPane -> observed red
+test("the pane that the user works in is selected", async ({ page, fake }) => {
+  await fake("normal");
+  await openPage(page);
+  await translate(page, SIXTY);
+  await expect(resultOf(page)).toBeVisible();
+  const source = paneOf(page, "Source");
+  const translation = paneOf(page, "Translation");
+
+  await boxOf(page).click();
+  await expect(source).toHaveAttribute("data-selected", "true");
+  await expect(translation).not.toHaveAttribute("data-selected");
+  await resultOf(page).click();
+  await expect(translation).toHaveAttribute("data-selected", "true");
+  await expect(source).not.toHaveAttribute("data-selected");
+  await page.getByRole("banner").click({ position: { x: 1, y: 1 } });
+  await expect(source).not.toHaveAttribute("data-selected");
+  await expect(translation).not.toHaveAttribute("data-selected");
+  // The keyboard selects a pane too.
+  await boxOf(page).focus();
+  await expect(source).toHaveAttribute("data-selected", "true");
+  await goOf(page).focus();
+  await expect(source).not.toHaveAttribute("data-selected");
+});
+
+// MUTATION: no `forced-colors` rules in tokens.css -> observed red
+test("with forced colours the focus and the selected pane are still seen", async ({
+  page,
+  fake,
+}) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await fake("normal");
+  await openPage(page);
+  await boxOf(page).focus();
+  await expect(paneOf(page, "Source")).toHaveAttribute("data-selected", "true");
+  await expect(boxOf(page)).toHaveCSS("outline-style", "solid");
+  // The outer edge: the browser gives all frames one colour, but not the selected one.
+  const edgeOf = (name: "Source" | "Translation") =>
+    paneOf(page, name).evaluate((pane) => {
+      const { borderTopColor, borderBottomColor } = getComputedStyle(pane);
+      return [borderTopColor, borderBottomColor];
+    });
+  const [selected, other] = [await edgeOf("Source"), await edgeOf("Translation")];
+  expect(selected[0]).not.toBe(other[0]);
+  expect(selected[1]).not.toBe(other[1]);
+});
+
+// MUTATION: a gap of 8 px between the panes -> observed red
+test("the two panes have one common line", async ({ page, fake }) => {
+  await fake("normal");
+  await openPage(page);
+  const source = await paneOf(page, "Source").boundingBox();
+  const translation = await paneOf(page, "Translation").boundingBox();
+  if (!source || !translation) throw new Error("No panes");
+  const apart = isPhone(page)
+    ? translation.y - (source.y + source.height)
+    : translation.x - (source.x + source.width);
+  expect(Math.abs(apart)).toBeLessThanOrEqual(1);
+});
+
+// MUTATION: `.tools` without its columns -> observed red
+test("in the piece view the buttons of the translation are above the answers", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  await run(page);
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  const button = await buttonOf(page, "Copy translation").boundingBox();
+  const edit = await buttonOf(page, "Edit text").boundingBox();
+  if (!button || !edit) throw new Error("No buttons");
+  if (isPhone(page)) {
+    expect(button.y).toBeGreaterThanOrEqual(edit.y);
+    return;
+  }
+  const text = await page.locator('[data-out="0"] p').boundingBox();
+  expect(Math.abs(button.x - (text?.x ?? Number.NaN))).toBeLessThanOrEqual(1);
+  expect(Math.abs(button.y - edit.y)).toBeLessThanOrEqual(1);
+});
+
+// MUTATION: `.tools` without `align-items: start` -> observed red
+test("the buttons of the translation keep their height when the source buttons wrap", async ({
+  page,
+  fake,
+}) => {
+  test.skip(isPhone(page), "one column has one row of buttons");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await fake("normal");
+  await open(page);
+  await run(page);
+  await expect(platesIn(page, "ok")).toHaveCount(24);
+  await expect(panelOf(page)).toBeVisible();
+  const boxOfButton = async (name: string) => {
+    const box = await buttonOf(page, name).boundingBox();
+    if (!box) throw new Error(`No button ${name}`);
+    return box;
+  };
+  const edit = await boxOfButton("Edit text");
+  // Without a second line the test proves nothing.
+  expect((await boxOfButton("Clear text")).y).toBeGreaterThanOrEqual(edit.y + edit.height);
+  for (const name of ["Copy translation", "Download"]) {
+    const { height } = await boxOfButton(name);
+    expect(Math.abs(height - edit.height), name).toBeLessThanOrEqual(1);
+  }
+});
+
 // MUTATION: an <input> in the place of the <textarea> in `toClipboard` -> observed red
 test("copy without navigator.clipboard keeps the line breaks", async ({ page, fake }) => {
   await page.addInitScript(() => {
@@ -368,6 +500,24 @@ test("the message of an answer without a translation stays in view", async ({ pa
   await main.evaluate((box) => box.scrollTo(0, box.scrollHeight));
   await expect(message).toBeInViewport({ ratio: 1 });
   await expect(buttonOf(page, "Retry")).toBeInViewport({ ratio: 1 });
+});
+
+// MUTATION: `.write` without `isolation: isolate` -> observed red
+test("a selected pane does not cover the message above it", async ({ page, fake }) => {
+  if (isPhone(page)) await page.setViewportSize({ width: 360, height: 640 });
+  await fake("unchanged");
+  await openPage(page);
+  await translate(page, longText(15));
+  const retry = buttonOf(page, "Retry");
+  await expect(retry).toBeVisible();
+  await resultOf(page).click();
+  await expect(paneOf(page, "Translation")).toHaveAttribute("data-selected", "true");
+  await page.getByRole("main").evaluate((box) => box.scrollTo(0, box.scrollHeight));
+  const onTop = await retry.evaluate((button) => {
+    const { left, top, width, height } = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  });
+  expect(onTop).toBe(true);
 });
 
 // MUTATION: the note shows the reason when one piece is bad -> observed red
@@ -959,7 +1109,7 @@ async function expectOneLine(page: Page, where: string) {
   }
 }
 
-// MUTATION: `.tools` without `display: flex` -> observed red
+// MUTATION: `.acts` without `display: flex` -> observed red
 test("the buttons of the tools row have one top and one height in both views", async ({
   page,
   fake,
@@ -984,14 +1134,15 @@ test("the buttons of the tools row have one top and one height in both views", a
     await page.setViewportSize({ width, height: 800 });
     await expectOneLine(page, `${width} px, the piece view`);
   }
-  // A wide window has room for the whole row in one line.
+  // A wide window has room for all buttons of the source text in one line, also beside the panel.
+  await page.setViewportSize({ width: 1380, height: 800 });
   const tops = (await toolsOf(page)).map(({ top }) => top);
   expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
 });
 
 /**
  * The bottom of the frame of an element: its border box, and its outline when the outline is outside
- * of it. The text box has no border and no shadow: its frame is the outline of the focus.
+ * of it. The text box has no border and no shadow. The frame of its pane is the sign of the focus.
  */
 const frameBottomOf = (page: Page, selector: string) =>
   page.locator(selector).evaluate((element) => {
