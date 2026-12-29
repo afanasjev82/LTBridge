@@ -29,6 +29,7 @@ import {
   capsFrom,
   chooseWay,
   effectiveParallel,
+  foundOf,
   SHORT_BYTES,
   sizeRefusal,
   sourceFor,
@@ -279,10 +280,6 @@ function copiedCharsOf(text: string, pieces: PlanPiece[] | null): number {
   const copied = pieces?.filter((piece) => !piece.t) ?? [];
   return copied.reduce((sum, { o, n }) => sum + countChars(text.slice(o, o + n)), 0);
 }
-
-/** The server gives English with confidence 0 when it finds no language. That is no language. */
-export const foundOf = (found: Detected | undefined): Detected | null =>
-  found && found.confidence > 0 ? found : null;
 
 /** Says how many pieces of the run are not translated. Null = a complete translation. */
 function leftWords(run: RunState): string | null {
@@ -1199,6 +1196,8 @@ export function createController(deps: Deps): {
       memory.write(LANGS, JSON.stringify(langs));
       // As after a paste: a plan with more than one piece opens its view.
       opensPieces = true;
+      // The count has the usual tone of `tellDrop`: short when the result is in the recent
+      // translations, because the entry there shows "x of y pieces".
       change(
         { ...langs, view: "writing" },
         "now",

@@ -1,7 +1,7 @@
 // The words for the states and the languages.
-import { foundOf } from "../app/controller";
 import { fmtNumber } from "../core/figures";
 import type { HistoryEntry } from "../core/history";
+import { foundOf } from "../core/route";
 import type { Piece } from "../core/runner";
 import type { Detected, Language, PieceStatus } from "../core/types";
 

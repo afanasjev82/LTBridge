@@ -1,5 +1,5 @@
 // How a text goes to the server: the way, the source language, and the check of a plan.
-import type { BridgeInfo, Plan, ServerCaps } from "./types";
+import type { BridgeInfo, Detected, Plan, ServerCaps } from "./types";
 
 /** Up to this size a text goes in one request, without a plan. */
 export const SHORT_BYTES = 4000;
@@ -37,12 +37,16 @@ export function chooseWay(bytes: number, caps: ServerCaps, plan: Plan | null): W
   return fits && sent <= 1 ? "whole" : "pieces";
 }
 
+/** The server gives English with confidence 0 when it finds no language. That is no language. */
+export const foundOf = (found: Detected | null | undefined): Detected | null =>
+  found && found.confidence > 0 ? found : null;
+
 /** The `source` of the requests. All pieces of a text get the same language. */
 export function sourceFor(way: Way, chosen: string, plan: Plan | null, target: string): string {
   if (chosen !== "auto" || way !== "pieces") return chosen;
-  const detected = plan?.detectedLanguage;
+  const detected = foundOf(plan?.detectedLanguage);
   // With the same code for both, the server returns the text unchanged.
-  if (!detected || detected.confidence <= 0 || detected.language === target) return "auto";
+  if (detected === null || detected.language === target) return "auto";
   return detected.language;
 }
 
