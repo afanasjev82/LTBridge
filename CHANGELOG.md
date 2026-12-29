@@ -2,6 +2,16 @@
 
 Each release has one section. For versions before 0.4.1, read the messages of the git tags.
 
+## 0.8.1 - 2026-12-29
+
+### Fixed
+
+- **page:** in the light theme the frame of a text that is not selected is easier to see. The outer edge has the normal line colour, and the line between the two texts is one step darker. The dark theme did not change.
+- **page:** the row "Language found" in Details says "not reported" when the server finds no language for a text that goes whole. It said "English".
+- **page:** in the list of keyboard shortcuts, Ctrl + Shift + S has the name "Swap languages and texts", and each key combination stays on one line.
+- **page:** a message stands above the buttons under the texts, also when the buttons take two or three rows. On a phone this applies to the buttons of the translation, at the end of the page.
+- **page:** after a swap, the message says how many pieces of the moved result are not translated, for example "The translation is now the source text. 3 pieces are not translated."
+
 ## 0.8.0 - 2026-12-29
 
 ### Added
