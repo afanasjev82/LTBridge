@@ -712,6 +712,26 @@ for (const [name, scenario, noCache, cache, repairs, state] of [
   });
 }
 
+// The server gives English with confidence 0 when it finds no language.
+// MUTATION: the row does not look at the confidence of the answer -> observed red
+test("the panel says that a failed detection of the language is not reported", async ({
+  page,
+  fake,
+}) => {
+  await fake("normal");
+  await open(page);
+  await page.route("**/translate", async (route) => {
+    const detectedLanguage = { language: "en", confidence: 0 };
+    const body = JSON.stringify({ translatedText: "54321", detectedLanguage });
+    await route.fulfill({ status: 200, contentType: "application/json", body });
+  });
+  await translate(page, "12345");
+  await expect(resultOf(page)).toHaveText("54321");
+  await openPanel(page);
+  const row = page.getByTestId("whole").locator('dt:has-text("Language found") + dd');
+  await expect(row).toHaveText("not reported");
+});
+
 test.describe("a small screen", () => {
   // At 900 px and less the panel lies over the text.
   test.use({ viewport: { width: 400, height: 800 } });

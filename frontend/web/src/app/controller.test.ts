@@ -2785,6 +2785,30 @@ describe("a result that a change drops", () => {
     expect(get()).toMatchObject({ toast: null, canUndo: false });
   });
 
+  // MUTATION: the swap says nothing of the pieces that are not translated -> observed red
+  // MUTATION: undo does not put back the text -> observed red
+  it("a swap with a piece that is not translated can be undone", async () => {
+    const { app, get, pass, finish } = await ready("normal", { refusePiece: 3 }, { backend: null });
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await finish();
+    const { source, target, run } = get();
+    expect(counts(run ?? { pieces: [] }).notTranslated).toBe(1);
+    app.swap();
+    await pass();
+    expect(get()).toMatchObject({
+      toast: `${SWAPPED}. 1 piece is not translated.`,
+      canUndo: true,
+      source: "ru",
+      target: "en",
+    });
+    expect(app.text()).not.toBe(LONG);
+    app.undo(get().toastId);
+    expect(app.text()).toBe(LONG);
+    expect(get()).toMatchObject({ source, target, toast: null, canUndo: false });
+    expect(get().run?.pieces).toEqual(run?.pieces);
+  });
+
   // MUTATION: undo puts back no file -> observed red
   it("undo puts back the file card, and a running run as stopped", async () => {
     const { app, get, pass, fake, finish } = await ready(
