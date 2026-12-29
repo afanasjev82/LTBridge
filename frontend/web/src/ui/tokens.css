@@ -735,6 +735,11 @@
     font-weight: 400;
     color: var(--soft);
   }
+  /* A number and its word: a line breaks between two of them, not inside one. */
+  .fig .pair {
+    font-weight: inherit;
+    white-space: nowrap;
+  }
 
   /* The windows. They are outside .page. */
   .pop {
@@ -990,6 +995,14 @@
     }
     .fig dd {
       white-space: normal;
+    }
+    /* Tokens is the longest figure: it comes after the short ones and has two columns. */
+    .fig [data-fig="tokens"] {
+      order: 1;
+      grid-column: span 2;
+    }
+    .fig [data-fig="cost"] {
+      order: 2;
     }
     .foot .btn {
       flex: 1;

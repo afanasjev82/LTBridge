@@ -48,7 +48,7 @@ const COST_HELP =
 function Figure(props: { name: string; id: string; help?: string; children: ReactNode }) {
   const { name, id, help, children } = props;
   return (
-    <div title={help}>
+    <div title={help} data-fig={id}>
       <dt>{name}</dt>
       <dd data-testid={`figure-${id}`} aria-description={help}>
         {children}
@@ -92,9 +92,17 @@ function FigureList() {
       <Figure name="Tokens" id="tokens" help={TOKENS_HELP}>
         {tokensIn != null && tokensOut != null && tokensTotal != null ? (
           <>
-            {fmtNumber(tokensTotal)} <span>total</span> {fmtNumber(tokensIn)}{" "}
-            <span>in{tokensCached ? ` (${fmtNumber(tokensCached)} cached)` : ""}</span>{" "}
-            {fmtNumber(tokensOut)} <span>out</span>
+            {/* A number stays on the line of its word. */}
+            <b className="pair">
+              {fmtNumber(tokensTotal)} <span>total</span>
+            </b>{" "}
+            <b className="pair">
+              {fmtNumber(tokensIn)}{" "}
+              <span>in{tokensCached ? ` (${fmtNumber(tokensCached)} cached)` : ""}</span>
+            </b>{" "}
+            <b className="pair">
+              {fmtNumber(tokensOut)} <span>out</span>
+            </b>
           </>
         ) : (
           absent
