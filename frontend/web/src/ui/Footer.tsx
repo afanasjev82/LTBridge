@@ -38,6 +38,9 @@ function useNow(running: boolean): number {
   return browserTimers.now();
 }
 
+const TOKENS_HELP =
+  "Input and output tokens of the engine for this text. " +
+  "Cached input tokens show when the engine reports them";
 const SPEED_HELP = "Output tokens per second, over the whole run";
 const COST_HELP =
   "An estimate from the token counts and the prices of the server. It is not a bill";
@@ -67,7 +70,8 @@ function FigureList() {
   const now = useNow(running);
 
   const all = run && figures(run, copied, now);
-  const { charsDone, timeMs, leftMs, tokensIn, tokensOut, speed } = all ?? {};
+  const { charsDone, timeMs, leftMs, tokensIn, tokensOut, tokensTotal, tokensCached, speed } =
+    all ?? {};
   const cost = run ? costOf(run.pieces, price) : null;
   // A figure without data says so, as the design says. The page never shows a 0 for that.
   const absent = "not reported";
@@ -86,10 +90,12 @@ function FigureList() {
         {timeMs != null ? fmtTime(timeMs) : estimate !== null ? fmtAbout(estimate) : absent}
         {leftMs != null && <span> about {fmtClock(Math.max(leftMs, 1000))} left</span>}
       </Figure>
-      <Figure name="Tokens" id="tokens">
-        {tokensIn != null && tokensOut != null ? (
+      <Figure name="Tokens" id="tokens" help={TOKENS_HELP}>
+        {tokensIn != null && tokensOut != null && tokensTotal != null ? (
           <>
-            {fmtNumber(tokensIn)} <span>in</span> {fmtNumber(tokensOut)} <span>out</span>
+            {fmtNumber(tokensTotal)} <span>total</span> {fmtNumber(tokensIn)}{" "}
+            <span>in{tokensCached ? ` (${fmtNumber(tokensCached)} cached)` : ""}</span>{" "}
+            {fmtNumber(tokensOut)} <span>out</span>
           </>
         ) : (
           absent

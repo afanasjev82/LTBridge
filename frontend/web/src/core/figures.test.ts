@@ -96,6 +96,44 @@ describe("figures", () => {
     expect(f.speed).toBe(100);
   });
 
+  it("the total of the tokens is input and output together", () => {
+    const pieces = [
+      piece(0, "ok", 100, { stats: { tokensIn: 33, tokensOut: 25 } }),
+      piece(1, "ok", 100, { stats: { tokensIn: 7 } }),
+      piece(2, "wait"),
+    ];
+    expect(figures(runOf(pieces), 0, 0).tokensTotal).toBe(58);
+    expect(figures(runOf(pieces.slice(1)), 0, 0).tokensTotal).toBeNull();
+  });
+
+  const cachedOf = (...stats: (Stats | null)[]) =>
+    figures(runOf(stats.map((s, i) => piece(i, "ok", 100, { stats: s }))), 0, 0).tokensCached;
+
+  // MUTATION: a missing cached count is 0 -> observed red
+  it("cached tokens are known only when each piece with input tokens reports them", () => {
+    const known = { tokensIn: 10, tokensOut: 5, tokensInCached: 4 };
+    const zero = { tokensIn: 10, tokensOut: 5, tokensInCached: 0 };
+    const unknown = { tokensIn: 10, tokensOut: 5 };
+    expect(cachedOf(known, known)).toBe(8);
+    expect(cachedOf(known, zero)).toBe(4);
+    expect(cachedOf(zero)).toBe(0);
+    expect(cachedOf(known, unknown)).toBeNull();
+    expect(cachedOf()).toBeNull();
+  });
+
+  it("a piece with no input tokens has 0 cached tokens", () => {
+    const known = { tokensIn: 10, tokensOut: 5, tokensInCached: 4 };
+    const hit = { tokensIn: 0, tokensOut: 0 };
+    expect(cachedOf(known, hit)).toBe(4);
+    expect(cachedOf(hit)).toBe(0);
+  });
+
+  it("cached tokens count over the same pieces as the token sums", () => {
+    const known = { tokensIn: 10, tokensOut: 5, tokensInCached: 4 };
+    expect(cachedOf(known, null, { tokensIn: 10, tokensInCached: 9 })).toBe(4);
+    expect(cachedOf(null, { tokensIn: 10, tokensInCached: 9 })).toBeNull();
+  });
+
   it("speed is null when no time passed", () => {
     const pieces = [piece(0, "ok", 100, { stats: { tokensIn: 1, tokensOut: 2 } })];
     expect(figures(runOf(pieces, { phase: "done" }), 0, 0).speed).toBeNull();

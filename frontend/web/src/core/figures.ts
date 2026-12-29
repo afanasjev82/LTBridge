@@ -10,6 +10,9 @@ export type Figures = {
   leftMs: number | null;
   tokensIn: number | null;
   tokensOut: number | null;
+  tokensTotal: number | null;
+  /** The input tokens that the engine took from its cache. */
+  tokensCached: number | null;
   speed: number | null;
 };
 
@@ -19,13 +22,34 @@ const MIN_DONE_FOR_ESTIMATE = 3;
 const isFinished = (piece: Piece) => FINISHED.includes(piece.status);
 const sumChars = (pieces: Piece[]) => pieces.reduce((sum, piece) => sum + piece.chars, 0);
 
-/** The sum of one token field over the pieces that report both token numbers. */
-function tokenSum(pieces: Piece[], field: "tokensIn" | "tokensOut"): number | null {
-  const reporting = pieces.filter(
+/** The pieces that report both token numbers. */
+const reportingTokens = (pieces: Piece[]) =>
+  pieces.filter(
     (piece) => piece.stats?.tokensIn !== undefined && piece.stats?.tokensOut !== undefined,
   );
+
+/** The sum of one token field over the pieces that report both token numbers. */
+function tokenSum(pieces: Piece[], field: "tokensIn" | "tokensOut"): number | null {
+  const reporting = reportingTokens(pieces);
   if (reporting.length === 0) return null;
   return reporting.reduce((sum, piece) => sum + (piece.stats?.[field] ?? 0), 0);
+}
+
+/**
+ * The cached input tokens of the pieces that `tokenSum` counts. Null = not known: one of them has
+ * input tokens and no cached count (docs/cost-headers.md, rule 3). A sum without it would be too low.
+ */
+function cachedSum(pieces: Piece[]): number | null {
+  const reporting = reportingTokens(pieces);
+  if (reporting.length === 0) return null;
+  let sum = 0;
+  for (const { stats } of reporting) {
+    // No input tokens, for example a cache hit: nothing can be cached.
+    if (stats?.tokensIn === 0) continue;
+    if (stats?.tokensInCached === undefined) return null;
+    sum += stats.tokensInCached;
+  }
+  return sum;
 }
 
 /**
@@ -130,6 +154,8 @@ export function figures(run: RunState, copiedChars: number, nowMs: number): Figu
     leftMs,
     tokensIn,
     tokensOut,
+    tokensTotal: tokensIn !== null && tokensOut !== null ? tokensIn + tokensOut : null,
+    tokensCached: cachedSum(pieces),
     speed,
   };
 }

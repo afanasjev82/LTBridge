@@ -80,6 +80,11 @@ export type FakeOptions = {
    * from the engine has the cost group of `PRICE`, and a cache hit has `X-Translate-Cost: 0`.
    */
   price?: boolean;
+  /**
+   * The engine reports cached input tokens (cost protocol 1): the value of
+   * `X-Translate-Tokens-In-Cached` in an answer that is not from the cache.
+   */
+  cachedTokens?: number;
 };
 
 /** The configured price of the fake: 0.15 input, 0.60 output per 1,000,000 tokens. */
@@ -345,6 +350,12 @@ export function createFake(scenario: Scenario | Scenario[], options: FakeOptions
             "X-Translate-Cost-Date": PRICE.effective,
           };
       Object.assign(stats, { "X-Translate-Cost-Protocol": "1", ...cost });
+    }
+    if (options.cachedTokens !== undefined && !hit) {
+      Object.assign(stats, {
+        "X-Translate-Cost-Protocol": "1",
+        "X-Translate-Tokens-In-Cached": String(options.cachedTokens),
+      });
     }
     return json(
       200,

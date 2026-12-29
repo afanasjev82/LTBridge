@@ -96,7 +96,7 @@ test("a short text", async ({ page, fake }) => {
   await expect(page.locator('[data-seg="0"]')).toHaveAttribute("data-st", "ok");
   await expect(page.getByTestId("figure-chars")).toHaveText("60");
   await expect(page.getByTestId("figure-time")).toHaveText(/\d s$/);
-  await expect(page.getByTestId("figure-tokens")).toHaveText("15 in 15 out");
+  await expect(page.getByTestId("figure-tokens")).toHaveText("30 total 15 in 15 out");
   // MUTATION: the speed has no unit ("per second") -> observed red
   const speed = page.getByTestId("figure-speed");
   await expect(speed).toHaveText(/^[\d,]+ tok\/s$/);
@@ -108,6 +108,26 @@ test("a short text", async ({ page, fake }) => {
   await expect(page.getByTestId("copy")).toBeVisible();
   await expect(page.getByTestId("download")).toBeVisible();
   expect(server.log.filter((request) => request.path === "/translate_plan")).toEqual([]);
+});
+
+// MUTATION: the figure has no cached part -> observed red
+test("the tokens figure shows the cached input tokens", async ({ page, fake }) => {
+  await fake("normal", { cachedTokens: 12 });
+  await openPage(page);
+  await translate(page, SIXTY);
+  const tokens = page.getByTestId("figure-tokens");
+  await expect(tokens).toHaveText("30 total 15 in (12 cached) 15 out");
+  await expect(tokens).toHaveAccessibleDescription(
+    "Input and output tokens of the engine for this text. " +
+      "Cached input tokens show when the engine reports them",
+  );
+});
+
+test("the tokens figure shows no cached part for 0 cached tokens", async ({ page, fake }) => {
+  await fake("normal", { cachedTokens: 0 });
+  await openPage(page);
+  await translate(page, SIXTY);
+  await expect(page.getByTestId("figure-tokens")).toHaveText("30 total 15 in 15 out");
 });
 
 test("copy and download give the result", async ({ page, context, fake }) => {
