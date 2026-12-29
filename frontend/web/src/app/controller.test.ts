@@ -2233,6 +2233,22 @@ describe("the rest of the page", () => {
     expect(sentTo(fake)).toHaveLength(24);
   });
 
+  // MUTATION: the swap says nothing of the pieces that are not translated -> observed red
+  // MUTATION: only the failed pieces count, not those with a mark -> observed red
+  it.each<[string, Scenario, FakeOptions, string]>([
+    ["0 pieces", "normal", {}, ""],
+    ["1 piece", "normal", { refusePiece: 3 }, ". 1 piece is not translated."],
+    ["3 pieces", "fallbackMark", { refusePiece: 3 }, ". 3 pieces are not translated."],
+  ])("swap says that %s are not translated", async (_, scenario, options, end) => {
+    const { app, get, pass, finish } = await ready(scenario, options);
+    app.setText(LONG, "pasted");
+    await app.translate();
+    await finish();
+    app.swap();
+    await pass();
+    expect(get().toast).toBe(`The translation is now the source text${end}`);
+  });
+
   // MUTATION: swapsText does not look at the file -> observed red
   it("swap with an open file changes only the languages", async () => {
     const { app, get, finish } = await ready();

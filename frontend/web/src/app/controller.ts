@@ -284,6 +284,14 @@ function copiedCharsOf(text: string, pieces: PlanPiece[] | null): number {
 export const foundOf = (found: Detected | undefined): Detected | null =>
   found && found.confidence > 0 ? found : null;
 
+/** Says how many pieces of the run are not translated. Null = a complete translation. */
+function leftWords(run: RunState): string | null {
+  const { translated, total } = counts(run);
+  const left = total - translated;
+  if (left === 0) return null;
+  return left === 1 ? "1 piece is not translated." : `${left} pieces are not translated.`;
+}
+
 const shownOf = (plan: Plan) => ({
   kept: { attributes: plan.keptAttributeTexts, scripts: plan.keptScriptTexts },
   detected: foundOf(plan.detectedLanguage),
@@ -1187,10 +1195,17 @@ export function createController(deps: Deps): {
       if (langs === null) return;
       if (!swapsTexts(state)) return setLangs(langs.source, langs.target);
       const next = wellFormed(result());
+      const left = state.run && leftWords(state.run);
       memory.write(LANGS, JSON.stringify(langs));
       // As after a paste: a plan with more than one piece opens its view.
       opensPieces = true;
-      change({ ...langs, view: "writing" }, "now", next, true, SWAPPED);
+      change(
+        { ...langs, view: "writing" },
+        "now",
+        next,
+        true,
+        left === null ? SWAPPED : `${SWAPPED}. ${left}`,
+      );
     },
 
     setFormat(format) {
@@ -1378,11 +1393,7 @@ export function createController(deps: Deps): {
 
     summary() {
       const { run } = store.get();
-      if (!run) return null;
-      const { translated, total } = counts(run);
-      const left = total - translated;
-      if (left === 0) return null;
-      return left === 1 ? "1 piece is not translated." : `${left} pieces are not translated.`;
+      return run && leftWords(run);
     },
 
     say,
