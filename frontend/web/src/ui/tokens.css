@@ -795,6 +795,17 @@
     overflow-wrap: anywhere;
     font-variant-numeric: tabular-nums;
   }
+  /* The shortcuts: each action and its keys on one line. The width is that of the longest row. */
+  .keys {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .keys dd {
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+  .pop:has(.keys) {
+    width: 344px;
+  }
   .dialog {
     position: fixed;
     top: 50%;

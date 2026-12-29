@@ -762,6 +762,35 @@ test("the swap button makes the finished translation the source text", async ({ 
   await expect(buttonOf(page, "Source language: English")).toBeVisible();
 });
 
+// MUTATION: `.pop:has(.keys)` has no width of its own -> observed red
+// MUTATION: `.keys dd` without `white-space: nowrap`, with the columns of `.kv` -> observed red
+test("each shortcut and its keys are on one line", async ({ page, fake }) => {
+  test.skip(isPhone(page), "a phone has no button for the shortcuts");
+  await fake("normal");
+  await openPage(page);
+  await page.evaluate(() => document.fonts.ready);
+  await buttonOf(page, "Keyboard shortcuts").click();
+  const list = page.locator(".pop dl");
+  await expect(list.locator("dt").getByText("Swap languages and texts")).toBeVisible();
+  // The height of the text itself: a cell of the grid is as high as its row.
+  const linesIn = (selector: string) =>
+    list.locator(selector).evaluateAll((cells) =>
+      cells.map((cell) => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        return { text: cell.textContent, height: range.getBoundingClientRect().height };
+      }),
+    );
+  const cells = await linesIn("dt, dd");
+  const one = cells.find(({ text }) => text === "Esc")?.height ?? 0;
+  expect(one).toBeGreaterThan(0);
+  expect(cells.length).toBeGreaterThan(2);
+  for (const { text, height } of cells) {
+    expect(Math.abs(height - one), text ?? "").toBeLessThanOrEqual(1);
+  }
+  await expect(page.locator(".pop")).toBeInViewport({ ratio: 1 });
+});
+
 test("the model window", async ({ page, fake }) => {
   await fake("normal");
   await openPage(page);

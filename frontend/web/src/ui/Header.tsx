@@ -163,7 +163,7 @@ function Shortcuts() {
   );
   return (
     <Popover trigger={trigger} label="Keyboard shortcuts">
-      <dl className="kv">
+      <dl className="kv keys">
         {SHORTCUTS.map(([action, keys]) => (
           <div key={action} className="contents">
             <dt>{action}</dt>
