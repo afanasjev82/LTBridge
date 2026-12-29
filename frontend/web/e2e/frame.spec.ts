@@ -1169,70 +1169,123 @@ test("the buttons of the tools row have one top and one height in both views", a
   expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
 });
 
-// MUTATION: the toast has `bottom: 78px` in each window -> observed red (desktop, two rows)
-// MUTATION: no `bottom` of its own for the toast in the phone layout -> observed red (phone, two rows)
-// MUTATION: the writing view does not remove `--tools-h` at its end -> observed red
+/** The buttons under the texts that the toast lies on. */
+const underToast = (page: Page) =>
+  page.evaluate(() => {
+    const over = document.querySelector(".toast")?.getBoundingClientRect();
+    if (!over) return ["no toast"];
+    return [...document.querySelectorAll(".write .acts button")]
+      .filter((button) => {
+        const { left, right, top, bottom } = button.getBoundingClientRect();
+        return left < over.right && right > over.left && top < over.bottom && bottom > over.top;
+      })
+      .map((button) => button.textContent);
+  });
+
+/** The number of lines that the buttons of the translation take. */
+const resultLinesOf = (page: Page) =>
+  paneOf(page, "Translation")
+    .locator(".acts button")
+    .evaluateAll((all) => new Set(all.map((button) => button.getBoundingClientRect().top)).size);
+
+// MUTATION: the toast has `bottom: 78px` in each window -> observed red (two rows)
+// MUTATION: the toast goes up for at most two rows -> observed red (three rows)
+// MUTATION: the writing view does not remove its variables at its end -> observed red
 test("a toast covers no button under the texts, also when the buttons wrap", async ({
+  page,
+  fake,
+}) => {
+  test.skip(isPhone(page), "on a phone the page scrolls under the toast: see the tests below");
+  await fake("normal");
+  await open(page);
+  // Without the panel the middle of the window, where the toast is, is the middle of the texts.
+  await panelButtonOf(page).click();
+  await expect(panelOf(page)).toHaveCount(0);
+  await translate(page, SIXTY);
+  await expect(resultOf(page)).toBeVisible();
+  // A wide toast that stays: a copy of the translation in the same step as a change of the text.
+  await page.evaluate(() => {
+    const box = document.querySelector("textarea");
+    if (box) box.value = "Another text";
+    box?.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    document.querySelector<HTMLElement>('[data-testid="copy"]')?.click();
+  });
+  await expect(page.locator(".toast")).toHaveText("There is no translation of the changed text.");
+
+  for (const [rows, width, panel] of [
+    [2, 800, false],
+    [3, 950, true],
+    [1, 1380, false],
+  ] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    if ((await panelOf(page).count()) > 0 !== panel) await panelButtonOf(page).click();
+    await expect(panelOf(page)).toHaveCount(panel ? 1 : 0);
+    // With another number of rows the test proves nothing.
+    await expect.poll(async () => new Set(await toolTopsOf(page)).size).toBe(rows);
+    await expect.poll(() => underToast(page), `${rows} rows, ${width} px`).toEqual([]);
+    // The buttons of three rows end left of this toast. A wider one would cover the upper row, so
+    // the toast must be above it.
+    const gap = async () => {
+      const box = await page.locator(".toast").boundingBox();
+      return Math.min(...(await toolTopsOf(page))) - ((box?.y ?? 0) + (box?.height ?? 0));
+    };
+    await expect.poll(gap, `${rows} rows, ${width} px`).toBeGreaterThanOrEqual(0);
+  }
+
+  // The heights belong to the writing view.
+  const heights = () =>
+    page.evaluate(() =>
+      ["--tools-h", "--tools-last-h"].map((name) =>
+        document.documentElement.style.getPropertyValue(name),
+      ),
+    );
+  await expect.poll(heights).toEqual(["40px", "0px"]);
+  await paste(page, longText(24));
+  await expect(page.locator("[data-row]")).toHaveCount(24);
+  await expect.poll(heights).toEqual(["", ""]);
+});
+
+for (const width of [375, 360]) {
+  // MUTATION: the toast has `bottom: 78px` in the phone layout -> observed red
+  test(`on a phone of ${width} px a toast covers no button of the translation`, async ({
+    page,
+    context,
+    fake,
+  }) => {
+    test.skip(!isPhone(page), "the layout of a phone");
+    await page.setViewportSize({ width, height: 800 });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await fake("normal");
+    await open(page);
+    await translate(page, SIXTY);
+    await expect(resultOf(page)).toBeVisible();
+    // With one line of buttons the test proves nothing.
+    await expect.poll(() => resultLinesOf(page)).toBe(2);
+    await page.getByRole("main").evaluate((main) => main.scrollTo(0, main.scrollHeight));
+    await expect(page.getByTestId("download")).toBeInViewport({ ratio: 1 });
+    await page.getByTestId("copy").click();
+    await expect(page.locator(".toast")).toHaveText("Copied");
+    expect(await underToast(page)).toEqual([]);
+  });
+}
+
+// MUTATION: the phone layout uses `--tools-h`, the higher one of the two rows -> observed red
+test("guard: on a phone the toast does not go up when only the source buttons wrap", async ({
   page,
   context,
   fake,
 }) => {
+  test.skip(!isPhone(page), "the layout of a phone");
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await fake("normal");
   await open(page);
-  // Without the panel the middle of the window, where the toast is, is the middle of the texts.
-  if ((await panelOf(page).count()) > 0) await panelButtonOf(page).click();
-  await expect(panelOf(page)).toHaveCount(0);
   await translate(page, SIXTY);
   await expect(resultOf(page)).toBeVisible();
-  const phone = isPhone(page);
-  const toast = page.locator(".toast");
-  if (!phone) {
-    // A wide toast that stays: a copy of the translation in the same step as a change of the text.
-    await page.evaluate(() => {
-      const box = document.querySelector("textarea");
-      if (box) box.value = "Another text";
-      box?.dispatchEvent(new InputEvent("input", { bubbles: true }));
-      document.querySelector<HTMLElement>('[data-testid="copy"]')?.click();
-    });
-    await expect(toast).toHaveText("There is no translation of the changed text.");
-  }
-
-  const overlapped = () =>
-    page.evaluate(() => {
-      const over = document.querySelector(".toast")?.getBoundingClientRect();
-      if (!over) return ["no toast"];
-      return [...document.querySelectorAll(".write .acts button")]
-        .filter((button) => {
-          const { left, right, top, bottom } = button.getBoundingClientRect();
-          return left < over.right && right > over.left && top < over.bottom && bottom > over.top;
-        })
-        .map((button) => button.textContent);
-    });
-  const widths = phone ? { two: 400, one: 600 } : { two: 800, one: 1380 };
-  for (const [rows, width] of [
-    [2, widths.two],
-    [1, widths.one],
-  ] as const) {
-    await page.setViewportSize({ width, height: 800 });
-    // With another number of rows the test proves nothing.
-    await expect.poll(async () => new Set(await toolTopsOf(page)).size).toBe(rows);
-    if (phone) {
-      await buttonOf(page, "Copy text").click();
-      await expect(toast).toHaveText("Text copied");
-      // The texts scroll under the toast here, so its place does not follow the source buttons.
-      await expect(toast).toHaveCSS("bottom", "78px");
-    }
-    await expect.poll(overlapped, `${rows} rows, ${width} px`).toEqual([]);
-  }
-
-  // The height belongs to the writing view.
-  const height = () =>
-    page.evaluate(() => document.documentElement.style.getPropertyValue("--tools-h"));
-  await expect.poll(height).toBe("40px");
-  await paste(page, longText(24));
-  await expect(page.locator("[data-row]")).toHaveCount(24);
-  await expect.poll(height).toBe("");
+  await expect.poll(async () => new Set(await toolTopsOf(page)).size).toBe(2);
+  await expect.poll(() => resultLinesOf(page)).toBe(1);
+  await buttonOf(page, "Copy text").click();
+  await expect(page.locator(".toast")).toHaveText("Text copied");
+  await expect(page.locator(".toast")).toHaveCSS("bottom", "78px");
 });
 
 /**

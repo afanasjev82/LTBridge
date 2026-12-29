@@ -122,22 +122,28 @@ function useSelectedPane(): string | null {
 }
 
 /**
- * Gives the height of the higher one of the two button rows to the CSS as `--tools-h`, without the
- * padding of the row. The toast stands above the buttons, also when they wrap (tokens.css).
+ * Gives the heights of the button rows to the CSS, without the padding of a row: `--tools-h` is the
+ * higher one of the two, `--tools-last-h` is the one of the result (0 px without buttons). The toast
+ * stands above the buttons, also when they wrap (tokens.css).
  */
 function useToolsHeight() {
   const view = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const { style } = document.documentElement;
-    const heights = new Map<Element, number>();
+    const rows = [...(view.current?.querySelectorAll(".acts") ?? [])];
+    const heights = rows.map(() => 0);
     const observer = new ResizeObserver((entries) => {
-      for (const { target, contentRect } of entries) heights.set(target, contentRect.height);
-      style.setProperty("--tools-h", `${Math.max(...heights.values())}px`);
+      for (const { target, contentRect } of entries) {
+        heights[rows.indexOf(target)] = contentRect.height;
+      }
+      style.setProperty("--tools-h", `${Math.max(...heights)}px`);
+      style.setProperty("--tools-last-h", `${heights.at(-1)}px`);
     });
-    for (const row of view.current?.querySelectorAll(".acts") ?? []) observer.observe(row);
+    for (const row of rows) observer.observe(row);
     return () => {
       observer.disconnect();
       style.removeProperty("--tools-h");
+      style.removeProperty("--tools-last-h");
     };
   }, []);
   return view;
