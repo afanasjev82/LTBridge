@@ -121,10 +121,33 @@ function useSelectedPane(): string | null {
   return selected;
 }
 
+/**
+ * Gives the height of the higher one of the two button rows to the CSS as `--tools-h`, without the
+ * padding of the row. The toast stands above the buttons, also when they wrap (tokens.css).
+ */
+function useToolsHeight() {
+  const view = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const { style } = document.documentElement;
+    const heights = new Map<Element, number>();
+    const observer = new ResizeObserver((entries) => {
+      for (const { target, contentRect } of entries) heights.set(target, contentRect.height);
+      style.setProperty("--tools-h", `${Math.max(...heights.values())}px`);
+    });
+    for (const row of view.current?.querySelectorAll(".acts") ?? []) observer.observe(row);
+    return () => {
+      observer.disconnect();
+      style.removeProperty("--tools-h");
+    };
+  }, []);
+  return view;
+}
+
 export function Writing() {
   const selected = useSelectedPane();
+  const view = useToolsHeight();
   return (
-    <div className="write">
+    <div className="write" ref={view}>
       <Pane name="Source" selected={selected}>
         <Source />
       </Pane>

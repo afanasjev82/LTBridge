@@ -1140,6 +1140,72 @@ test("the buttons of the tools row have one top and one height in both views", a
   expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
 });
 
+// MUTATION: the toast has `bottom: 78px` in each window -> observed red (desktop, two rows)
+// MUTATION: no `bottom` of its own for the toast in the phone layout -> observed red (phone, two rows)
+// MUTATION: the writing view does not remove `--tools-h` at its end -> observed red
+test("a toast covers no button under the texts, also when the buttons wrap", async ({
+  page,
+  context,
+  fake,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await fake("normal");
+  await open(page);
+  // Without the panel the middle of the window, where the toast is, is the middle of the texts.
+  if ((await panelOf(page).count()) > 0) await panelButtonOf(page).click();
+  await expect(panelOf(page)).toHaveCount(0);
+  await translate(page, SIXTY);
+  await expect(resultOf(page)).toBeVisible();
+  const phone = isPhone(page);
+  const toast = page.locator(".toast");
+  if (!phone) {
+    // A wide toast that stays: a copy of the translation in the same step as a change of the text.
+    await page.evaluate(() => {
+      const box = document.querySelector("textarea");
+      if (box) box.value = "Another text";
+      box?.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      document.querySelector<HTMLElement>('[data-testid="copy"]')?.click();
+    });
+    await expect(toast).toHaveText("There is no translation of the changed text.");
+  }
+
+  const overlapped = () =>
+    page.evaluate(() => {
+      const over = document.querySelector(".toast")?.getBoundingClientRect();
+      if (!over) return ["no toast"];
+      return [...document.querySelectorAll(".write .acts button")]
+        .filter((button) => {
+          const { left, right, top, bottom } = button.getBoundingClientRect();
+          return left < over.right && right > over.left && top < over.bottom && bottom > over.top;
+        })
+        .map((button) => button.textContent);
+    });
+  const widths = phone ? { two: 400, one: 600 } : { two: 800, one: 1380 };
+  for (const [rows, width] of [
+    [2, widths.two],
+    [1, widths.one],
+  ] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    // With another number of rows the test proves nothing.
+    await expect.poll(async () => new Set(await toolTopsOf(page)).size).toBe(rows);
+    if (phone) {
+      await buttonOf(page, "Copy text").click();
+      await expect(toast).toHaveText("Text copied");
+      // The texts scroll under the toast here, so its place does not follow the source buttons.
+      await expect(toast).toHaveCSS("bottom", "78px");
+    }
+    await expect.poll(overlapped, `${rows} rows, ${width} px`).toEqual([]);
+  }
+
+  // The height belongs to the writing view.
+  const height = () =>
+    page.evaluate(() => document.documentElement.style.getPropertyValue("--tools-h"));
+  await expect.poll(height).toBe("40px");
+  await paste(page, longText(24));
+  await expect(page.locator("[data-row]")).toHaveCount(24);
+  await expect.poll(height).toBe("");
+});
+
 /**
  * The bottom of the frame of an element: its border box, and its outline when the outline is outside
  * of it. The text box has no border and no shadow. The frame of its pane is the sign of the focus.

@@ -892,9 +892,13 @@
     background: none;
     text-decoration: underline;
   }
-  /* In the writing view the buttons of the texts are at the bottom: the toast stands above them. */
+  /*
+   * In the writing view the buttons of the texts are at the bottom: the toast stands above them.
+   * `--tools-h` is the height of the buttons (Writing.tsx): 40 px for one row, more when they wrap.
+   * 38 px = 22 px padding under the buttons, 7 px frame and padding of the view, 9 px gap.
+   */
   .body:has(.write) ~ .toasts .toast {
-    bottom: 78px;
+    bottom: calc(38px + var(--tools-h, 40px));
   }
   /* The view after an error: the user can still copy the text and the result. */
   .crash {
@@ -956,6 +960,11 @@
       border-left-color: var(--edge);
       border-top-color: var(--mid);
       border-radius: 0 0 var(--r) var(--r);
+    }
+    /* The source buttons are in the middle of the view here, not at its bottom, and the texts scroll
+       under the toast. So the toast does not go up when the source buttons wrap. */
+    .body:has(.write) ~ .toasts .toast {
+      bottom: 78px;
     }
     /* The buttons under the text box wrap to two or three lines here, and the text box has the
        rest of the pane: without a minimum that was about 99 px, three lines of text. */
