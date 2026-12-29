@@ -16,7 +16,7 @@ const FORMATS: [Format, string][] = [
 const SHORTCUTS = [
   ["Translate", "Ctrl + Enter"],
   ["Cancel", "Esc"],
-  ["Swap languages", "Ctrl + Shift + S"],
+  ["Swap languages and texts", "Ctrl + Shift + S"],
   ["Next piece", "Right arrow"],
 ];
 
