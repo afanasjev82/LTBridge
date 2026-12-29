@@ -43,3 +43,25 @@ test.each(["light", "dark"])("the frame of the selected pane is seen in the %s t
   const [low = 0, high = 0] = [lightOf("--acc"), lightOf("--bg")].sort((a, b) => a - b);
   expect((high + 0.05) / (low + 0.05)).toBeGreaterThanOrEqual(3);
 });
+
+// In the light theme a mix with the page colour is too quiet (about 1.2:1).
+// MUTATION: the light --edge is the 60 % mix with --bg -> observed red
+// MUTATION: `.pane` has a mix of its own as its border -> observed red
+test("the frame of a pane has the normal line colour in the light theme", () => {
+  const light = blockAfter(':root[data-theme="light"]');
+  expect(light).toContain("--edge: var(--line)");
+  expect(light).toContain("--mid: color-mix(in srgb, var(--line) 75%, var(--soft))");
+  expect(blockAfter("\n  .pane {")).toContain("border: 1px solid var(--edge)");
+  expect(blockAfter("\n  .pane:first-child {")).toContain("border-right-color: var(--mid)");
+  expect(blockAfter("\n  .pane:last-child {")).toContain("border-left-color: var(--mid)");
+});
+
+// MUTATION: --edge of one dark block is var(--line) -> observed red
+test.each([':root[data-theme="dark"]', ":root:not([data-theme])"])(
+  "the frame of a pane stays faded in the dark theme (%s)",
+  (selector) => {
+    const dark = blockAfter(selector);
+    expect(dark).toContain("--edge: color-mix(in srgb, var(--line) 60%, var(--bg))");
+    expect(dark).toContain("--mid: var(--line)");
+  },
+);

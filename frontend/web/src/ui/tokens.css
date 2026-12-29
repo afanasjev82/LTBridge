@@ -19,6 +19,8 @@
   --ink: #231b19;
   --soft: #6d615d;
   --line: #e3dcd9;
+  --edge: var(--line);
+  --mid: color-mix(in srgb, var(--line) 75%, var(--soft));
   --acc: #c0362c;
   --on: #fff;
   --cache: #e08a80;
@@ -37,6 +39,8 @@
   --ink: #f4ebe8;
   --soft: #b3a39e;
   --line: #3d302d;
+  --edge: color-mix(in srgb, var(--line) 60%, var(--bg));
+  --mid: var(--line);
   --acc: #f06a5c;
   --on: #1f1715;
   --cache: #8f4139;
@@ -56,6 +60,8 @@
     --ink: #f4ebe8;
     --soft: #b3a39e;
     --line: #3d302d;
+    --edge: color-mix(in srgb, var(--line) 60%, var(--bg));
+    --mid: var(--line);
     --acc: #f06a5c;
     --on: #1f1715;
     --cache: #8f4139;
@@ -510,21 +516,20 @@
   }
   /* The gap: the text box ends above the buttons, not on them. */
   .pane {
-    --faded: color-mix(in srgb, var(--line) 60%, var(--bg));
     display: flex;
     flex-direction: column;
     gap: 8px;
     min-height: 260px;
-    border: 1px solid var(--faded);
+    border: 1px solid var(--edge);
   }
-  /* The two frames lie one on the other at the center: one line, always in the normal colour. */
+  /* The two frames lie one on the other at the center: one line, stronger than the outer edge. */
   .pane:first-child {
-    border-right-color: var(--line);
+    border-right-color: var(--mid);
     border-radius: var(--r) 0 0 var(--r);
   }
   .pane:last-child {
     margin-left: -1px;
-    border-left-color: var(--line);
+    border-left-color: var(--mid);
     border-radius: 0 var(--r) var(--r) 0;
   }
   /* The frame is also the focus sign of the text box. It lies above the frame of the other pane. */
@@ -942,14 +947,14 @@
     }
     /* One pane above the other: the common line is horizontal. */
     .pane:first-child {
-      border-right-color: var(--faded);
-      border-bottom-color: var(--line);
+      border-right-color: var(--edge);
+      border-bottom-color: var(--mid);
       border-radius: var(--r) var(--r) 0 0;
     }
     .pane:last-child {
       margin: -1px 0 0;
-      border-left-color: var(--faded);
-      border-top-color: var(--line);
+      border-left-color: var(--edge);
+      border-top-color: var(--mid);
       border-radius: 0 0 var(--r) var(--r);
     }
     /* The buttons under the text box wrap to two or three lines here, and the text box has the
