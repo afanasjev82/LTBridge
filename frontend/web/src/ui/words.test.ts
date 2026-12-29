@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Piece } from "../core/runner";
-import { labelOfPiece, reasonOf, STATE, stateNameOf } from "./words";
+import { foundWords, labelOfPiece, reasonOf, STATE, stateNameOf } from "./words";
 
 const piece = (more: Partial<Piece>): Piece => ({
   i: 6,
@@ -37,5 +37,23 @@ describe("the name of a marked piece", () => {
 
   it("a plate of several pieces says only 'Not translated'", () => {
     expect(STATE.mark).toBe("Not translated");
+  });
+});
+
+describe("the language that the server found", () => {
+  const languages = [{ code: "en", name: "English", targets: ["ru"] }];
+  const english = (confidence: number) => ({ language: "en", confidence });
+
+  // The server gives English with confidence 0 when it finds no language.
+  // MUTATION: foundWords does not look at the confidence of the answer -> observed red
+  it("is not reported for confidence 0", () => {
+    expect(foundWords(languages, english(0), null)).toBe("not reported");
+    expect(foundWords(languages, undefined, null)).toBe("not reported");
+  });
+
+  it("has its name and its confidence", () => {
+    expect(foundWords(languages, english(99), null)).toBe("English, 99 %");
+    expect(foundWords(languages, english(1), null)).toBe("English, 1 %");
+    expect(foundWords(languages, english(0), english(80))).toBe("English, 80 %");
   });
 });

@@ -5,7 +5,6 @@ import { isHalted } from "../app/controller";
 import { cacheOf, fmtNumber, fmtTime, MAX_PLATES, percent, repairsOf } from "../core/figures";
 import type { HistoryEntry } from "../core/history";
 import { counts, type Piece, type RunState } from "../core/runner";
-import type { Detected, Language } from "../core/types";
 import {
   onArrows,
   type Place,
@@ -18,7 +17,7 @@ import {
 } from "./page";
 import { cn } from "./parts/cn";
 import { Popover } from "./parts/popover";
-import { directionOf, labelOfPiece, languageName, NO_BETTER, stateNameOf } from "./words";
+import { directionOf, foundWords, labelOfPiece, NO_BETTER, stateNameOf } from "./words";
 
 const ARMED_MS = 5000;
 
@@ -231,19 +230,12 @@ function Counts({ pieces, run }: { pieces: Piece[]; run: RunState | null }) {
   );
 }
 
-/** The language that the server found: `English, 99 %`. An opened entry has no confidence. */
-function foundName(languages: Language[], { language, confidence }: Detected): string {
-  const name = languageName(languages, language);
-  return confidence > 0 ? `${name}, ${fmtNumber(confidence)} %` : name;
-}
-
 /** The figures of a text that goes whole, in one request. */
 function Whole({ run }: { run: RunState }) {
   const languages = useApp((state) => state.languages);
   // A text with a plan has the language of the plan. A short text has the one of the answer.
   const ofPlan = useApp((state) => state.detected);
   const [piece] = run.pieces;
-  const found = piece?.detected ?? ofPlan;
   let fromCache = "not reported";
   if (piece?.status === "cache") fromCache = "Yes";
   else if (piece?.stats?.cache !== undefined) fromCache = "No";
@@ -255,7 +247,7 @@ function Whole({ run }: { run: RunState }) {
       {run.input.source === "auto" && (
         <>
           <dt>Language found</dt>
-          <dd>{found ? foundName(languages, found) : "not reported"}</dd>
+          <dd>{foundWords(languages, piece?.detected, ofPlan)}</dd>
         </>
       )}
       <dt>Pieces</dt>

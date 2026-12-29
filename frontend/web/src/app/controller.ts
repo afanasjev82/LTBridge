@@ -281,7 +281,7 @@ function copiedCharsOf(text: string, pieces: PlanPiece[] | null): number {
 }
 
 /** The server gives English with confidence 0 when it finds no language. That is no language. */
-const foundOf = (found: Detected | undefined): Detected | null =>
+export const foundOf = (found: Detected | undefined): Detected | null =>
   found && found.confidence > 0 ? found : null;
 
 const shownOf = (plan: Plan) => ({

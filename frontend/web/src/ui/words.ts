@@ -1,7 +1,9 @@
 // The words for the states and the languages.
+import { foundOf } from "../app/controller";
+import { fmtNumber } from "../core/figures";
 import type { HistoryEntry } from "../core/history";
 import type { Piece } from "../core/runner";
-import type { Language, PieceStatus } from "../core/types";
+import type { Detected, Language, PieceStatus } from "../core/types";
 
 export const STATE: Record<PieceStatus, string> = {
   wait: "Waiting",
@@ -59,6 +61,22 @@ export function languageName(languages: Language[], code: string): string {
   } catch {
     return code;
   }
+}
+
+/**
+ * The language that the server found: `English, 99 %`. `answered` is that of the answer, `ofPage` is
+ * the valid one that the page has already, for example from the plan. The one of an opened entry has
+ * no confidence.
+ */
+export function foundWords(
+  languages: Language[],
+  answered: Detected | undefined,
+  ofPage: Detected | null,
+): string {
+  const found = foundOf(answered) ?? ofPage;
+  if (found === null) return "not reported";
+  const name = languageName(languages, found.language);
+  return found.confidence > 0 ? `${name}, ${fmtNumber(found.confidence)} %` : name;
 }
 
 /** `English to Russian`. After "Detect language" the pieces know the language that was found. */
